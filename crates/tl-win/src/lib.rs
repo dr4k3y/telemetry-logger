@@ -1,7 +1,8 @@
 //! Thin, safe wrappers over the handful of Win32 APIs the logger needs.
 //!
-//! Everything here is passive: shared memory is opened read-only and the game
-//! process is only looked up by name, never opened or read.
+//! Everything here is passive: shared memory is opened read-only, and the game
+//! process is only looked up by name or opened with `SYNCHRONIZE` access to
+//! notice when it exits; its memory is never read.
 #![cfg(windows)]
 
 pub mod disk;
@@ -13,7 +14,7 @@ pub mod time;
 pub mod timer;
 
 pub use mapping::{CopyOutcome, OwnedMapping, SharedMapping};
-pub use process::find_process;
+pub use process::{ProcessWatch, find_process};
 pub use time::{qpc_frequency, qpc_now};
 pub use timer::HiResTimer;
 

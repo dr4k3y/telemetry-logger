@@ -1,31 +1,41 @@
 //! `tl-dev sim`: stands in for Assetto Corsa Rally by publishing synthetic
 //! telemetry under the same shared memory names, following a script of
-//! phases (menu, driving a stage, pause, ...). Lets the logger be tested
-//! end to end without the game.
+//! phases. Lets the logger be tested end to end without the game.
+//!
+//! Mimics what was measured on ACR build 26756580 (see `docs/acr-shared-memory.md`):
+//! - driving: physics at ~333 Hz, graphics at the frame rate, `status` stays 0,
+//!   only the `current_time` string is filled (not `i_current_time`),
+//! - pause: the physics counter keeps running but the page is zeroed, graphics stops,
+//! - menu: the static page is cleared and nothing updates,
+//! - restart: packet counters and stage time/distance start over.
 
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use tl_acr::{Graphics, Page, Physics, Static};
+use tl_acr::{Graphics, Names, Page, Physics, Static};
 use tl_win::time::duration_to_qpc;
 use tl_win::{HiResTimer, OwnedMapping, qpc_frequency, qpc_now};
 use zerocopy::{FromZeros, IntoBytes};
 
-pub const DEFAULT_SCRIPT: &str =
-    "menu:3,live:Stage A:20,pause:3,live:Stage A:10,menu:8,live:Stage B:10,menu:3";
+pub const DEFAULT_SCRIPT: &str = "menu:3,live:Stage A:20,pause:3,live:Stage A:10,restart:2,live:Stage A:8,menu:8,live:Stage B:10,menu:3";
 
 #[derive(Debug, Clone, PartialEq)]
 enum Step {
     Menu(f64),
     Pause(f64),
+    /// Pause for the given time, then restart the stage.
+    Restart(f64),
     Replay(f64),
-    Live { stage: String, secs: f64 },
+    Live {
+        stage: String,
+        secs: f64,
+    },
 }
 
 impl Step {
     fn secs(&self) -> f64 {
         match self {
-            Step::Menu(s) | Step::Pause(s) | Step::Replay(s) => *s,
+            Step::Menu(s) | Step::Pause(s) | Step::Restart(s) | Step::Replay(s) => *s,
             Step::Live { secs, .. } => *secs,
         }
     }
@@ -43,12 +53,15 @@ fn parse_script(script: &str) -> Result<Vec<Step>> {
             Ok(match parts.as_slice() {
                 ["menu", s] => Step::Menu(secs(s)?),
                 ["pause", s] => Step::Pause(secs(s)?),
+                ["restart", s] => Step::Restart(secs(s)?),
                 ["replay", s] => Step::Replay(secs(s)?),
                 ["live", stage, s] => Step::Live {
                     stage: stage.to_string(),
                     secs: secs(s)?,
                 },
-                _ => bail!("bad script step {item:?} (menu:S, pause:S, replay:S, live:STAGE:S)"),
+                _ => bail!(
+                    "bad script step {item:?} (menu:S, pause:S, restart:S, replay:S, live:STAGE:S)"
+                ),
             })
         })
         .collect()
@@ -69,20 +82,19 @@ struct Game {
     physics: Physics,
     graphics: Graphics,
     statics: Static,
+    /// Fill `status`/`i_current_time` like ACC instead of leaving them at 0.
+    acc_status: bool,
     /// Seconds driven on the current stage.
     stage_time: f64,
     distance: f64,
 }
 
 impl Game {
-    fn create() -> Result<Self> {
+    fn create(acc_status: bool, names: Names) -> Result<Self> {
         let create = |p: Page| {
-            OwnedMapping::create(p.mapping_name(), p.size()).with_context(|| {
-                format!(
-                    "cannot create {} (is a real game running?)",
-                    p.mapping_name()
-                )
-            })
+            let name = p.mapping_name_for(names);
+            OwnedMapping::create(name, p.size())
+                .with_context(|| format!("cannot create {name} (already in use?)"))
         };
         Ok(Self {
             physics_map: create(Page::Physics)?,
@@ -91,27 +103,45 @@ impl Game {
             physics: Physics::new_zeroed(),
             graphics: Graphics::new_zeroed(),
             statics: Static::new_zeroed(),
+            acc_status,
             stage_time: 0.0,
             distance: 0.0,
         })
     }
 
+    fn loaded_stage(&self) -> String {
+        tl_acr::wstr(&self.statics.track)
+    }
+
+    /// Load `stage` (or clear the static page for the menu) and start it over.
     fn load_stage(&mut self, stage: Option<&str>) {
         self.statics = Static::new_zeroed();
         if let Some(stage) = stage {
-            set_wstr(&mut self.statics.sm_version, "1.9");
-            set_wstr(&mut self.statics.ac_version, "sim");
             set_wstr(&mut self.statics.car_model, "Sim Rally Car");
             set_wstr(&mut self.statics.track, stage);
+            set_wstr(&mut self.statics.player_name, "Sim Driver");
             self.statics.max_rpm = 8000;
-            self.statics.max_fuel = 80.0;
+            self.statics.track_spline_length = 10_000.0;
         }
         self.static_map.write(0, self.statics.as_bytes());
-        self.stage_time = 0.0;
-        self.distance = 0.0;
+        self.restart_stage();
     }
 
-    /// One physics step of `dt` seconds.
+    fn restart_stage(&mut self) {
+        self.stage_time = 0.0;
+        self.distance = 0.0;
+        self.physics.packet_id = 0;
+        self.graphics.packet_id = 0;
+    }
+
+    fn publish_physics(&mut self) {
+        let bytes = self.physics.as_bytes();
+        // Payload first, packet id last, like a careful producer.
+        self.physics_map.write(4, &bytes[4..]);
+        self.physics_map.write_i32(0, self.physics.packet_id);
+    }
+
+    /// One physics step of `dt` seconds while driving.
     fn step_physics(&mut self, dt: f64) {
         self.stage_time += dt;
         let t = self.stage_time;
@@ -131,35 +161,41 @@ impl Game {
             (0.4 * (t * 0.7).cos()) as f32,
             1.0,
         ];
+        p.air_temp = 273.15 + 25.0;
+        p.road_temp = 273.15 + 30.0;
         p.water_temp = 273.15 + 85.0 + (t / 60.0).min(5.0) as f32;
         p.tyre_core_temperature = [273.15 + 60.0 + (t / 10.0).min(30.0) as f32; 4];
+        p.tyre_temp = p.tyre_core_temperature;
         p.brake_temp = [273.15 + 300.0 + (150.0 * (t * 0.7).cos()) as f32; 4];
         p.wheel_load = [3700.0, 3700.0, 3100.0, 3100.0];
         p.fuel = 80.0 - (t * 0.01) as f32;
-
-        // Write the payload first and the packet id last, like a careful producer.
-        let bytes = self.physics.as_bytes();
-        self.physics_map.write(4, &bytes[4..]);
-        self.physics_map.write_i32(0, self.physics.packet_id);
+        p.ignition_on = 1;
+        p.is_engine_running = 1;
+        self.publish_physics();
     }
 
-    /// `acc_status`: fill `status`/`i_current_time` like ACC. Off by default,
-    /// because ACR leaves them at 0 and only writes the `current_time` string.
-    fn write_graphics(&mut self, status: i32, acc_status: bool) {
+    /// Paused: the counter keeps running, everything else is zero.
+    fn step_paused(&mut self) {
+        let id = self.physics.packet_id.wrapping_add(1);
+        self.physics = Physics::new_zeroed();
+        self.physics.packet_id = id;
+        self.publish_physics();
+    }
+
+    fn write_graphics(&mut self, acc_status: i32) {
         let ms = (self.stage_time * 1000.0) as i64;
         let time = format!("{:02}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000);
         let g = &mut self.graphics;
         g.packet_id = g.packet_id.wrapping_add(1);
         set_wstr(&mut g.current_time, &time);
-        if acc_status {
-            g.status = status;
+        if self.acc_status {
+            g.status = acc_status;
             g.session = 4;
             g.i_current_time = ms as i32;
         }
         g.distance_traveled = self.distance as f32;
         let a = self.distance / 500.0;
         g.car_coordinates[0] = [(500.0 * a.cos()) as f32, 0.0, (500.0 * a.sin()) as f32];
-        g.active_cars = 1;
         let bytes = self.graphics.as_bytes();
         self.graphics_map.write(4, &bytes[4..]);
         self.graphics_map.write_i32(0, self.graphics.packet_id);
@@ -172,43 +208,50 @@ pub fn run(
     graphics_hz: f64,
     repeat: bool,
     acc_status: bool,
+    names: Names,
 ) -> Result<()> {
     let steps = parse_script(script)?;
-    let mut game = Game::create()?;
+    let mut game = Game::create(acc_status, names)?;
     let timer = HiResTimer::new()?;
     let freq = qpc_frequency();
     let physics_period = duration_to_qpc(Duration::from_secs_f64(1.0 / physics_hz));
     let graphics_every = (physics_hz / graphics_hz).round().max(1.0) as u64;
     let dt = 1.0 / physics_hz;
-    println!("simulating ACR: physics {physics_hz} Hz, graphics every {graphics_every} steps");
+    println!(
+        "simulating ACR ({names:?} mapping names): physics {physics_hz} Hz, graphics every {graphics_every} steps"
+    );
 
     loop {
         for step in &steps {
             println!("  {step:?}");
-            let status = match step {
+            match step {
                 Step::Menu(_) => {
                     game.load_stage(None);
-                    0
+                    game.step_paused();
                 }
-                Step::Replay(_) => 1,
-                Step::Pause(_) => 3,
-                Step::Live { stage, .. } => {
-                    let current = tl_acr::wstr(&game.statics.track);
-                    if current != *stage {
-                        game.load_stage(Some(stage));
-                    }
-                    2
+                Step::Live { stage, .. } if game.loaded_stage() != *stage => {
+                    game.load_stage(Some(stage));
                 }
-            };
+                _ => {}
+            }
             let end = qpc_now() + (step.secs() * freq as f64) as i64;
             let mut next = qpc_now();
             let mut n: u64 = 0;
             while qpc_now() < end {
-                if status == 2 {
-                    game.step_physics(dt);
-                }
-                if n % graphics_every == 0 {
-                    game.write_graphics(status, acc_status);
+                match step {
+                    Step::Live { .. } => {
+                        game.step_physics(dt);
+                        if n % graphics_every == 0 {
+                            game.write_graphics(2);
+                        }
+                    }
+                    Step::Pause(_) | Step::Restart(_) => game.step_paused(),
+                    Step::Replay(_) => {
+                        if n % graphics_every == 0 {
+                            game.write_graphics(1);
+                        }
+                    }
+                    Step::Menu(_) => {}
                 }
                 n += 1;
                 next += physics_period;
@@ -218,6 +261,9 @@ pub fn run(
                         (wait as u128 * 1_000_000_000 / freq as u128) as u64,
                     ))?;
                 }
+            }
+            if let Step::Restart(_) = step {
+                game.restart_stage();
             }
         }
         if !repeat {
@@ -233,7 +279,7 @@ mod tests {
     #[test]
     fn parses_default_script() {
         let steps = parse_script(DEFAULT_SCRIPT).unwrap();
-        assert_eq!(steps.len(), 7);
+        assert_eq!(steps.len(), 9);
         assert_eq!(
             steps[1],
             Step::Live {
@@ -241,6 +287,7 @@ mod tests {
                 secs: 20.0
             }
         );
+        assert_eq!(steps[4], Step::Restart(2.0));
         assert!(parse_script("drive:5").is_err());
     }
 }

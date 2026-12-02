@@ -146,6 +146,12 @@ impl<S: GameSource> Sampler<S> {
                 self.tracker.update(now, None)
             };
 
+            // Poll fast only while actually driving; paused or idle recordings
+            // only need to notice when driving resumes.
+            let fast = matches!(
+                decision,
+                Decision::Start | Decision::Split | Decision::Continue { live: true }
+            );
             match decision {
                 Decision::Idle => {}
                 Decision::Start => {
@@ -175,6 +181,8 @@ impl<S: GameSource> Sampler<S> {
                         .status
                         .update_quiet(|s| s.dropped_frames = dropped);
                 }
+            }
+            if fast {
                 let _ = self.timer.sleep(self.cfg.poll_period);
             } else if self.source.is_attached() {
                 std::thread::park_timeout(self.cfg.idle_poll_period);

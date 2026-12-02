@@ -5,21 +5,24 @@
 //! tl-dev snapshot captures --label parked
 //! tl-dev dump physics --file captures/parked_physics.bin
 //! tl-dev diff physics captures/parked_physics.bin captures/driving_physics.bin
+//! tl-dev trace --seconds 30          # exact update timeline (busy-polls one core)
 //! tl-dev sim                         # fake ACR for testing the logger
 //! tl-dev info recording.tlr
 //! tl-dev export recording.tlr physics out.csv
 //! ```
 
+mod codec_bench;
 mod pages;
 mod probe;
 mod recording;
 mod sim;
+mod trace;
 
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use tl_acr::Page;
+use tl_acr::{Names, Page};
 
 #[derive(Parser)]
 #[command(version, about = "Assetto Corsa Rally shared memory diagnostics")]
@@ -82,7 +85,22 @@ enum Cmd {
         /// Fill `status` and `i_current_time` like ACC (real ACR leaves them at 0).
         #[arg(long)]
         acc_status: bool,
+        /// Publish under the real game's names (only when the game is not running),
+        /// e.g. to try `tl-dev probe` against the simulator.
+        #[arg(long)]
+        game_names: bool,
     },
+    /// Busy-poll and record the exact time of every update to CSV (uses one core at 100 %).
+    Trace {
+        #[arg(long, default_value_t = 30)]
+        seconds: u64,
+        #[arg(long, default_value = "trace.csv")]
+        out: PathBuf,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Compare frame encodings (compression ratio, speed) on a recording.
+    CodecBench { file: PathBuf },
     /// Summarize a .tlr recording.
     Info { file: PathBuf },
     /// Export all frames of one page of a .tlr recording to CSV.
@@ -156,7 +174,28 @@ fn main() -> Result<()> {
             graphics_hz,
             repeat,
             acc_status,
-        } => sim::run(&script, physics_hz, graphics_hz, repeat, acc_status),
+            game_names,
+        } => sim::run(
+            &script,
+            physics_hz,
+            graphics_hz,
+            repeat,
+            acc_status,
+            if game_names {
+                Names::Game
+            } else {
+                Names::Simulator
+            },
+        ),
+        Cmd::Trace {
+            seconds,
+            out,
+            force,
+        } => {
+            pages::check_game(force)?;
+            trace::run(seconds, &out)
+        }
+        Cmd::CodecBench { file } => codec_bench::run(&file),
         Cmd::Info { file } => recording::info(&file),
         Cmd::Export { file, page, out } => {
             recording::export_csv(&file, Page::from(page).name(), &out)

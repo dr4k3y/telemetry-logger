@@ -1,7 +1,8 @@
 //! Scheduling hints for the current thread.
 //!
 //! The writer thread runs in background mode with EcoQoS so that disk I/O and
-//! compression never compete with the game. The sampler thread must NOT use
+//! compression never compete with the game. The sampler thread keeps normal
+//! priority (it is never raised: the game wins any contention) and must NOT use
 //! EcoQoS: Windows may coalesce its timers, which ruins polling precision.
 
 use std::io;
@@ -16,26 +17,6 @@ const THREAD_MODE_BACKGROUND_END: i32 = 0x0002_0000;
 const THREAD_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
 const THREAD_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x1;
 
-/// Thread priority levels (subset of the Win32 values).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Priority {
-    Lowest,
-    BelowNormal,
-    Normal,
-    AboveNormal,
-}
-
-impl Priority {
-    fn value(self) -> i32 {
-        match self {
-            Priority::Lowest => -2,
-            Priority::BelowNormal => -1,
-            Priority::Normal => 0,
-            Priority::AboveNormal => 1,
-        }
-    }
-}
-
 fn set_priority_raw(value: i32) -> io::Result<()> {
     // SAFETY: GetCurrentThread returns a pseudo-handle that is always valid.
     let ok = unsafe { SetThreadPriority(GetCurrentThread(), value) };
@@ -44,11 +25,6 @@ fn set_priority_raw(value: i32) -> io::Result<()> {
     } else {
         Ok(())
     }
-}
-
-/// Set the scheduling priority of the current thread.
-pub fn set_priority(p: Priority) -> io::Result<()> {
-    set_priority_raw(p.value())
 }
 
 /// Enter or leave background processing mode: lowers the CPU, I/O and memory

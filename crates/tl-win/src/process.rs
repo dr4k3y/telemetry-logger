@@ -1,9 +1,10 @@
 use std::io;
 
-use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
 
 /// Find a running process by executable name (case-insensitive, e.g. `acr.exe`).
 ///
@@ -41,4 +42,39 @@ pub fn find_process(exe_name: &str) -> io::Result<Option<u32>> {
     // SAFETY: `snap` is valid and not used afterwards.
     unsafe { CloseHandle(snap) };
     Ok(found)
+}
+
+/// Handle to another process opened with `SYNCHRONIZE` access only: it can
+/// wait for the process to exit, nothing else (no memory or query access).
+pub struct ProcessWatch {
+    handle: HANDLE,
+}
+
+// SAFETY: a process handle may be used from any thread.
+unsafe impl Send for ProcessWatch {}
+
+const SYNCHRONIZE: u32 = 0x0010_0000;
+
+impl ProcessWatch {
+    pub fn open(pid: u32) -> io::Result<Self> {
+        // SAFETY: plain FFI call; the handle is checked below.
+        let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { handle })
+    }
+
+    /// Whether the process has exited (non-blocking, costs one system call).
+    pub fn has_exited(&self) -> bool {
+        // SAFETY: valid handle with SYNCHRONIZE access.
+        unsafe { WaitForSingleObject(self.handle, 0) == WAIT_OBJECT_0 }
+    }
+}
+
+impl Drop for ProcessWatch {
+    fn drop(&mut self) {
+        // SAFETY: handle opened in `open`, closed exactly once.
+        unsafe { CloseHandle(self.handle) };
+    }
 }

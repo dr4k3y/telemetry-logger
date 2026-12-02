@@ -40,15 +40,31 @@ pub enum Page {
     Static,
 }
 
+/// Which set of shared memory names to use. The simulator has its own names,
+/// so it can run next to the real game and the two never get mixed up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Names {
+    Game,
+    Simulator,
+}
+
 impl Page {
     pub const ALL: [Page; 3] = [Page::Physics, Page::Graphics, Page::Static];
 
-    /// Win32 mapping name.
+    /// Win32 mapping name used by the game.
     pub const fn mapping_name(self) -> &'static str {
-        match self {
-            Page::Physics => "Local\\acpmf_physics",
-            Page::Graphics => "Local\\acpmf_graphics",
-            Page::Static => "Local\\acpmf_static",
+        self.mapping_name_for(Names::Game)
+    }
+
+    /// Mapping name for the game or for the `tl-dev sim` simulator.
+    pub const fn mapping_name_for(self, names: Names) -> &'static str {
+        match (names, self) {
+            (Names::Game, Page::Physics) => "Local\\acpmf_physics",
+            (Names::Game, Page::Graphics) => "Local\\acpmf_graphics",
+            (Names::Game, Page::Static) => "Local\\acpmf_static",
+            (Names::Simulator, Page::Physics) => "Local\\tlsim_acpmf_physics",
+            (Names::Simulator, Page::Graphics) => "Local\\tlsim_acpmf_graphics",
+            (Names::Simulator, Page::Static) => "Local\\tlsim_acpmf_static",
         }
     }
 

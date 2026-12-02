@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 
 use crate::bytes::{Cursor, PutLe};
 use crate::error::{Error, Result, corrupt};
-use crate::{FORMAT_VERSION, MAGIC};
+use crate::{FORMAT_VERSION, MAGIC, MIN_READ_VERSION};
 
 /// Upper bound for the header body, to reject garbage before allocating.
 const MAX_HEADER_LEN: u32 = 1 << 20;
@@ -76,15 +76,16 @@ impl Header {
         Ok(buf.len() as u64)
     }
 
-    /// Read the header; returns it and its encoded length in bytes.
-    pub(crate) fn read_from(input: &mut impl Read) -> Result<(Self, u64)> {
+    /// Read the header; returns it, its encoded length in bytes and the
+    /// file's format version.
+    pub(crate) fn read_from(input: &mut impl Read) -> Result<(Self, u64, u16)> {
         let mut fixed = [0u8; 10];
         input.read_exact(&mut fixed)?;
         if fixed[..4] != MAGIC {
             return Err(Error::BadMagic);
         }
         let version = u16::from_le_bytes([fixed[4], fixed[5]]);
-        if version != FORMAT_VERSION {
+        if !(MIN_READ_VERSION..=FORMAT_VERSION).contains(&version) {
             return Err(Error::UnsupportedVersion(version));
         }
         let body_len = u32::from_le_bytes(fixed[6..10].try_into().expect("4 bytes"));
@@ -128,6 +129,6 @@ impl Header {
             pages,
             meta,
         };
-        Ok((header, 10 + u64::from(body_len) + 4))
+        Ok((header, 10 + u64::from(body_len) + 4, version))
     }
 }

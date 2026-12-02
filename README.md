@@ -18,7 +18,7 @@ Top priority: minimal impact on the game (CPU, RAM, I/O). Recordings store raw s
 | `crates/tl-capture` | Capture pipeline: game source → sampler thread → writer thread, session tracking, output folder handling |
 | `crates/tl-acr` | Assetto Corsa Rally: shared memory layout (ACC 1.8 compatible) and capture source |
 | `apps/tl-logger` | The logger (console mode for now; tray icon planned) |
-| `apps/tl-dev` | Developer tools: `probe`, `snapshot`, `dump`, `diff`, `sim`, `info`, `export` |
+| `apps/tl-dev` | Developer tools: `probe`, `snapshot`, `dump`, `diff`, `trace`, `sim`, `info`, `export`, `codec-bench` |
 
 ## Running the logger
 
@@ -39,21 +39,26 @@ min_free_gb = 1.0
 
 [capture]
 auto_record = true
-poll_period_us = 1000
+poll_period_us = 500          # 1000 halves wake-ups but misses ~2.5 % of physics steps instead of ~1 %
 zstd_level = 1
 menu_grace_s = 5
 idle_timeout_s = 120
 ```
 
+Recording starts when a stage is loaded and the physics page is live, pauses (nothing is written) while the game is paused, and stops 5 s after returning to the menu, after 2 minutes of pause, or when the game exits. While recording, the logger uses about 1 % of one CPU core and ~8 MB of RAM; recordings take about 290 MB per hour of driving.
+
 If the output folder is unavailable (disconnected drive, no permission), recordings go to `%LOCALAPPDATA%\telemetry_logger\fallback\` and a warning is shown.
 
 ## Testing without the game
 
+The simulator publishes under its own shared memory names (`Local\tlsim_acpmf_*`), so it can run next to the real game; `--sim` makes the logger read only those names.
+
 ```powershell
-.\target\release\tl-dev.exe sim                                   # fake ACR shared memory (default script)
+.\target\release\tl-dev.exe sim                                   # fake ACR: menu, stage, pause, restart, menu, second stage
 .\target\release\tl-logger.exe --console --sim --output-dir captures\test
 .\target\release\tl-dev.exe info captures\test\ACR\<file>.tlr     # rates, missed frames, compression, events
 .\target\release\tl-dev.exe export captures\test\ACR\<file>.tlr physics physics.csv
+.\target\release\tl-dev.exe codec-bench captures\test\ACR\<file>.tlr   # compare chunk encodings
 ```
 
 ## Probing ACR (stage 1)
@@ -65,6 +70,7 @@ Start the game and load a stage, then run:
 .\target\release\tl-dev.exe snapshot captures --label parked    # car standing still
 .\target\release\tl-dev.exe snapshot captures --label driving   # while driving
 .\target\release\tl-dev.exe diff physics captures/parked_physics.bin captures/driving_physics.bin --zeros
+.\target\release\tl-dev.exe trace --seconds 30 --out captures/trace.csv   # exact update timeline (busy-polls one core)
 ```
 
 Record the findings in [docs/acr-shared-memory.md](docs/acr-shared-memory.md).

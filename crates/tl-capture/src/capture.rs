@@ -23,8 +23,10 @@ const QUEUE_LEN: usize = 64;
 
 #[derive(Debug, Clone)]
 pub struct CaptureConfig {
-    /// Polling period while recording. Should be well below the game's
-    /// physics period (verified with `tl-dev probe`).
+    /// Polling period while recording. ACR publishes physics at 333 Hz but
+    /// irregularly (steps can be ~1-1.5 ms apart); measured while driving:
+    /// 1 ms polling = ~1.0 % of a core and 2.5 % missed steps, 0.5 ms =
+    /// ~1.1 % and ~1 % missed.
     pub poll_period: Duration,
     /// Polling period while the game runs but nothing is recorded.
     pub idle_poll_period: Duration,
@@ -47,7 +49,7 @@ pub struct CaptureConfig {
 impl Default for CaptureConfig {
     fn default() -> Self {
         Self {
-            poll_period: Duration::from_millis(1),
+            poll_period: Duration::from_micros(500),
             idle_poll_period: Duration::from_millis(100),
             attach_interval: Duration::from_secs(2),
             flush_interval: Duration::from_secs(1),

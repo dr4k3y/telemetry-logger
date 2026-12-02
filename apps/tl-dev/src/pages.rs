@@ -1,7 +1,7 @@
 //! Opening and reading the live ACR pages.
 
 use anyhow::{Context, Result, bail};
-use tl_acr::{CONFLICTING_PROCESSES, PROCESS_NAME, Page};
+use tl_acr::{CONFLICTING_PROCESSES, Names, PROCESS_NAME, Page};
 use tl_win::{CopyOutcome, SharedMapping, find_process};
 
 /// Make sure the `Local\acpmf_*` mappings most likely belong to ACR.
@@ -27,13 +27,14 @@ pub struct LivePage {
 
 impl LivePage {
     pub fn open(page: Page) -> Result<Self> {
-        let map =
-            SharedMapping::open_read(page.mapping_name(), page.size()).with_context(|| {
-                format!(
-                    "cannot open {} (is the game running and past the main menu?)",
-                    page.mapping_name()
-                )
-            })?;
+        Self::open_with(page, Names::Game)
+    }
+
+    pub fn open_with(page: Page, names: Names) -> Result<Self> {
+        let name = page.mapping_name_for(names);
+        let map = SharedMapping::open_read(name, page.size()).with_context(|| {
+            format!("cannot open {name} (is the game running and past the main menu?)")
+        })?;
         Ok(Self { page, map })
     }
 

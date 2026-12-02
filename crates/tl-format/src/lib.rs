@@ -16,10 +16,12 @@
 //! readable up to its last complete chunk. A clean close writes an `End`
 //! chunk with summary statistics.
 //!
-//! Frames payload (before compression):
-//! `count × u64` timestamp deltas (first one relative to `first_ts`), then
-//! `count × page_size` frame bytes, each XOR-ed with the previous frame so
-//! unchanged bytes become zeros and compress well.
+//! Frames payload (before compression), version 2:
+//! `count × u64` timestamp deltas (first one relative to `first_ts`), then the
+//! frame bytes XOR-ed with the previous frame (unchanged bytes become zeros)
+//! and stored as byte columns: byte 0 of every frame, then byte 1, ... Each
+//! column is the time series of one byte of one field, which compresses
+//! ~25 % better than row order on real telemetry. Version 1 used row order.
 
 mod bytes;
 mod chunk;
@@ -38,7 +40,9 @@ pub use writer::Writer;
 /// File magic.
 pub const MAGIC: [u8; 4] = *b"TLR1";
 /// Current format version.
-pub const FORMAT_VERSION: u16 = 1;
+pub const FORMAT_VERSION: u16 = 2;
+/// Oldest version the reader still understands (v1: frames stored row by row).
+pub const MIN_READ_VERSION: u16 = 1;
 
 /// A discrete event recorded alongside frames (status change, marker, ...).
 /// Event kinds are defined by the producer; the format only stores them.

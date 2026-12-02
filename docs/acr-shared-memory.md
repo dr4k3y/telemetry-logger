@@ -52,7 +52,42 @@ Units and quirks:
 
 Populated: `car_model`, `track`, `player_name`, `track_spline_length` (e.g. 10773.6 m). `sm_version` and `ac_version` are empty.
 
+## Game states (`tl-dev probe --seconds 180`: drive, pause, resume, restart, back to menu)
+
+| State | Physics counter | Graphics counter | Static page | Physics content |
+|---|---|---|---|---|
+| Start line (before the start) | ~333 /s | ~90 /s | stage loaded | real values, `current_time` 00:00.000 |
+| Driving | ~333 /s | ~95 /s (frame rate) | stage loaded | real values |
+| Pause (ESC menu) | **~620 /s** | stopped | stage loaded | **all zeros** (0 K temperatures, gear 0) |
+| Stage restart | resets (large negative jump) | resets | unchanged | `current_time` and `distance_traveled` start over |
+| Main menu | stopped | stopped | **all zeros** | zeros |
+
+How the logger uses this (`tl-acr` source):
+
+- menu = static page empty; recording stops after `menu_grace_s`,
+- pause = stage loaded but `air_temp`, `water_temp` and `tyre_core_temperature[0]` are all 0; nothing is recorded and polling slows to 10 Hz; recording stops after `idle_timeout_s`,
+- driving = stage loaded and physics filled; a restart keeps the same file (the viewer splits runs on the time/distance reset).
+
+## Polling cost and losses (logger recording while driving, 28 s each)
+
+| Poll period | Logger CPU (one core) | Missed physics steps |
+|---|---|---|
+| 1 ms | 0.99 % | 2.5 % |
+| 0.5 ms (default) | 1.14 % | 0.96 % |
+
+Physics steps are not evenly spaced: observed intervals cluster around 1.5, 3.0 and 4.5 ms, and some steps come less than 1 ms apart, so any polling misses a few. `tl-dev trace` records the exact publish timeline (busy-polling) for designing a smarter schedule. Checking whether `acr.exe` is alive must be cheap: a process-list snapshot every second cost ~0.7 % of a core, a `SYNCHRONIZE` handle costs nothing measurable.
+
+## Compression (`tl-dev codec-bench`, 36 s of driving)
+
+| Encoding | Physics | Graphics | Speed |
+|---|---|---|---|
+| XOR rows + zstd 1 (format v1) | 2.6x | 83x | 329 MB/s |
+| XOR + byte columns + zstd 1 (format v2) | 3.3x | 128x | 361 MB/s |
+| XOR + byte columns + zstd 3 / 6 | 3.3x | 129x / 131x | 218 / 95 MB/s |
+
+Physics floats change on every step, so ~3.3x is close to the lossless limit: about 80 KB/s, roughly 290 MB per hour of driving.
+
 ## Still to verify
 
-- Menu, pause, replay and results screen: does the physics counter stop? Is the static page cleared when returning to the menu?
-- Stage restart: what happens to `distance_traveled` and `current_time`.
+- Replay and the results screen at the end of a stage.
+- An exact publish timeline (`tl-dev trace`) to design a cheaper polling schedule (thread priority is deliberately not raised).

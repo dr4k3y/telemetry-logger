@@ -474,6 +474,7 @@ dependencies = [
  "tl-format",
  "tl-win",
  "zerocopy",
+ "zstd",
 ]
 
 [[package]]
@@ -496,6 +497,7 @@ dependencies = [
  "serde",
  "tl-acr",
  "tl-capture",
+ "tl-win",
  "toml",
 ]
 

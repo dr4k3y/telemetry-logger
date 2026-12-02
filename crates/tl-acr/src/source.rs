@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use tl_capture::{GameSource, Observation, PageDesc, Phase};
 use tl_win::time::duration_to_qpc;
-use tl_win::{SharedMapping, find_process};
+use tl_win::{ProcessWatch, SharedMapping, find_process};
 use zerocopy::{FromZeros, IntoBytes};
 
-use crate::{PROCESS_NAME, Page, STEAM_APP_ID, Static, Status, wstr};
+use crate::{Names, PROCESS_NAME, Page, Physics, STEAM_APP_ID, Static, Status, wstr};
 
 pub const PAGE_PHYSICS: u16 = 0;
 pub const PAGE_GRAPHICS: u16 = 1;
@@ -48,6 +48,14 @@ const STATIC_CHECK: Duration = Duration::from_secs(1);
 /// Retries of a torn copy before accepting it.
 const MAX_RETRIES: u32 = 2;
 
+/// Physics fields that are never zero while driving (Kelvin temperatures).
+/// ACR zeroes the whole physics page while the game is paused.
+const LIVENESS_OFFSETS: [usize; 3] = [
+    core::mem::offset_of!(Physics, air_temp),
+    core::mem::offset_of!(Physics, water_temp),
+    core::mem::offset_of!(Physics, tyre_core_temperature),
+];
+
 struct Maps {
     physics: SharedMapping,
     graphics: SharedMapping,
@@ -55,8 +63,8 @@ struct Maps {
 }
 
 impl Maps {
-    fn open() -> io::Result<Self> {
-        let open = |p: Page| SharedMapping::open_read(p.mapping_name(), p.size());
+    fn open(names: Names) -> io::Result<Self> {
+        let open = |p: Page| SharedMapping::open_read(p.mapping_name_for(names), p.size());
         Ok(Self {
             physics: open(Page::Physics)?,
             graphics: open(Page::Graphics)?,
@@ -66,8 +74,10 @@ impl Maps {
 }
 
 pub struct AcrSource {
+    names: Names,
     check_process: bool,
     maps: Option<Maps>,
+    process: Option<ProcessWatch>,
     /// Last copied packet id of physics and graphics.
     last_ids: [Option<i32>; 2],
     static_page: Static,
@@ -82,19 +92,21 @@ pub struct AcrSource {
 impl AcrSource {
     /// Source for the real game: requires `acr.exe` to be running.
     pub fn new() -> Self {
-        Self::with_process_check(true)
+        Self::with_names(Names::Game)
     }
 
-    /// Source that trusts the mappings without checking for `acr.exe`
-    /// (for the `tl-dev sim` game simulator).
-    pub fn without_process_check() -> Self {
-        Self::with_process_check(false)
+    /// Source for the `tl-dev sim` simulator: its own mapping names, no
+    /// process check. Never picks up the real game.
+    pub fn simulated() -> Self {
+        Self::with_names(Names::Simulator)
     }
 
-    fn with_process_check(check_process: bool) -> Self {
+    fn with_names(names: Names) -> Self {
         Self {
-            check_process,
+            names,
+            check_process: names == Names::Game,
             maps: None,
+            process: None,
             last_ids: [None; 2],
             static_page: Static::new_zeroed(),
             last_static: Static::new_zeroed(),
@@ -148,20 +160,24 @@ fn session_key(s: &Static) -> Option<u64> {
     Some(h)
 }
 
-/// Map the ACC status field to a phase.
+/// Map the game state to a phase.
 ///
 /// ACR (verified on build 26756580) never fills `status`: it stays 0
-/// (`AC_OFF`) even while driving. So "off" with a loaded stage (non-empty
-/// static page) counts as live; the session tracker additionally requires the
-/// physics counter to advance, which separates driving from pause and menus.
-/// Real ACC-style values are still honoured in case a future build sets them.
-fn phase(status: i32, stage_loaded: bool) -> Phase {
+/// (`AC_OFF`) even while driving. Instead:
+/// - menu: the static page is empty and nothing updates,
+/// - pause: the physics counter keeps running (~620 Hz) but the page is
+///   zeroed, and graphics stops,
+/// - driving: stage loaded and physics filled with real values.
+///
+/// Real ACC-style status values are still honoured in case a future build sets them.
+fn phase(status: i32, stage_loaded: bool, physics_zeroed: bool) -> Phase {
     match Status::from(status) {
         Status::Live => Phase::Live,
         Status::Pause => Phase::Paused,
         Status::Replay => Phase::Replay,
-        Status::Off | Status::Unknown(_) if stage_loaded => Phase::Live,
-        Status::Off | Status::Unknown(_) => Phase::Menu,
+        Status::Off | Status::Unknown(_) if !stage_loaded => Phase::Menu,
+        Status::Off | Status::Unknown(_) if physics_zeroed => Phase::Paused,
+        Status::Off | Status::Unknown(_) => Phase::Live,
     }
 }
 
@@ -175,14 +191,21 @@ impl GameSource for AcrSource {
     }
 
     fn attach(&mut self) -> io::Result<bool> {
-        if self.check_process && find_process(PROCESS_NAME)?.is_none() {
-            return Ok(false);
-        }
-        match Maps::open() {
-            Ok(maps) => self.maps = Some(maps),
+        // Opening the mappings is cheap; scanning the process list is not,
+        // so only scan once the mappings exist.
+        let maps = match Maps::open(self.names) {
+            Ok(maps) => maps,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e),
+        };
+        if self.check_process {
+            // The same names are used by AC1/ACC: require acr.exe.
+            let Some(pid) = find_process(PROCESS_NAME)? else {
+                return Ok(false);
+            };
+            self.process = Some(ProcessWatch::open(pid)?);
         }
+        self.maps = Some(maps);
         if self.build_id.is_none() {
             self.build_id = Some(crate::steam::find_build_id(STEAM_APP_ID));
         }
@@ -194,6 +217,7 @@ impl GameSource for AcrSource {
 
     fn detach(&mut self) {
         self.maps = None;
+        self.process = None;
         self.session_key = None;
     }
 
@@ -204,17 +228,26 @@ impl GameSource for AcrSource {
     fn alive(&mut self) -> bool {
         // Our handle keeps the mapping alive after the game exits, so the
         // process is the only reliable signal.
-        !self.check_process || find_process(PROCESS_NAME).map_or(true, |p| p.is_some())
+        self.process.as_ref().is_none_or(|p| !p.has_exited())
     }
 
     fn observe(&mut self, now: i64) -> Observation {
-        if now >= self.next_static_check {
+        // Until a stage is loaded, check on every (slow, idle) poll so that
+        // recording starts without delay; afterwards once per second.
+        if self.session_key.is_none() || now >= self.next_static_check {
             self.next_static_check = now + duration_to_qpc(STATIC_CHECK);
             self.refresh_static();
         }
         let maps = self.maps();
+        let physics_zeroed = LIVENESS_OFFSETS
+            .iter()
+            .all(|&o| maps.physics.read_i32(o) == 0);
         Observation {
-            phase: phase(maps.graphics.read_i32(4), self.session_key.is_some()),
+            phase: phase(
+                maps.graphics.read_i32(4),
+                self.session_key.is_some(),
+                physics_zeroed,
+            ),
             physics_counter: i64::from(maps.physics.read_i32(0)),
             session_key: self.session_key,
         }
@@ -291,11 +324,13 @@ mod tests {
     }
 
     #[test]
-    fn status_off_with_loaded_stage_is_live() {
-        assert_eq!(phase(0, true), Phase::Live);
-        assert_eq!(phase(0, false), Phase::Menu);
-        assert_eq!(phase(3, true), Phase::Paused);
-        assert_eq!(phase(1, true), Phase::Replay);
+    fn phase_from_stage_and_zeroed_physics() {
+        assert_eq!(phase(0, true, false), Phase::Live);
+        assert_eq!(phase(0, true, true), Phase::Paused);
+        assert_eq!(phase(0, false, true), Phase::Menu);
+        assert_eq!(phase(0, false, false), Phase::Menu);
+        assert_eq!(phase(3, true, false), Phase::Paused);
+        assert_eq!(phase(1, true, false), Phase::Replay);
     }
 
     #[test]

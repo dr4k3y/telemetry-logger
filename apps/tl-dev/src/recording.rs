@@ -30,7 +30,8 @@ struct PageSummary {
     stored: u64,
     /// Gaps in the packet counter (frames the logger did not see).
     missed: u64,
-    last_id: Option<i32>,
+    /// Timestamp and packet id of the previous frame.
+    last: Option<(i64, i32)>,
 }
 
 pub fn info(path: &Path) -> Result<()> {
@@ -61,15 +62,22 @@ pub fn info(path: &Path) -> Result<()> {
                 let has_counter = h
                     .page(c.header.page)
                     .and_then(|p| page_by_name(&p.name))
-                    .is_some_and(|p| p.packet_id_offset().is_some());
+                    // Graphics is deliberately decimated, so only physics gaps are losses.
+                    .is_some_and(|p| p == Page::Physics);
                 if has_counter {
                     let frames = r.read_frames(c)?;
-                    for (_, f) in frames.iter() {
+                    // Only gaps inside continuous sampling count as missed;
+                    // pauses and restarts also advance or reset the counter.
+                    let continuous = h.qpc_frequency as i64 / 50; // 20 ms
+                    for (ts, f) in frames.iter() {
                         let id = i32::from_le_bytes([f[0], f[1], f[2], f[3]]);
-                        if let Some(prev) = s.last_id {
-                            s.missed += (i64::from(id.wrapping_sub(prev)) - 1).max(0) as u64;
+                        if let Some((prev_ts, prev)) = s.last
+                            && ts - prev_ts < continuous
+                        {
+                            s.missed +=
+                                (i64::from(id.wrapping_sub(prev)) - 1).clamp(0, 1000) as u64;
                         }
-                        s.last_id = Some(id);
+                        s.last = Some((ts, id));
                     }
                 }
             }

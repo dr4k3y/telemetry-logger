@@ -64,6 +64,7 @@ pub struct Reader<R: Read + Seek> {
     header: Header,
     data_start: u64,
     file_len: u64,
+    version: u16,
     decompressor: zstd::bulk::Decompressor<'static>,
 }
 
@@ -77,18 +78,24 @@ impl<R: Read + Seek> Reader<R> {
     pub fn new(mut inner: R) -> Result<Self> {
         let file_len = inner.seek(SeekFrom::End(0))?;
         inner.seek(SeekFrom::Start(0))?;
-        let (header, data_start) = Header::read_from(&mut inner)?;
+        let (header, data_start, version) = Header::read_from(&mut inner)?;
         Ok(Self {
             inner,
             header,
             data_start,
             file_len,
+            version,
             decompressor: zstd::bulk::Decompressor::new()?,
         })
     }
 
     pub fn header(&self) -> &Header {
         &self.header
+    }
+
+    /// Format version of the file.
+    pub fn format_version(&self) -> u16 {
+        self.version
     }
 
     /// Walk all chunk headers. Never fails on a damaged tail: it reports it in
@@ -168,7 +175,7 @@ impl<R: Read + Seek> Reader<R> {
             .size as usize;
         let raw = self.read_payload(chunk)?;
         let (timestamps, data) =
-            codec::decode_frames(&raw, page_size, h.count as usize, h.first_ts)?;
+            codec::decode_frames(&raw, page_size, h.count as usize, h.first_ts, self.version)?;
         Ok(Frames {
             page: h.page,
             page_size,

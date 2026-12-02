@@ -21,22 +21,34 @@ pub(crate) fn encode_frames(
         prev_ts = ts;
     }
 
-    let mut prev: Option<&[u8]> = None;
-    for frame in frames.chunks_exact(page_size) {
-        match prev {
-            None => out.extend_from_slice(frame),
-            Some(p) => out.extend(frame.iter().zip(p).map(|(a, b)| a ^ b)),
+    // Byte columns: byte k of every frame (XOR-ed with the previous frame)
+    // is stored contiguously. Each column is the time series of one byte of
+    // one field, which compresses far better than whole frames in a row.
+    let n = timestamps.len();
+    let start = out.len();
+    out.resize(start + frames.len(), 0);
+    let cols = &mut out[start..];
+    for (i, frame) in frames.chunks_exact(page_size).enumerate() {
+        if i == 0 {
+            for (b, &v) in frame.iter().enumerate() {
+                cols[b * n] = v;
+            }
+        } else {
+            let prev = &frames[(i - 1) * page_size..i * page_size];
+            for (b, (&v, &p)) in frame.iter().zip(prev).enumerate() {
+                cols[b * n + i] = v ^ p;
+            }
         }
-        prev = Some(frame);
     }
 }
 
-/// Inverse of [`encode_frames`].
+/// Inverse of [`encode_frames`]. `version` 1 files store frames row by row.
 pub(crate) fn decode_frames(
     raw: &[u8],
     page_size: usize,
     count: usize,
     first_ts: i64,
+    version: u16,
 ) -> Result<(Vec<i64>, Vec<u8>)> {
     if page_size == 0 || raw.len() != count * (8 + page_size) {
         return Err(corrupt("frames payload has unexpected length"));
@@ -50,7 +62,17 @@ pub(crate) fn decode_frames(
         timestamps.push(ts);
     }
 
-    let mut frames = frame_bytes.to_vec();
+    let mut frames = if version == 1 {
+        frame_bytes.to_vec()
+    } else {
+        let mut rows = vec![0u8; frame_bytes.len()];
+        for (b, col) in frame_bytes.chunks_exact(count.max(1)).enumerate() {
+            for (i, &v) in col.iter().enumerate() {
+                rows[i * page_size + b] = v;
+            }
+        }
+        rows
+    };
     for i in 1..count {
         let (done, rest) = frames.split_at_mut(i * page_size);
         let prev = &done[(i - 1) * page_size..];
@@ -115,7 +137,8 @@ mod tests {
         let frames: Vec<u8> = (0..ts.len() * page).map(|i| (i * 7 % 251) as u8).collect();
         let mut raw = Vec::new();
         encode_frames(&mut raw, page, &ts, &frames);
-        let (ts2, frames2) = decode_frames(&raw, page, ts.len(), ts[0]).unwrap();
+        let (ts2, frames2) =
+            decode_frames(&raw, page, ts.len(), ts[0], crate::FORMAT_VERSION).unwrap();
         assert_eq!(ts2, ts);
         assert_eq!(frames2, frames);
     }
@@ -126,7 +149,21 @@ mod tests {
         let frames: Vec<u8> = frame.iter().chain(frame.iter()).copied().collect();
         let mut raw = Vec::new();
         encode_frames(&mut raw, 16, &[0, 1], &frames);
-        assert!(raw[16 + 16..].iter().all(|&b| b == 0));
+        // Columns of [frame0 byte, xor with frame0]: every second byte is zero.
+        assert!(raw[16..].chunks_exact(2).all(|c| c == [0xAB, 0]));
+    }
+
+    #[test]
+    fn decodes_version_1_row_layout() {
+        // v1: timestamp deltas, then frames row by row (XOR with previous).
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&0u64.to_le_bytes());
+        raw.extend_from_slice(&5u64.to_le_bytes());
+        raw.extend_from_slice(&[1, 2, 3, 4]);
+        raw.extend_from_slice(&[1 ^ 9, 2 ^ 8, 0, 0]);
+        let (ts, frames) = decode_frames(&raw, 4, 2, 100, 1).unwrap();
+        assert_eq!(ts, [100, 105]);
+        assert_eq!(frames, [1, 2, 3, 4, 9, 8, 3, 4]);
     }
 
     #[test]

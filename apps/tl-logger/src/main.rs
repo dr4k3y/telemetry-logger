@@ -35,7 +35,7 @@ struct Args {
     /// Config file (default: %APPDATA%\telemetry_logger\config.toml).
     #[arg(long)]
     config: Option<PathBuf>,
-    /// Do not require acr.exe; record from the `tl-dev sim` simulator.
+    /// Record from the `tl-dev sim` simulator instead of the game.
     #[arg(long)]
     sim: bool,
     /// Stop cleanly after this many seconds (for tests and measurements).
@@ -67,7 +67,7 @@ fn run_console(args: Args) -> Result<()> {
     println!("Waiting for Assetto Corsa Rally... (Ctrl+C to stop)\n");
 
     let source = if args.sim {
-        AcrSource::without_process_check()
+        AcrSource::simulated()
     } else {
         AcrSource::new()
     };
