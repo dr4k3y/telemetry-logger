@@ -1,0 +1,52 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[workspace.dependencies]
+tl-win = { path = "crates/tl-win" }
+tl-acr = { path = "crates/tl-acr" }
+tl-format = { path = "crates/tl-format" }
+tl-capture = { path = "crates/tl-capture" }
+
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+crc32fast = "1"
+dirs = "6"
+ctrlc = "3"
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+thiserror = "2"
+zstd = "0.13"
+zerocopy = { version = "0.8", features = ["derive"] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Memory",
+    "Win32_System_Performance",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+# Small, fast binary for the logger: it runs next to the game, so every
+# cycle and megabyte counts.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
