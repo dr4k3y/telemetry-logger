@@ -82,12 +82,17 @@ impl OpenFile {
             pages: start.pages.clone(),
             meta: start.meta.clone(),
         };
-        let writer = Writer::new(
+        let writer = match Writer::new(
             BufWriter::with_capacity(WRITE_BUFFER, file),
             &header,
             zstd_level,
-        )
-        .map_err(io::Error::other)?;
+        ) {
+            Ok(w) => w,
+            Err(e) => {
+                let _ = fs::remove_file(&part_path);
+                return Err(io::Error::other(e));
+            }
+        };
         Ok((
             Self {
                 writer,

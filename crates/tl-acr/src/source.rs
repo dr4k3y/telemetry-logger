@@ -75,7 +75,7 @@ impl Maps {
 
 pub struct AcrSource {
     names: Names,
-    check_process: bool,
+    alive_checks: u32,
     maps: Option<Maps>,
     process: Option<ProcessWatch>,
     /// Last copied packet id of physics and graphics.
@@ -104,7 +104,7 @@ impl AcrSource {
     fn with_names(names: Names) -> Self {
         Self {
             names,
-            check_process: names == Names::Game,
+            alive_checks: 0,
             maps: None,
             process: None,
             last_ids: [None; 2],
@@ -138,6 +138,12 @@ impl Default for AcrSource {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// PID published by the `tl-dev sim` simulator.
+fn simulator_pid() -> Option<u32> {
+    let map = SharedMapping::open_read(crate::SIM_PID_MAPPING, 4).ok()?;
+    u32::try_from(map.read_i32(0)).ok().filter(|&pid| pid != 0)
 }
 
 /// Identity of the loaded car and stage; `None` while the page is empty (menu).
@@ -198,13 +204,20 @@ impl GameSource for AcrSource {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e),
         };
-        if self.check_process {
-            // The same names are used by AC1/ACC: require acr.exe.
-            let Some(pid) = find_process(PROCESS_NAME)? else {
-                return Ok(false);
-            };
-            self.process = Some(ProcessWatch::open(pid)?);
-        }
+        // Watch the producer process so we notice when it exits: our open
+        // handles keep the mappings alive after that, frozen.
+        self.process = match self.names {
+            Names::Game => {
+                // The same names are used by AC1/ACC: require acr.exe.
+                let Some(pid) = find_process(PROCESS_NAME)? else {
+                    return Ok(false);
+                };
+                // May fail, e.g. if the game runs elevated; `alive` then
+                // falls back to an occasional process-list scan.
+                ProcessWatch::open(pid).ok()
+            }
+            Names::Simulator => simulator_pid().and_then(|pid| ProcessWatch::open(pid).ok()),
+        };
         self.maps = Some(maps);
         if self.build_id.is_none() {
             self.build_id = Some(crate::steam::find_build_id(STEAM_APP_ID));
@@ -228,7 +241,16 @@ impl GameSource for AcrSource {
     fn alive(&mut self) -> bool {
         // Our handle keeps the mapping alive after the game exits, so the
         // process is the only reliable signal.
-        self.process.as_ref().is_none_or(|p| !p.has_exited())
+        match &self.process {
+            Some(p) => !p.has_exited(),
+            None if self.names == Names::Game => {
+                // No SYNCHRONIZE handle: scan the process list, but only
+                // every 5th call (~5 s), since a scan costs real CPU time.
+                self.alive_checks = self.alive_checks.wrapping_add(1);
+                self.alive_checks % 5 != 0 || find_process(PROCESS_NAME).is_ok_and(|p| p.is_some())
+            }
+            None => true,
+        }
     }
 
     fn observe(&mut self, now: i64) -> Observation {

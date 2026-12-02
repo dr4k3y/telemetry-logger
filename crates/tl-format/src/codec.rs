@@ -91,9 +91,14 @@ pub(crate) fn encode_events(out: &mut Vec<u8>, events: &[Event]) {
     }
 }
 
+/// Smallest encoded event: ts (8) + kind (2) + data length (4).
+const MIN_EVENT_LEN: usize = 14;
+
 pub(crate) fn decode_events(raw: &[u8], count: usize) -> Result<Vec<Event>> {
     let mut c = Cursor::new(raw);
-    let mut events = Vec::with_capacity(count);
+    // `count` comes from the chunk header, which the payload CRC does not
+    // cover: never let it size an allocation beyond what the payload can hold.
+    let mut events = Vec::with_capacity(count.min(raw.len() / MIN_EVENT_LEN));
     for _ in 0..count {
         let ts = c.i64()?;
         let kind = c.u16()?;
@@ -164,6 +169,20 @@ mod tests {
         let (ts, frames) = decode_frames(&raw, 4, 2, 100, 1).unwrap();
         assert_eq!(ts, [100, 105]);
         assert_eq!(frames, [1, 2, 3, 4, 9, 8, 3, 4]);
+    }
+
+    #[test]
+    fn absurd_event_count_is_rejected_without_huge_allocation() {
+        let mut raw = Vec::new();
+        encode_events(
+            &mut raw,
+            &[Event {
+                ts: 1,
+                kind: 1,
+                data: vec![],
+            }],
+        );
+        assert!(decode_events(&raw, u32::MAX as usize).is_err());
     }
 
     #[test]

@@ -76,6 +76,8 @@ fn set_wstr(dst: &mut [u16], s: &str) {
 }
 
 struct Game {
+    /// Holds our PID for the logger (only for simulator names).
+    _pid_map: Option<OwnedMapping>,
     physics_map: OwnedMapping,
     graphics_map: OwnedMapping,
     static_map: OwnedMapping,
@@ -96,7 +98,16 @@ impl Game {
             OwnedMapping::create(name, p.size())
                 .with_context(|| format!("cannot create {name} (already in use?)"))
         };
+        let pid_map = if names == Names::Simulator {
+            let mut m = OwnedMapping::create(tl_acr::SIM_PID_MAPPING, 4)
+                .context("cannot create the simulator PID mapping (another simulator running?)")?;
+            m.write_i32(0, std::process::id() as i32);
+            Some(m)
+        } else {
+            None
+        };
         Ok(Self {
+            _pid_map: pid_map,
             physics_map: create(Page::Physics)?,
             graphics_map: create(Page::Graphics)?,
             static_map: create(Page::Static)?,

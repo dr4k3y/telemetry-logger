@@ -183,7 +183,10 @@ impl<S: GameSource> Sampler<S> {
                 }
             }
             if fast {
-                let _ = self.timer.sleep(self.cfg.poll_period);
+                if self.timer.sleep(self.cfg.poll_period).is_err() {
+                    // Never spin: fall back to the coarse system sleep.
+                    std::thread::sleep(self.cfg.poll_period);
+                }
             } else if self.source.is_attached() {
                 std::thread::park_timeout(self.cfg.idle_poll_period);
             }

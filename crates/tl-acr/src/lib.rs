@@ -29,6 +29,10 @@ pub const PROCESS_NAME: &str = "acr.exe";
 /// is running, `Local\acpmf_*` may not belong to ACR.
 pub const CONFLICTING_PROCESSES: &[&str] = &["acs.exe", "AC2-Win64-Shipping.exe"];
 
+/// Mapping in which the `tl-dev sim` simulator publishes its process id, so
+/// the logger can notice when the simulator exits (like it does for the game).
+pub const SIM_PID_MAPPING: &str = "Local\\tlsim_acpmf_pid";
+
 /// Steam app id of Assetto Corsa Rally (for reading the build id from `appmanifest_<id>.acf`).
 pub const STEAM_APP_ID: u32 = 3_917_090;
 
