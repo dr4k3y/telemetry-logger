@@ -13,7 +13,7 @@ use eframe::egui::{self, Color32, Id, RichText};
 use egui_plot::{Line, Plot, PlotBounds, PlotPoint, PlotPoints, PlotUi, Points};
 use serde::{Deserialize, Serialize};
 use tl_acr::{Channel, Page, page_channels};
-use tl_analysis::series::{decimate, nearest_index, time_delta};
+use tl_analysis::series::{decimate, nearest_index, time_delta, time_delta_over_time};
 use tl_analysis::{Recording, Run};
 
 use crate::files::FileEntry;
@@ -38,6 +38,7 @@ const ZOOM_MAP_MIN_HALF_M: f64 = 25.0;
 const WHEEL_ZOOM_PER_POINT: f32 = 0.0036;
 /// Resolution of the time delta plot.
 const DELTA_STEP_M: f64 = 5.0;
+const DELTA_STEP_S: f64 = 0.05;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -110,6 +111,8 @@ struct Viewer {
     hover_x: Option<f64>,
     /// Visible x range of the plots (from the previous frame).
     view_x: Option<(f64, f64)>,
+    /// Reset the plots to the whole run on the next frame (new file or x axis).
+    reset_view: bool,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     /// Physics channel catalog (same for every ACR recording).
@@ -139,6 +142,7 @@ impl Viewer {
             filter: String::new(),
             hover_x: None,
             view_x: None,
+            reset_view: false,
             tx,
             rx,
             catalog: page_channels(Page::Physics),
@@ -218,6 +222,8 @@ impl Viewer {
                                 .iter()
                                 .map(|(i, v)| (*i, run_ranges(&rec.runs, v)))
                                 .collect();
+                            self.reset_view = true;
+                            self.view_x = None;
                             self.open = Some(Open {
                                 rec,
                                 ranges,
@@ -263,8 +269,14 @@ impl Viewer {
             }
             ui.separator();
             ui.label("X axis:");
+            let before = self.settings.axis;
             ui.radio_value(&mut self.settings.axis, XAxis::Distance, "Distance");
             ui.radio_value(&mut self.settings.axis, XAxis::Time, "Time");
+            if self.settings.axis != before {
+                self.reset_view = true;
+                self.view_x = None;
+                self.hover_x = None;
+            }
             ui.separator();
             ui.checkbox(&mut self.settings.show_map, "Map");
             ui.separator();
@@ -447,14 +459,28 @@ impl Viewer {
             .collect();
         let mut hover = None;
         let mut view = None;
+        // Reset every plot in the same frame, then repaint once more so the
+        // linked x axes settle without waiting for mouse input.
+        let reset = std::mem::take(&mut self.reset_view);
+        if reset {
+            ui.ctx().request_repaint();
+        }
+        // Same x range for every plot when showing everything (initially, after a
+        // reset or double click): otherwise each plot would fit its own data.
+        let full_x = runs
+            .iter()
+            .filter_map(|r| {
+                let xs = x_axis(r, axis);
+                Some((*xs.first()?, *xs.last()?))
+            })
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
 
         let link = Id::unique("x-link");
         egui::ScrollArea::vertical()
             .id_salt("plots")
             .show(ui, |ui| {
                 // Time lost (+) or gained (-) against the first shown run.
-                if axis == XAxis::Distance
-                    && let [reference, others @ ..] = runs.as_slice()
+                if let [reference, others @ ..] = runs.as_slice()
                     && !others.is_empty()
                 {
                     let resp = Plot::new("delta")
@@ -466,14 +492,18 @@ impl Viewer {
                         .y_axis_min_width(60.0)
                         .allow_zoom([true, false])
                         .allow_drag([true, false])
+                        .reset_if(reset)
                         .show(ui, |pu| {
                             let mut range = None;
                             for run in others {
-                                let pts = time_delta(
-                                    (&reference.x_dist, &reference.x_time),
-                                    (&run.x_dist, &run.x_time),
-                                    DELTA_STEP_M,
+                                let (r, o) = (
+                                    (&reference.x_dist[..], &reference.x_time[..]),
+                                    (&run.x_dist[..], &run.x_time[..]),
                                 );
+                                let pts = match axis {
+                                    XAxis::Distance => time_delta(r, o, DELTA_STEP_M),
+                                    XAxis::Time => time_delta_over_time(r, o, DELTA_STEP_S),
+                                };
                                 range = pts.iter().fold(range, |r, p| {
                                     let y = p[1] as f32;
                                     Some(
@@ -489,6 +519,11 @@ impl Viewer {
                                 );
                             }
                             set_y_range(pu, range);
+                            if pu.auto_bounds().x
+                                && let Some(full) = full_x
+                            {
+                                pu.set_plot_bounds_x(full.0..=full.1);
+                            }
                             lmb_wheel_zoom(pu);
                             pu.pointer_coordinate().map(|p| p.x)
                         });
@@ -530,6 +565,7 @@ impl Viewer {
                         .allow_drag([true, false])
                         .y_axis_label(label)
                         .y_axis_min_width(60.0)
+                        .reset_if(reset)
                         .show(ui, |pu| {
                             let b = pu.plot_bounds();
                             let (lo, hi) = if pu.auto_bounds().x || b.width() <= 0.0 {
@@ -551,6 +587,11 @@ impl Viewer {
                                 );
                             }
                             set_y_range(pu, range);
+                            if pu.auto_bounds().x
+                                && let Some(full) = full_x
+                            {
+                                pu.set_plot_bounds_x(full.0..=full.1);
+                            }
                             lmb_wheel_zoom(pu);
                             pu.pointer_coordinate().map(|p| p.x)
                         });
@@ -846,4 +887,15 @@ fn set_y_range(pu: &mut PlotUi<'_>, range: Option<(f32, f32)>) {
     let (lo, hi) = (f64::from(lo), f64::from(hi));
     let pad = if hi > lo { (hi - lo) * 0.05 } else { 1.0 };
     pu.set_plot_bounds_y(lo - pad..=hi + pad);
+}
+
+/// `Plot::reset` when `on`.
+trait ResetIf {
+    fn reset_if(self, on: bool) -> Self;
+}
+
+impl ResetIf for Plot<'_> {
+    fn reset_if(self, on: bool) -> Self {
+        if on { self.reset() } else { self }
+    }
 }

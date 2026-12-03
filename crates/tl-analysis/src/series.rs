@@ -81,6 +81,40 @@ pub fn time_delta(reference: (&[f64], &[f64]), run: (&[f64], &[f64]), step: f64)
     out
 }
 
+/// Time difference `run - reference` along the reference run's time, every
+/// `step` seconds: at reference time `t` the reference car is at distance
+/// `d`, and the value is how much later (+) or earlier (-) the other run
+/// reached `d`. Starts once the reference car has moved.
+pub fn time_delta_over_time(
+    reference: (&[f64], &[f64]),
+    run: (&[f64], &[f64]),
+    step: f64,
+) -> Vec<[f64; 2]> {
+    let (ref_dist, ref_time) = reference;
+    let mut out = Vec::new();
+    let (Some(&first), Some(&last)) = (ref_time.first(), ref_time.last()) else {
+        return out;
+    };
+    let mut t = first.max(0.0);
+    while t <= last {
+        let i = ref_time.partition_point(|&v| v < t).min(ref_time.len() - 1);
+        let d = if i == 0 {
+            ref_dist[0]
+        } else {
+            let (t0, t1) = (ref_time[i - 1], ref_time[i]);
+            let a = if t1 > t0 { (t - t0) / (t1 - t0) } else { 0.0 };
+            ref_dist[i - 1] + (ref_dist[i] - ref_dist[i - 1]) * a.clamp(0.0, 1.0)
+        };
+        if d >= 1.0
+            && let Some(tr) = time_at_distance(run.0, run.1, d)
+        {
+            out.push([t, tr - t]);
+        }
+        t += step;
+    }
+    out
+}
+
 /// Index of the sample closest to `x` in sorted `xs`.
 pub fn nearest_index(xs: &[f64], x: f64) -> Option<usize> {
     if xs.is_empty() {
@@ -180,6 +214,12 @@ mod tests {
         assert!((delta[3][1] - 400.0 * 0.025).abs() < 1e-9);
         assert_eq!(time_at_distance(&rd, &rt, 2000.0), None);
         assert_eq!(time_at_distance(&rd, &rt, 15.0), Some(1.5));
+
+        // Over the reference time: at t the reference is at 10 t m, which the
+        // slower run reaches at 1.25 t, so the delta is 0.25 t.
+        let over_time = time_delta_over_time((&rd, &rt), (&xd, &xt), 10.0);
+        assert_eq!(over_time.len(), 10);
+        assert!(over_time.iter().all(|p| (p[1] - 0.25 * p[0]).abs() < 1e-9));
     }
 
     #[test]

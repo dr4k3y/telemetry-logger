@@ -65,7 +65,7 @@ elease	l-viewer.exe path	o
 ecording.tlr
 ```
 
-Also available from the tray menu (Open viewer). A restart of the stage splits the recording into runs (the stage clock and distance reset); tick the runs to overlay them. With distance on the x axis, runs line up on the stage and a time delta plot shows where time was lost (+) or gained (-) against the first ticked run. On the right: the whole track map, a close-up map that zooms together with the plots (it shows as much road as the plots and keeps the car at the cursor in its centre), and the values at the cursor. Drag to pan; hold the left mouse button and scroll up to zoom in or down to zoom out (Ctrl + wheel also zooms); double click to reset. Only the ticked channels are decoded (in the background), so long recordings open quickly.
+Also available from the tray menu (Open viewer). A restart of the stage splits the recording into runs (the stage clock and distance reset); tick the runs to overlay them. With distance on the x axis, runs line up on the stage. A time delta plot shows where time was lost (+) or gained (-) against the first ticked run; with time on the x axis it is drawn over the first run's time (the delta when the other run reached the same spot). On the right: the whole track map, a close-up map that zooms together with the plots (it shows as much road as the plots and keeps the car at the cursor in its centre), and the values at the cursor. Drag to pan; hold the left mouse button and scroll up to zoom in or down to zoom out (Ctrl + wheel also zooms); double click to reset. Only the ticked channels are decoded (in the background), so long recordings open quickly.
 
 ## Testing without the game
 
