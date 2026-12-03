@@ -13,14 +13,13 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use eframe::egui::{self, Color32, Id, RichText};
 use egui_plot::{Line, Plot, PlotBounds, PlotPoint, PlotPoints, PlotUi, Points};
 use serde::{Deserialize, Serialize};
-use tl_acr::{Channel, Page, page_channels};
 use tl_analysis::series::{decimate, nearest_index, time_delta, time_delta_over_time};
+use tl_analysis::{Channel, Columns};
 use tl_analysis::{Recording, Run};
 
 use crate::files::FileEntry;
 use crate::settings::{Outcome, SettingsWindow};
 
-const DEFAULT_CHANNELS: &[&str] = &["speed_kmh", "rpms", "gear", "gas", "brake", "steer_angle"];
 const RUN_COLORS: [Color32; 6] = [
     Color32::from_rgb(0x4e, 0xa1, 0xff),
     Color32::from_rgb(0xff, 0x8c, 0x1a),
@@ -71,7 +70,8 @@ enum XAxis {
 #[serde(default)]
 struct Settings {
     folder: Option<PathBuf>,
-    channels: Vec<String>,
+    /// Ticked channels per game id (channel names differ between games).
+    game_channels: HashMap<String, Vec<String>>,
     axis: XAxis,
     show_map: bool,
 }
@@ -80,14 +80,12 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             folder: None,
-            channels: DEFAULT_CHANNELS.iter().map(|s| s.to_string()).collect(),
+            game_channels: HashMap::new(),
             axis: XAxis::Distance,
             show_map: true,
         }
     }
 }
-
-type Columns = Vec<(usize, Vec<f32>)>;
 
 enum Msg {
     Opened(PathBuf, Box<Result<(Recording, Columns), String>>),
@@ -134,8 +132,12 @@ struct Viewer {
     reset_view: bool,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
-    /// Physics channel catalog (same for every ACR recording).
+    /// Channels of the open game (from the first open recording).
     catalog: Vec<Channel>,
+    /// Game of the open recordings and its ticked channels (kept in
+    /// `settings.game_channels` when another game is opened and on exit).
+    game: Option<String>,
+    channels: Vec<String>,
     settings_window: SettingsWindow,
 }
 
@@ -166,7 +168,9 @@ impl Viewer {
             reset_view: false,
             tx,
             rx,
-            catalog: page_channels(Page::Physics),
+            catalog: Vec::new(),
+            game: None,
+            channels: Vec::new(),
             settings_window: SettingsWindow::new(),
         };
         for (i, p) in paths.into_iter().enumerate() {
@@ -180,13 +184,11 @@ impl Viewer {
         if add && self.opens.iter().any(|o| o.rec.path == path) {
             return;
         }
-        let wanted: Vec<usize> = self
-            .settings
-            .channels
-            .iter()
-            .filter_map(|n| self.catalog.iter().position(|c| &c.name == n))
-            .collect();
-        let preload: Vec<Channel> = wanted.iter().map(|&i| self.catalog[i].clone()).collect();
+        // Decode the channels this game shows while opening (one pass).
+        let preload = match tl_analysis::read_game(&path) {
+            Ok(game) => self.channels_of(&game),
+            Err(_) => Vec::new(), // opening reports the error
+        };
         if !add {
             // A file opened alone supersedes everything pending.
             self.loading.clear();
@@ -201,12 +203,49 @@ impl Viewer {
         self.error = None;
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let res = Recording::open(&path, &preload)
-                .map(|(rec, cols)| (rec, wanted.into_iter().zip(cols).collect()))
-                .map_err(|e| format!("{e:#}"));
+            let res = tl_games::open_recording(&path, &preload).map_err(|e| format!("{e:#}"));
             let _ = tx.send(Msg::Opened(path, Box::new(res)));
             ctx.request_repaint();
         });
+    }
+
+    /// Ticked channels of `game` (its defaults the first time).
+    fn channels_of(&self, game: &str) -> Vec<String> {
+        if self.game.as_deref() == Some(game) {
+            return self.channels.clone();
+        }
+        self.settings
+            .game_channels
+            .get(game)
+            .cloned()
+            .unwrap_or_else(|| {
+                tl_games::get(game)
+                    .map(|g| g.decoder.default_channels())
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect()
+            })
+    }
+
+    /// The first open recording decides the game: switch the channel list.
+    fn set_game(&mut self, rec: &Recording) {
+        let game = rec.game().to_string();
+        if self.game.as_deref() != Some(game.as_str()) {
+            self.store_channels();
+            self.channels = self.channels_of(&game);
+            self.game = Some(game);
+        }
+        self.catalog = rec.channels.clone();
+    }
+
+    /// Remember the ticked channels of the current game in the settings.
+    fn store_channels(&mut self) {
+        if let Some(g) = &self.game {
+            self.settings
+                .game_channels
+                .insert(g.clone(), self.channels.clone());
+        }
     }
 
     /// Start decoding selected channels that are not loaded yet.
@@ -219,7 +258,6 @@ impl Viewer {
     fn request_missing_in(&mut self, ctx: &egui::Context, index: usize) {
         let open = &mut self.opens[index];
         let missing: Vec<usize> = self
-            .settings
             .channels
             .iter()
             .filter_map(|n| open.rec.channel_index(n))
@@ -234,7 +272,7 @@ impl Viewer {
             .map(|&i| open.rec.channels[i].clone())
             .collect();
         let (src, path, tx, ctx) = (
-            open.rec.physics.clone(),
+            open.rec.source.clone(),
             open.rec.path.clone(),
             self.tx.clone(),
             ctx.clone(),
@@ -271,6 +309,7 @@ impl Viewer {
                                 }
                             } else {
                                 self.opens.clear();
+                                self.set_game(&rec);
                             }
                             let shown = (0..rec.runs.len()).map(|_| true).collect();
                             let ranges = cols
@@ -347,7 +386,7 @@ impl Viewer {
             for run in &open.rec.runs {
                 let color = run_color(g);
                 g += 1;
-                if open.shown[run.index] && !run.phys.is_empty() {
+                if open.shown[run.index] && !run.frames.is_empty() {
                     out.push(Shown {
                         open,
                         run,
@@ -570,27 +609,23 @@ impl Viewer {
             .show(ui, |ui| {
                 let mut i = 0;
                 while i < self.catalog.len() {
-                    let field = self.catalog[i].field;
+                    let field = self.catalog[i].group;
                     let end = i + self.catalog[i..]
                         .iter()
-                        .take_while(|c| c.field == field)
+                        .take_while(|c| c.group == field)
                         .count();
                     let group: Vec<usize> = (i..end)
                         .filter(|&k| filter.is_empty() || self.catalog[k].name.contains(&filter))
                         .collect();
                     if group.len() == 1 && end - i == 1 {
-                        channel_checkbox(ui, &mut self.settings.channels, &self.catalog[i]);
+                        channel_checkbox(ui, &mut self.channels, &self.catalog[i]);
                     } else if !group.is_empty() {
                         egui::CollapsingHeader::new(field)
                             .id_salt(field)
                             .default_open(!filter.is_empty())
                             .show(ui, |ui| {
                                 for k in group {
-                                    channel_checkbox(
-                                        ui,
-                                        &mut self.settings.channels,
-                                        &self.catalog[k],
-                                    );
+                                    channel_checkbox(ui, &mut self.channels, &self.catalog[k]);
                                 }
                             });
                     }
@@ -611,14 +646,7 @@ impl Viewer {
                 zoom_map_plot(ui, &runs, axis, hover_x, view_x);
                 ui.separator();
             }
-            values_or_help(
-                ui,
-                &runs,
-                axis,
-                hover_x,
-                &self.settings.channels,
-                &self.catalog,
-            );
+            values_or_help(ui, &runs, axis, hover_x, &self.channels, &self.catalog);
         });
     }
 }
@@ -730,7 +758,7 @@ impl Viewer {
                         hover = resp.inner;
                     }
                 }
-                for name in &self.settings.channels {
+                for name in &self.channels {
                     let Some(ci) = self.catalog.iter().position(|c| &c.name == name) else {
                         continue;
                     };
@@ -777,7 +805,7 @@ impl Viewer {
                                     continue;
                                 };
                                 let xs = x_axis(s.run, axis);
-                                let ys = &values[s.run.phys.clone()];
+                                let ys = &values[s.run.frames.clone()];
                                 let pts = decimate(xs, ys, lo, hi, buckets);
                                 pu.line(
                                     Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color),
@@ -835,6 +863,7 @@ impl eframe::App for Viewer {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.store_channels();
         eframe::set_value(storage, eframe::APP_KEY, &self.settings);
     }
 }
@@ -915,14 +944,12 @@ fn file_name(p: &Path) -> String {
 
 /// Physics frame of `run` at the cursor.
 fn frame_at(run: &Run, axis: XAxis, x: f64) -> Option<usize> {
-    nearest_index(x_axis(run, axis), x).map(|i| run.phys.start + i)
+    nearest_index(x_axis(run, axis), x).map(|i| run.frames.start + i)
 }
 
-/// Plot position of a car position `[x, z]` (game coordinates). With game z
-/// to the right and x up the map matches the real-world orientation (north
-/// up), checked against rally-maps.com for Greece Elatia - Zeli.
+/// Plot position of a map position `[east, north]` (north up).
 fn map_point(p: [f32; 2]) -> [f64; 2] {
-    [f64::from(p[1]), f64::from(p[0])]
+    [f64::from(p[0]), f64::from(p[1])]
 }
 
 /// Track seen from above, one line per run, with the cursor position.
@@ -934,7 +961,7 @@ fn map_plot(ui: &mut egui::Ui, runs: &[Shown<'_>], axis: XAxis, x: Option<f64>) 
         .allow_scroll(false)
         .show(ui, |pu| {
             for s in runs {
-                let gfx = &s.open.rec.map[s.run.gfx.clone()];
+                let gfx = &s.open.rec.positions[s.run.pos.clone()];
                 let step = gfx.len().div_ceil(MAP_MAX_POINTS).max(1);
                 let pts: Vec<[f64; 2]> = gfx.iter().step_by(step).map(|&p| map_point(p)).collect();
                 pu.line(Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color));
@@ -949,8 +976,8 @@ fn map_plot(ui: &mut egui::Ui, runs: &[Shown<'_>], axis: XAxis, x: Option<f64>) 
 fn car_position(s: &Shown<'_>, axis: XAxis, x: f64) -> Option<[f64; 2]> {
     let (rec, run) = (&s.open.rec, s.run);
     let fi = frame_at(run, axis, x)?;
-    let gi = nearest_index(&rec.graphics_t, rec.physics_t[fi])?;
-    Some(map_point(rec.map[gi]))
+    let gi = nearest_index(&rec.pos_t, rec.frame_t[fi])?;
+    Some(map_point(rec.positions[gi]))
 }
 
 /// Stage distance (m) covered by the plot x range `lo..hi` of `run`.
@@ -1007,7 +1034,7 @@ fn zoom_map_plot(
                 ));
             }
             for s in runs {
-                let gfx = &s.open.rec.map[s.run.gfx.clone()];
+                let gfx = &s.open.rec.positions[s.run.pos.clone()];
                 let step = gfx.len().div_ceil(ZOOM_MAP_MAX_POINTS).max(1);
                 let pts: Vec<[f64; 2]> = gfx.iter().step_by(step).map(|&p| map_point(p)).collect();
                 pu.line(
@@ -1084,7 +1111,7 @@ fn lmb_wheel_zoom(pu: &mut PlotUi<'_>) {
 fn run_ranges(runs: &[Run], values: &[f32]) -> Vec<(f32, f32)> {
     runs.iter()
         .map(|run| {
-            values[run.phys.clone()]
+            values[run.frames.clone()]
                 .iter()
                 .filter(|v| v.is_finite())
                 .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &v| {

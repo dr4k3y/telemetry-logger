@@ -1,11 +1,11 @@
-//! Open a synthetic ACR recording with a restart and check timelines, runs
-//! and lazily loaded channels.
+//! Open a synthetic ACR recording with a restart through the ACR decoder and
+//! check timelines, runs and lazily loaded channels.
 
 use std::fs::File;
 use std::io::BufWriter;
 
 use tl_acr::{Graphics, Page, Physics};
-use tl_analysis::Recording;
+use tl_analysis::GameDecoder;
 use tl_format::{Header, PageInfo, Writer};
 use zerocopy::{FromZeros, IntoBytes};
 
@@ -74,28 +74,32 @@ fn opens_recording_and_splits_runs() {
     w.write_frames(1, &gts, &gdata).unwrap();
     w.finish(&[]).unwrap();
 
-    let rec_channels = tl_acr::page_channels(Page::Physics);
-    let speed = rec_channels
-        .iter()
-        .find(|c| c.name == "speed_kmh")
-        .unwrap()
-        .clone();
-    let (rec, pre) = Recording::open(&path, std::slice::from_ref(&speed)).unwrap();
+    let (rec, pre) = tl_acr::analysis::DECODER
+        .open(
+            &path,
+            &["speed_kmh".to_string(), "no_such_channel".to_string()],
+        )
+        .unwrap();
+    let speed = rec.channels[rec.channel_index("speed_kmh").unwrap()].clone();
+    assert_eq!(pre.len(), 1, "unknown names are skipped");
+    assert_eq!(pre[0].0, rec.channel_index("speed_kmh").unwrap());
+    let pre: Vec<Vec<f32>> = pre.into_iter().map(|(_, v)| v).collect();
+    assert_eq!(rec.game(), "acr");
 
     assert_eq!(rec.car(), "Test Car");
     // Stage identity (decides which recordings can be compared), also from the header alone.
     assert_eq!(rec.stage().as_deref(), Some("acr: Test Stage"));
     assert_eq!(tl_analysis::read_stage(&path), rec.stage());
     assert_eq!(tl_analysis::read_stage(&dir.join("missing.tlr")), None);
-    assert_eq!(rec.physics_t.len(), 2000);
-    assert_eq!(rec.graphics_t.len(), 200);
+    assert_eq!(rec.frame_t.len(), 2000);
+    assert_eq!(rec.pos_t.len(), 200);
     assert_eq!(pre[0].len(), 2000);
     assert_eq!(pre[0][500], 72.0);
 
     assert_eq!(rec.runs.len(), 2);
     let (a, b) = (&rec.runs[0], &rec.runs[1]);
-    assert_eq!(a.phys, 0..1000);
-    assert_eq!(b.phys, 1000..2000);
+    assert_eq!(a.frames, 0..1000);
+    assert_eq!(b.frames, 1000..2000);
     assert!((a.clock_zero.unwrap() - 1.0).abs() < 0.02);
     assert!((b.clock_zero.unwrap() - 13.0).abs() < 0.02);
     assert!((a.stage_time - 8.9).abs() < 0.02);
@@ -107,7 +111,7 @@ fn opens_recording_and_splits_runs() {
 
     // Lazy loading gives the same values.
     let gear = rec.channels[rec.channel_index("gear").unwrap()].clone();
-    let loaded = rec.physics.load(&[gear, speed]).unwrap();
+    let loaded = rec.source.load(&[gear, speed]).unwrap();
     assert_eq!(loaded[0][10], 1.0);
     assert_eq!(loaded[0][1500], 2.0);
     assert_eq!(loaded[1], pre[0]);

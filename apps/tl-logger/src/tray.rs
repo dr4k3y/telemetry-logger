@@ -8,11 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use tl_acr::AcrSource;
 use tl_capture::status::Notify;
-use tl_capture::{Capture, CaptureState, Phase, StatusSnapshot};
+use tl_capture::{CaptureState, Phase, StatusSnapshot};
+use tl_games::Game;
 use tl_logger::applog::AppLog;
-use tl_logger::config::CaptureSection;
+use tl_logger::captures::{Captures, most_relevant};
+use tl_logger::config::{CaptureSection, GameSection};
 use tl_logger::{Config, INSTANCE_MUTEX, QUIT_EVENT, SETTINGS_CHANGED_EVENT, report};
 use tl_win::ui::{
     LoopEvent, MessageKind, NamedEvent, SingleInstance, ThreadTimer, Waker, message_box,
@@ -62,12 +63,16 @@ struct App {
     config_path: PathBuf,
     sim: bool,
     waker: Waker,
-    capture: Option<Capture>,
+    /// One pipeline per enabled game.
+    captures: Option<Captures>,
     tray: TrayIcon,
     items: Items,
     icons: Icons,
     log: AppLog,
-    last: StatusSnapshot,
+    /// Last status of every game (for logging changes).
+    last: Vec<(&'static Game, StatusSnapshot)>,
+    /// Status shown in the tray: the most relevant game.
+    shown: StatusSnapshot,
     refresh: Option<ThreadTimer>,
     /// Capture settings changed while recording; restart when it ends.
     restart_pending: bool,
@@ -189,12 +194,13 @@ pub fn run(args: Args) -> Result<()> {
         config_path,
         sim: args.sim,
         waker: waker.clone(),
-        capture: None,
+        captures: None,
         tray,
         items,
         icons,
         log,
-        last: StatusSnapshot::default(),
+        last: Vec::new(),
+        shown: StatusSnapshot::default(),
         refresh: None,
         restart_pending: false,
         settings_changed,
@@ -206,7 +212,7 @@ pub fn run(args: Args) -> Result<()> {
     run_message_loop(&waker, |event| app.handle(event));
 
     app.log.line("exiting");
-    if let Some(c) = app.capture.take() {
+    if let Some(c) = app.captures.take() {
         let s = c.shutdown();
         app.log_changes(&s);
     }
@@ -215,17 +221,13 @@ pub fn run(args: Args) -> Result<()> {
 
 impl App {
     fn start_capture(&mut self) -> Result<()> {
-        let source = if self.sim {
-            AcrSource::simulated()
-        } else {
-            AcrSource::new()
-        };
         let waker = self.waker.clone();
         let notify: Notify = Arc::new(move || waker.wake());
-        let capture = Capture::start(source, self.config.capture_config(), Some(notify))
-            .context("cannot start the capture")?;
-        capture.set_auto_record(self.items.auto_record.is_checked());
-        self.capture = Some(capture);
+        let captures = Captures::start(&self.config, self.sim, Some(notify), |_| {})?;
+        captures.set_auto_record(self.items.auto_record.is_checked());
+        let names: Vec<&str> = captures.games().map(|g| g.name).collect();
+        self.log.line(&format!("watching: {}", names.join(", ")));
+        self.captures = Some(captures);
         Ok(())
     }
 
@@ -271,7 +273,7 @@ impl App {
                 "automatic recording {}",
                 if on { "on" } else { "off" }
             ));
-            if let Some(c) = &self.capture {
+            if let Some(c) = &self.captures {
                 c.set_auto_record(on);
             }
             // Persist it, so the viewer's settings show the same state.
@@ -290,9 +292,16 @@ impl App {
 
     /// Update icon, tooltip and menu from the capture status.
     fn refresh(&mut self) {
-        let Some(capture) = &self.capture else { return };
-        let s = capture.status();
-        self.log_changes(&s);
+        let Some(captures) = &self.captures else {
+            return;
+        };
+        let all = captures.statuses();
+        let watched: Vec<&str> = captures.games().map(|g| g.name).collect();
+        self.log_changes(&all);
+        let (game, s) = match most_relevant(&all) {
+            Some((g, s)) => (Some(*g), s.clone()),
+            None => (None, StatusSnapshot::default()),
+        };
 
         let recording = s.state == CaptureState::Recording;
         if recording && self.refresh.is_none() {
@@ -315,7 +324,7 @@ impl App {
             .tray
             .set_icon(Some(self.icons.get(look, problem.is_some())));
 
-        let status = status_text(&s);
+        let status = status_text(game, &s, &watched);
         self.items.status.set_text(&status);
         let mut tip = format!("{TITLE}\n{status}");
         if let Some(p) = problem {
@@ -324,22 +333,33 @@ impl App {
         }
         let _ = self.tray.set_tooltip(Some(truncate(&tip, TOOLTIP_MAX)));
 
+        self.shown = s;
         if self.restart_pending && !recording {
             self.restart_pending = false;
             self.restart_capture();
         }
-        self.last = s;
     }
 
-    fn log_changes(&mut self, s: &StatusSnapshot) {
-        for line in report::changes(&self.last, s) {
-            self.log.line(line.trim_start());
+    /// Log what changed in each game's status (lines prefixed with the game id).
+    fn log_changes(&mut self, all: &[(&'static Game, StatusSnapshot)]) {
+        for (game, new) in all {
+            let old = self
+                .last
+                .iter()
+                .find(|(g, _)| g.id == game.id)
+                .map(|(_, s)| s.clone())
+                .unwrap_or_default();
+            for line in report::changes(&old, new) {
+                self.log
+                    .line(&format!("{}: {}", game.id, line.trim_start()));
+            }
         }
+        self.last = all.to_vec();
     }
 
     /// Folder of the current or last recording, else the configured one.
     fn recordings_dir(&self) -> PathBuf {
-        self.last
+        self.shown
             .output_dir
             .clone()
             .unwrap_or_else(|| self.config.output.dir.clone())
@@ -356,10 +376,7 @@ impl App {
     }
 
     fn open_dir(&self) {
-        let mut dir = self.recordings_dir();
-        if self.config.output.per_game_subfolders && self.last.output_dir.is_none() {
-            dir = dir.join("ACR");
-        }
+        let dir = self.recordings_dir();
         let _ = std::fs::create_dir_all(&dir);
         let _ = Command::new("explorer.exe").arg(&dir).spawn();
     }
@@ -384,20 +401,21 @@ impl App {
                 self.config.output.dir.display()
             ));
         }
-        if let Some(c) = &self.capture {
-            c.set_output(self.config.output_config());
+        if let Some(c) = &self.captures {
+            c.set_output(&self.config, None);
         }
         if self.config.capture.auto_record != old.capture.auto_record {
             self.items
                 .auto_record
                 .set_checked(self.config.capture.auto_record);
-            if let Some(c) = &self.capture {
+            if let Some(c) = &self.captures {
                 c.set_auto_record(self.config.capture.auto_record);
             }
         }
-        // Timing and compression need a new pipeline; never cut a recording short for it.
-        if capture_params(&old.capture) != capture_params(&self.config.capture) {
-            if self.last.state == CaptureState::Recording {
+        // Timing, compression and the watched games need new pipelines; never
+        // cut a recording short for it.
+        if capture_params(&old) != capture_params(&self.config) {
+            if self.shown.state == CaptureState::Recording {
                 self.restart_pending = true;
                 self.log
                     .line("capture settings apply after the current recording");
@@ -408,10 +426,9 @@ impl App {
     }
 
     fn restart_capture(&mut self) {
-        if let Some(c) = self.capture.take() {
+        if let Some(c) = self.captures.take() {
             let s = c.shutdown();
             self.log_changes(&s);
-            self.last = s;
         }
         self.log.line("capture restarted with new settings");
         if let Err(e) = self.start_capture() {
@@ -421,16 +438,21 @@ impl App {
     }
 }
 
-/// Capture settings that need a pipeline restart (all but `auto_record`).
-fn capture_params(c: &CaptureSection) -> CaptureSection {
-    CaptureSection {
+/// Settings that need new pipelines: capture timing and compression, and
+/// the per-game settings (all but `auto_record` and the output).
+fn capture_params(c: &Config) -> (CaptureSection, Vec<GameSection>) {
+    let capture = CaptureSection {
         auto_record: true,
-        ..c.clone()
-    }
+        ..c.capture.clone()
+    };
+    let games = tl_games::GAMES.iter().map(|g| c.game(g.id)).collect();
+    (capture, games)
 }
 
-fn status_text(s: &StatusSnapshot) -> String {
-    let game = s.game.map_or_else(|| "ACR".to_string(), str::to_uppercase);
+/// One line for the tray menu and tooltip. `game` is the game of `s`;
+/// `watched` the names of all watched games.
+fn status_text(game: Option<&Game>, s: &StatusSnapshot, watched: &[&str]) -> String {
+    let game = game.map_or("the game", |g| g.name);
     match s.state {
         CaptureState::Recording => {
             let what = match s.phase {
@@ -453,9 +475,12 @@ fn status_text(s: &StatusSnapshot) -> String {
         }
         CaptureState::Attached => format!("{game} running, waiting for driving"),
         CaptureState::Waiting if !s.auto_record => {
-            "Waiting for the game, automatic recording off".to_string()
+            "Waiting for a game, automatic recording off".to_string()
         }
-        CaptureState::Waiting => "Waiting for Assetto Corsa Rally".to_string(),
+        CaptureState::Waiting if watched.is_empty() => {
+            "No game enabled in the settings".to_string()
+        }
+        CaptureState::Waiting => format!("Waiting for {}", watched.join(", ")),
         CaptureState::Stopped => "Stopped".to_string(),
     }
 }

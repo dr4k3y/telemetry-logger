@@ -14,6 +14,7 @@ tl-acr = { path = "crates/tl-acr" }
 tl-format = { path = "crates/tl-format" }
 tl-capture = { path = "crates/tl-capture" }
 tl-analysis = { path = "crates/tl-analysis" }
+tl-games = { path = "crates/tl-games" }
 
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

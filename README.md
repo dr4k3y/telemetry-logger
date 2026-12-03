@@ -24,11 +24,14 @@ The installer is not code-signed, so SmartScreen may warn about an unknown publi
 | `crates/tl-win` | Win32 wrappers: read-only shared memory, QPC, high-resolution timer, thread QoS, process lookup, disk space |
 | `crates/tl-format` | `.tlr` recording format: compressed, self-contained chunks of raw frames; survives crashes |
 | `crates/tl-capture` | Capture pipeline: game source → sampler thread → writer thread, session tracking, output folder handling |
-| `crates/tl-acr` | Assetto Corsa Rally: shared memory layout (ACC 1.8 compatible) and capture source |
-| `apps/tl-logger` | The logger: `tl-logger` (tray icon) and `tl-logger-cli` (same capture, status in the terminal) |
-| `crates/tl-analysis` | Recording analysis for the viewer: runs split on restarts, stage distance, lazy channel decoding, min/max decimation |
+| `crates/tl-analysis` | Game-neutral recording model for the viewer: channels, runs, lazy channel decoding, time delta, min/max decimation |
+| `crates/tl-acr` | Assetto Corsa Rally: shared memory layout (ACC 1.8 compatible), capture source, recording decoder (runs split on restarts, finish detection) |
+| `crates/tl-games` | Registry of supported games: the only place the apps get game sources and decoders from |
+| `apps/tl-logger` | The logger: `tl-logger` (tray icon) and `tl-logger-cli` (same capture, status in the terminal); one capture pipeline per game |
 | `apps/tl-viewer` | Viewer (egui): runs, channel plots against distance or time, run overlays (also across recordings of the same stage), time delta, track map |
-| `apps/tl-dev` | Developer tools: `probe`, `snapshot`, `dump`, `diff`, `trace`, `sim`, `info`, `runs`, `export`, `codec-bench` |
+| `apps/tl-dev` | Developer tools (ACR): `probe`, `snapshot`, `dump`, `diff`, `trace`, `sim`, `info`, `runs`, `export`, `codec-bench` |
+
+Games are kept independent of each other: see [docs/architecture.md](docs/architecture.md).
 
 ## Running the logger
 
@@ -54,12 +57,17 @@ min_free_gb = 1.0
 
 [capture]
 auto_record = true
-poll_period_us = 250          # polling while waiting for the next physics step
-poll_after_frame_us = 1500    # sleep after a new step (steps are rarely closer than that)
 zstd_level = 1
 menu_grace_s = 5
 idle_timeout_s = 120
+
+[games.acr]
+enabled = true
+poll_period_us = 250          # optional; polling while waiting for the next physics step
+poll_after_frame_us = 1500    # optional; sleep after a new step (steps are rarely closer than that)
 ```
+
+Polling values left out follow the game's tuned defaults. Settings files of older versions (polling in `[capture]`) are migrated to `[games.acr]` automatically.
 
 Recording starts when a stage is loaded and the physics page is live, pauses (nothing is written) while the game is paused, and stops 5 s after returning to the menu, after 2 minutes of pause, or when the game exits. While recording, the logger uses about 1 % of one CPU core and ~8 MB of RAM; recordings take about 290 MB per hour of driving.
 

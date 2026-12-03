@@ -3,19 +3,27 @@
 use std::io;
 use std::time::Duration;
 
-use tl_capture::{GameSource, Observation, PageDesc, Phase};
+use tl_capture::{GameSource, Observation, PageDesc, Phase, Polling};
 use tl_win::time::duration_to_qpc;
 use tl_win::{ProcessWatch, SharedMapping, find_process};
 use zerocopy::{FromZeros, IntoBytes};
 
-use crate::{Names, PROCESS_NAME, Page, Physics, STEAM_APP_ID, Static, Status, wstr};
+use crate::{
+    GAME_ID, LAYOUT, Names, PROCESS_NAME, Page, Physics, STEAM_APP_ID, Static, Status, wstr,
+};
 
 pub const PAGE_PHYSICS: u16 = 0;
 pub const PAGE_GRAPHICS: u16 = 1;
 pub const PAGE_STATIC: u16 = 2;
 
-/// Layout identifier stored in recordings (decoder selection).
-pub const LAYOUT: &str = "acc-1.8";
+/// Polling tuned for ACR physics: 333 Hz but irregular (median 3 ms, ~2 % of
+/// steps less than 1 ms apart). Sleeping 1.5 ms after a step, then polling
+/// every 0.25 ms, halved the missed steps on a 30 s trace and cut wake-ups by
+/// ~20 % compared to a fixed 0.5 ms (docs/acr-shared-memory.md).
+pub const DEFAULT_POLLING: Polling = Polling {
+    period: Duration::from_micros(250),
+    after_step: Duration::from_micros(1500),
+};
 
 const PAGES: &[PageDesc] = &[
     PageDesc {
@@ -189,7 +197,7 @@ fn phase(status: i32, stage_loaded: bool, physics_zeroed: bool) -> Phase {
 
 impl GameSource for AcrSource {
     fn game_id(&self) -> &'static str {
-        "acr"
+        GAME_ID
     }
 
     fn pages(&self) -> &'static [PageDesc] {
@@ -317,7 +325,7 @@ impl GameSource for AcrSource {
         self.refresh_static();
         let s = &self.static_page;
         let mut m = vec![
-            (meta::GAME.to_string(), "acr".to_string()),
+            (meta::GAME.to_string(), GAME_ID.to_string()),
             (meta::LAYOUT.to_string(), LAYOUT.to_string()),
             (meta::CAR.to_string(), wstr(&s.car_model)),
             (meta::TRACK.to_string(), wstr(&s.track)),

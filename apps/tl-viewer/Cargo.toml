@@ -12,9 +12,9 @@ eframe = { version = "0.38", default-features = false, features = ["default_font
 egui_plot = "0.39"
 rfd.workspace = true
 serde.workspace = true
-tl-acr.workspace = true
 tl-analysis.workspace = true
 tl-capture.workspace = true
+tl-games.workspace = true
 tl-logger = { path = "../tl-logger" }
 
 [build-dependencies]

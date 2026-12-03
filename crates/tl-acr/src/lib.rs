@@ -11,18 +11,27 @@
 //! - `wheel_load` is populated, `camber_rad`, `ride_height`, `tyre_temp_i/m/o` are not,
 //! - the static page is all zeros until a stage is loaded.
 
+pub mod analysis;
 pub mod channels;
 pub mod field;
 pub mod layout;
+pub mod runs;
 #[cfg(windows)]
 pub mod source;
 pub mod steam;
 
-pub use channels::{Channel, page_channels};
+pub use analysis::AcrDecoder;
+pub use channels::page_channels;
 pub use field::{FieldDesc, FieldKind};
 pub use layout::{Graphics, Physics, Static};
 #[cfg(windows)]
 pub use source::AcrSource;
+
+/// Game id stored in recordings and used in file names.
+pub const GAME_ID: &str = "acr";
+
+/// Layout identifier stored in recordings (decoder selection).
+pub const LAYOUT: &str = "acc-1.8";
 
 /// Executable name of Assetto Corsa Rally.
 pub const PROCESS_NAME: &str = "acr.exe";

@@ -217,13 +217,13 @@ pub fn export_csv(path: &Path, page_name: &str, out: &Path) -> Result<()> {
 /// Print the runs found by the viewer's analysis.
 pub fn runs(path: &Path) -> Result<()> {
     let t = std::time::Instant::now();
-    let (rec, _) = tl_analysis::Recording::open(path, &[])?;
+    let (rec, _) = tl_games::open_recording(path, &[])?;
     println!(
         "{} / {}: {:.1} s, {} physics frames (opened in {:.0} ms)",
         rec.car(),
         rec.track(),
         rec.duration(),
-        rec.physics_t.len(),
+        rec.frame_t.len(),
         t.elapsed().as_secs_f64() * 1e3
     );
     for r in &rec.runs {
@@ -236,7 +236,7 @@ pub fn runs(path: &Path) -> Result<()> {
             r.start,
             r.stage_time,
             r.length,
-            r.phys.len(),
+            r.frames.len(),
             if r.finished {
                 "finished"
             } else {

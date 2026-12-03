@@ -2117,6 +2117,8 @@ dependencies = [
 name = "tl-acr"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "tl-analysis",
  "tl-capture",
  "tl-format",
  "tl-win",
@@ -2128,9 +2130,7 @@ name = "tl-analysis"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "tl-acr",
  "tl-format",
- "zerocopy",
 ]
 
 [[package]]
@@ -2152,6 +2152,7 @@ dependencies = [
  "tl-analysis",
  "tl-capture",
  "tl-format",
+ "tl-games",
  "tl-win",
  "zerocopy",
  "zstd",
@@ -2167,6 +2168,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tl-games"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "tl-acr",
+ "tl-analysis",
+ "tl-capture",
+]
+
+[[package]]
 name = "tl-logger"
 version = "0.1.0"
 dependencies = [
@@ -2175,8 +2186,8 @@ dependencies = [
  "ctrlc",
  "dirs",
  "serde",
- "tl-acr",
  "tl-capture",
+ "tl-games",
  "tl-win",
  "toml 0.9.12+spec-1.1.0",
  "tray-icon",
@@ -2192,9 +2203,9 @@ dependencies = [
  "egui_plot",
  "rfd",
  "serde",
- "tl-acr",
  "tl-analysis",
  "tl-capture",
+ "tl-games",
  "tl-logger",
  "winresource",
 ]

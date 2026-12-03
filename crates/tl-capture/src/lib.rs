@@ -25,5 +25,5 @@ mod writer;
 
 pub use capture::{Capture, CaptureConfig};
 pub use output::OutputConfig;
-pub use source::{GameSource, Observation, PageDesc, Phase};
+pub use source::{GameSource, Observation, PageDesc, Phase, Polling};
 pub use status::{CaptureState, StatusSnapshot};

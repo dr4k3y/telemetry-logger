@@ -12,7 +12,7 @@ use crate::block::FrameBlock;
 use crate::output::OutputConfig;
 use crate::sampler::{Sampler, SamplerConfig, Shared};
 use crate::session::TrackerConfig;
-use crate::source::GameSource;
+use crate::source::{GameSource, Polling};
 use crate::status::{Notify, SharedStatus, StatusSnapshot};
 use crate::writer::{self, Msg};
 
@@ -23,16 +23,8 @@ const QUEUE_LEN: usize = 64;
 
 #[derive(Debug, Clone)]
 pub struct CaptureConfig {
-    /// Polling period while recording and waiting for the next physics step.
-    /// ACR publishes physics at 333 Hz but irregularly (median 3 ms, ~2 % of
-    /// steps less than 1 ms apart), so a step can be missed if two arrive
-    /// within one poll.
-    pub poll_period: Duration,
-    /// Sleep right after a new physics step was seen. The next step is rarely
-    /// closer than this, so polling fast immediately afterwards only wastes
-    /// wake-ups. Simulated on a 30 s trace of ACR: 1.5 ms then 0.25 ms halves
-    /// the missed steps and cuts wake-ups by ~20 % compared to a fixed 0.5 ms.
-    pub poll_after_frame: Duration,
+    /// Polling while driving; each game crate provides tuned defaults.
+    pub polling: Polling,
     /// Polling period while the game runs but nothing is recorded.
     pub idle_poll_period: Duration,
     /// How often to look for the game while it is not running.
@@ -54,8 +46,7 @@ pub struct CaptureConfig {
 impl Default for CaptureConfig {
     fn default() -> Self {
         Self {
-            poll_period: Duration::from_micros(250),
-            poll_after_frame: Duration::from_micros(1500),
+            polling: Polling::default(),
             idle_poll_period: Duration::from_millis(100),
             attach_interval: Duration::from_secs(2),
             flush_interval: Duration::from_secs(1),
@@ -102,14 +93,13 @@ impl Capture {
             let output = cfg.output.clone();
             let level = cfg.zstd_level;
             thread::Builder::new()
-                .name("tl-writer".into())
+                .name(format!("tl-writer-{}", source.game_id()))
                 .spawn(move || writer::run(rx, pool_tx, status, output, level))?
         };
 
         let timer = HiResTimer::new()?;
         let sampler_cfg = SamplerConfig {
-            poll_period: cfg.poll_period,
-            poll_after_frame: cfg.poll_after_frame,
+            polling: cfg.polling,
             idle_poll_period: cfg.idle_poll_period,
             attach_interval: cfg.attach_interval,
             flush_interval: cfg.flush_interval,
@@ -127,7 +117,7 @@ impl Capture {
         };
         let sampler_tx = tx.clone();
         let sampler = thread::Builder::new()
-            .name("tl-sampler".into())
+            .name(format!("tl-sampler-{}", source.game_id()))
             .spawn(move || {
                 Sampler::new(source, sampler_cfg, shared, sampler_tx, pool_rx, timer).run()
             })?;

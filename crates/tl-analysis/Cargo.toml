@@ -1,6 +1,6 @@
 [package]
 name = "tl-analysis"
-description = "Loading and analysing .tlr recordings: channels, runs, decimation"
+description = "Game-neutral analysis of .tlr recordings: recording model, channels, time delta, decimation"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,11 +8,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-tl-acr.workspace = true
 tl-format.workspace = true
-
-[dev-dependencies]
-zerocopy.workspace = true
 
 [lints]
 workspace = true

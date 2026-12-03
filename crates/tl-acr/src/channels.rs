@@ -2,45 +2,13 @@
 //! the physics and graphics pages with a readable name, unit and the
 //! conversion from the raw value (e.g. Kelvin to °C).
 
+use tl_analysis::{Channel, ValueKind};
+
 use crate::field::FieldKind;
 use crate::{FieldDesc, Page};
 
 const WHEELS: [&str; 4] = ["FL", "FR", "RL", "RR"];
 const AXES: [&str; 3] = ["x", "y", "z"];
-
-/// One numeric value inside a page: `value = raw * scale + add`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Channel {
-    pub page: Page,
-    /// Struct field the channel belongs to (arrays give several channels).
-    pub field: &'static str,
-    /// Display name, e.g. `wheel_load FL`.
-    pub name: String,
-    pub offset: usize,
-    pub kind: FieldKind,
-    pub unit: &'static str,
-    pub scale: f32,
-    pub add: f32,
-}
-
-impl Channel {
-    /// Converted value of this channel in a raw page.
-    #[inline]
-    pub fn value(&self, page: &[u8]) -> f32 {
-        let b = [
-            page[self.offset],
-            page[self.offset + 1],
-            page[self.offset + 2],
-            page[self.offset + 3],
-        ];
-        let raw = match self.kind {
-            FieldKind::F32 => f32::from_le_bytes(b),
-            FieldKind::I32 => i32::from_le_bytes(b) as f32,
-            FieldKind::WChar => f32::NAN,
-        };
-        raw * self.scale + self.add
-    }
-}
 
 /// Unit and conversion `(unit, scale, add)` of a field.
 fn conversion(page: Page, field: &str) -> (&'static str, f32, f32) {
@@ -100,11 +68,15 @@ pub fn page_channels(page: Page) -> Vec<Channel> {
         let (unit, scale, add) = conversion(page, f.name);
         for (i, name) in element_names(f, count).into_iter().enumerate() {
             out.push(Channel {
-                page,
-                field: f.name,
+                page: page.name(),
+                group: f.name,
                 name,
                 offset: f.offset + i * f.kind.size(),
-                kind: f.kind,
+                kind: match f.kind {
+                    FieldKind::F32 => ValueKind::F32,
+                    FieldKind::I32 => ValueKind::I32,
+                    FieldKind::WChar => unreachable!("strings are skipped above"),
+                },
                 unit,
                 scale,
                 add,
@@ -138,14 +110,14 @@ mod tests {
         assert_eq!(find("gear").value(raw), 2.0);
         assert_eq!(find("gas").value(raw), 50.0);
         assert_eq!(find("tyre_contact_point RR y").value(raw), 7.0);
-        assert!(ch.iter().all(|c| c.kind != FieldKind::WChar));
+        assert!(ch.iter().all(|c| c.page == "physics"));
     }
 
     #[test]
     fn graphics_keeps_only_player_coordinates() {
         let ch = page_channels(Page::Graphics);
-        let coords: Vec<_> = ch.iter().filter(|c| c.field == "car_coordinates").collect();
+        let coords: Vec<_> = ch.iter().filter(|c| c.group == "car_coordinates").collect();
         assert_eq!(coords.len(), 3);
-        assert!(ch.iter().all(|c| c.field != "car_id"));
+        assert!(ch.iter().all(|c| c.group != "car_id"));
     }
 }

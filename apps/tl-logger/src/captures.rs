@@ -1,0 +1,92 @@
+//! One independent capture pipeline (sampler and writer threads) per enabled
+//! game. Games never share a pipeline, so a change for one game cannot
+//! affect recording another; a pipeline waiting for its game costs nothing
+//! but a wake-up every 2 s.
+
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use tl_capture::status::Notify;
+use tl_capture::{Capture, CaptureConfig, CaptureState, StatusSnapshot};
+use tl_games::{GAMES, Game};
+
+use crate::Config;
+
+pub struct Captures {
+    list: Vec<(&'static Game, Capture)>,
+}
+
+impl Captures {
+    /// Start a pipeline for every enabled game. `sim` records from the
+    /// simulators instead (games without one are skipped). `adjust` may
+    /// change each game's capture settings (e.g. a command-line folder).
+    pub fn start(
+        config: &Config,
+        sim: bool,
+        notify: Option<Notify>,
+        adjust: impl Fn(&mut CaptureConfig),
+    ) -> Result<Self> {
+        let mut list = Vec::new();
+        for game in GAMES.iter().filter(|g| config.game(g.id).enabled) {
+            let Some(source) = (game.source)(sim) else {
+                continue;
+            };
+            let mut cfg = config.capture_config(game);
+            adjust(&mut cfg);
+            let capture = Capture::start(source, cfg, notify.clone())
+                .with_context(|| format!("cannot start capturing {}", game.name))?;
+            capture.set_auto_record(config.capture.auto_record);
+            list.push((game, capture));
+        }
+        Ok(Self { list })
+    }
+
+    /// Games being watched.
+    pub fn games(&self) -> impl Iterator<Item = &'static Game> + '_ {
+        self.list.iter().map(|(g, _)| *g)
+    }
+
+    /// Status of every pipeline.
+    pub fn statuses(&self) -> Vec<(&'static Game, StatusSnapshot)> {
+        self.list.iter().map(|(g, c)| (*g, c.status())).collect()
+    }
+
+    pub fn set_auto_record(&self, on: bool) {
+        for (_, c) in &self.list {
+            c.set_auto_record(on);
+        }
+    }
+
+    /// New output settings; apply from each game's next recording.
+    pub fn set_output(&self, config: &Config, folder: Option<PathBuf>) {
+        for (g, c) in &self.list {
+            let mut out = config.capture_config(g).output;
+            if let Some(f) = &folder {
+                out.dir = f.clone();
+            }
+            c.set_output(out);
+        }
+    }
+
+    /// Stop every pipeline (recordings are finished) and return the final statuses.
+    pub fn shutdown(self) -> Vec<(&'static Game, StatusSnapshot)> {
+        self.list
+            .into_iter()
+            .map(|(g, c)| (g, c.shutdown()))
+            .collect()
+    }
+}
+
+/// The status that matters most for a single icon or line: a recording
+/// game, else a running game, else any.
+pub fn most_relevant<'a>(
+    statuses: &'a [(&'static Game, StatusSnapshot)],
+) -> Option<&'a (&'static Game, StatusSnapshot)> {
+    let rank = |s: &StatusSnapshot| match s.state {
+        CaptureState::Recording => 3,
+        CaptureState::Attached => 2,
+        CaptureState::Waiting => 1,
+        CaptureState::Stopped => 0,
+    };
+    statuses.iter().max_by_key(|(_, s)| rank(s))
+}

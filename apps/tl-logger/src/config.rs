@@ -1,18 +1,50 @@
 //! `config.toml`: user settings, stored in `%APPDATA%\telemetry_logger\`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use tl_capture::{CaptureConfig, OutputConfig};
+use tl_capture::{CaptureConfig, OutputConfig, Polling};
+use tl_games::Game;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub output: OutputSection,
     pub capture: CaptureSection,
+    /// Per-game settings by game id (`[games.acr]`); missing games use defaults.
+    pub games: BTreeMap<String, GameSection>,
 }
+
+/// Settings of one game. Unset values use the game's own defaults, so
+/// improved defaults in a new version apply unless the user changed them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameSection {
+    /// Watch for this game and record it.
+    pub enabled: bool,
+    /// Polling period while driving, in microseconds (polled games only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poll_period_us: Option<u64>,
+    /// Sleep after a new physics step, in microseconds (polled games only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poll_after_frame_us: Option<u64>,
+}
+
+impl Default for GameSection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            poll_period_us: None,
+            poll_after_frame_us: None,
+        }
+    }
+}
+
+/// Allowed polling values in microseconds.
+pub const POLL_US_RANGE: std::ops::RangeInclusive<u64> = 100..=20_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -32,10 +64,12 @@ pub struct OutputSection {
 pub struct CaptureSection {
     /// Record automatically when driving.
     pub auto_record: bool,
-    /// Polling period while recording, in microseconds.
-    pub poll_period_us: u64,
-    /// Sleep after a new physics step, in microseconds.
-    pub poll_after_frame_us: u64,
+    /// Old location of the ACR polling settings (before `[games.acr]`);
+    /// moved there when the file is loaded.
+    #[serde(skip_serializing)]
+    pub poll_period_us: Option<u64>,
+    #[serde(skip_serializing)]
+    pub poll_after_frame_us: Option<u64>,
     /// zstd compression level (1 = fastest).
     pub zstd_level: i32,
     /// Stop after this many seconds in the menu.
@@ -61,8 +95,8 @@ impl Default for CaptureSection {
         let d = CaptureConfig::default();
         Self {
             auto_record: true,
-            poll_period_us: d.poll_period.as_micros() as u64,
-            poll_after_frame_us: d.poll_after_frame.as_micros() as u64,
+            poll_period_us: None,
+            poll_after_frame_us: None,
             zstd_level: d.zstd_level,
             menu_grace_s: d.menu_grace.as_secs(),
             idle_timeout_s: d.idle_timeout.as_secs(),
@@ -82,11 +116,47 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
             Ok(text) => {
-                toml::from_str(&text).with_context(|| format!("invalid config {}", path.display()))
+                let mut c: Self = toml::from_str(&text)
+                    .with_context(|| format!("invalid config {}", path.display()))?;
+                c.migrate();
+                Ok(c)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
         }
+    }
+
+    /// Move settings from where older versions kept them.
+    fn migrate(&mut self) {
+        let old = (
+            self.capture.poll_period_us.take(),
+            self.capture.poll_after_frame_us.take(),
+        );
+        if old != (None, None) {
+            let acr = self.games.entry("acr".into()).or_default();
+            acr.poll_period_us = acr.poll_period_us.or(old.0);
+            acr.poll_after_frame_us = acr.poll_after_frame_us.or(old.1);
+        }
+    }
+
+    /// Settings of a game (defaults if the file has none).
+    pub fn game(&self, id: &str) -> GameSection {
+        self.games.get(id).cloned().unwrap_or_default()
+    }
+
+    /// Effective polling of a polled game (configured values or its defaults).
+    pub fn polling(&self, game: &Game) -> Option<Polling> {
+        let d = game.polling?;
+        let s = self.game(game.id);
+        let us = |v: Option<u64>, d: Duration| {
+            v.map_or(d, |v| {
+                Duration::from_micros(v.clamp(*POLL_US_RANGE.start(), *POLL_US_RANGE.end()))
+            })
+        };
+        Some(Polling {
+            period: us(s.poll_period_us, d.period),
+            after_step: us(s.poll_after_frame_us, d.after_step),
+        })
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -107,12 +177,10 @@ impl Config {
         }
     }
 
-    pub fn capture_config(&self) -> CaptureConfig {
+    /// Capture settings for one game.
+    pub fn capture_config(&self, game: &Game) -> CaptureConfig {
         CaptureConfig {
-            poll_period: Duration::from_micros(self.capture.poll_period_us.clamp(100, 20_000)),
-            poll_after_frame: Duration::from_micros(
-                self.capture.poll_after_frame_us.clamp(100, 20_000),
-            ),
+            polling: self.polling(game).unwrap_or_default(),
             zstd_level: self.capture.zstd_level.clamp(1, 19),
             menu_grace: Duration::from_secs(self.capture.menu_grace_s),
             idle_timeout: Duration::from_secs(self.capture.idle_timeout_s),
@@ -145,6 +213,51 @@ mod tests {
         c.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), c);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn old_polling_keys_move_to_acr() {
+        let path =
+            std::env::temp_dir().join(format!("tl-logger-config-old-{}.toml", std::process::id()));
+        std::fs::write(
+            &path,
+            "[capture]
+poll_period_us = 500
+poll_after_frame_us = 1000
+zstd_level = 2
+",
+        )
+        .unwrap();
+        let c = Config::load(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(c.capture.zstd_level, 2);
+        assert_eq!(c.capture.poll_period_us, None);
+        let acr = c.game("acr");
+        assert_eq!(
+            (acr.poll_period_us, acr.poll_after_frame_us),
+            (Some(500), Some(1000))
+        );
+        let p = c.polling(tl_games::get("acr").unwrap()).unwrap();
+        assert_eq!(p.period, Duration::from_micros(500));
+        // Saved without the old keys.
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(
+            !text.contains(
+                "[capture]
+poll"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("[games.acr]"), "{text}");
+    }
+
+    #[test]
+    fn games_default_to_their_own_polling() {
+        let c = Config::default();
+        for g in tl_games::GAMES {
+            assert!(c.game(g.id).enabled);
+            assert_eq!(c.polling(g), g.polling);
+        }
     }
 
     #[test]

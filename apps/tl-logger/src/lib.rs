@@ -2,6 +2,8 @@
 //! (`tl-logger-cli`).
 
 pub mod applog;
+#[cfg(windows)]
+pub mod captures;
 pub mod config;
 pub mod report;
 

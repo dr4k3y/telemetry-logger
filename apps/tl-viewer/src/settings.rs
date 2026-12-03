@@ -153,29 +153,27 @@ impl SettingsWindow {
                 ui.end_row();
             });
 
+        ui.separator();
+        ui.heading("Games");
+        egui::Grid::new("settings_games")
+            .num_columns(2)
+            .spacing([12.0, 6.0])
+            .min_col_width(LABEL_WIDTH)
+            .show(ui, |ui| {
+                for g in tl_games::GAMES {
+                    ui.label("");
+                    let section = d.games.entry(g.id.to_string()).or_default();
+                    ui.checkbox(&mut section.enabled, format!("Record {}", g.name));
+                    ui.end_row();
+                }
+            });
+
         egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
-            ui.small("Polling trades CPU use against missed physics steps; see docs/acr-shared-memory.md.");
             egui::Grid::new("settings_advanced")
                 .num_columns(2)
                 .spacing([12.0, 6.0])
                 .min_col_width(LABEL_WIDTH)
                 .show(ui, |ui| {
-                    ui.label("Polling period");
-                    ui.add(
-                        egui::DragValue::new(&mut d.capture.poll_period_us)
-                            .range(100..=20_000)
-                            .suffix(" µs"),
-                    );
-                    ui.end_row();
-
-                    ui.label("Sleep after a physics step");
-                    ui.add(
-                        egui::DragValue::new(&mut d.capture.poll_after_frame_us)
-                            .range(100..=20_000)
-                            .suffix(" µs"),
-                    );
-                    ui.end_row();
-
                     ui.label("Compression level");
                     ui.horizontal(|ui| {
                         ui.add(egui::DragValue::new(&mut d.capture.zstd_level).range(1..=19))
@@ -185,6 +183,27 @@ impl SettingsWindow {
                     ui.end_row();
                 });
             ui.small(COMPRESSION_HELP);
+
+            // Polling is tuned per game; unchanged values follow the game's defaults.
+            for g in tl_games::GAMES {
+                let Some(default) = g.polling else { continue };
+                ui.add_space(6.0);
+                ui.label(RichText::new(format!("{} polling", g.name)).strong());
+                ui.small("Trades CPU use against missed physics steps; see the docs folder.");
+                let section = d.games.entry(g.id.to_string()).or_default();
+                egui::Grid::new(("settings_polling", g.id))
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .min_col_width(LABEL_WIDTH)
+                    .show(ui, |ui| {
+                        ui.label("Polling period");
+                        poll_value(ui, &mut section.poll_period_us, default.period);
+                        ui.end_row();
+                        ui.label("Sleep after a physics step");
+                        poll_value(ui, &mut section.poll_after_frame_us, default.after_step);
+                        ui.end_row();
+                    });
+            }
         });
 
         ui.separator();
@@ -252,6 +271,26 @@ impl SettingsWindow {
         self.message = Some((false, text.into()));
         Outcome::Saved { old, new: dir }
     }
+}
+
+/// Edit a polling value in µs; `None` (the game's default) is shown as the
+/// default and stored as `None` again when set back to it.
+fn poll_value(ui: &mut egui::Ui, value: &mut Option<u64>, default: std::time::Duration) {
+    let default_us = default.as_micros() as u64;
+    let mut v = value.unwrap_or(default_us);
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::DragValue::new(&mut v)
+                .range(tl_logger::config::POLL_US_RANGE)
+                .suffix(" µs"),
+        );
+        if v == default_us {
+            ui.weak("default");
+        } else if ui.small_button("Default").clicked() {
+            v = default_us;
+        }
+    });
+    *value = (v != default_us).then_some(v);
 }
 
 /// Measured with `tl-dev codec-bench` on a 7-minute ACR recording

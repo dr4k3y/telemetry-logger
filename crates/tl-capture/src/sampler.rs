@@ -14,13 +14,12 @@ use tl_win::{HiResTimer, qpc_frequency, qpc_now};
 use crate::block::FrameBlock;
 use crate::events;
 use crate::session::{Decision, SessionTracker, StopReason, TrackerConfig};
-use crate::source::{GameSource, Phase};
+use crate::source::{GameSource, Phase, Polling};
 use crate::status::{CaptureState, SharedStatus};
 use crate::writer::{Msg, SessionEnd, SessionStart};
 
 pub(crate) struct SamplerConfig {
-    pub poll_period: Duration,
-    pub poll_after_frame: Duration,
+    pub polling: Polling,
     pub idle_poll_period: Duration,
     pub attach_interval: Duration,
     pub flush_interval: Duration,
@@ -188,17 +187,9 @@ impl<S: GameSource> Sampler<S> {
                 }
             }
             if fast {
-                // A step was just published: the next one is rarely sooner
-                // than `poll_after_frame`, so skip the useless early polls.
-                let period = if new_step {
-                    self.cfg.poll_after_frame
-                } else {
-                    self.cfg.poll_period
-                };
-                if self.timer.sleep(period).is_err() {
-                    // Never spin: fall back to the coarse system sleep.
-                    std::thread::sleep(period);
-                }
+                // How to wait for the next step is up to the game.
+                self.source
+                    .wait_live(&self.timer, &self.cfg.polling, new_step);
             } else if self.source.is_attached() {
                 std::thread::park_timeout(self.cfg.idle_poll_period);
             }
