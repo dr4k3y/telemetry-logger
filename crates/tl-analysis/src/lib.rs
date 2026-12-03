@@ -4,4 +4,4 @@ pub mod recording;
 pub mod runs;
 pub mod series;
 
-pub use recording::{ChannelSource, Recording, Run};
+pub use recording::{ChannelSource, Recording, Run, read_stage};

@@ -6,6 +6,8 @@ use std::time::SystemTime;
 pub struct FileEntry {
     pub path: PathBuf,
     pub label: String,
+    /// Game and stage from the file header (`None` if unreadable).
+    pub stage: Option<String>,
 }
 
 /// Recordings folder configured in the logger (falls back to its default).
@@ -30,6 +32,7 @@ pub fn list(dir: &Path) -> Vec<FileEntry> {
                 .unwrap_or_default();
             FileEntry {
                 label: format!("{stem}  ({:.0} MB)", len as f64 / 1e6),
+                stage: tl_analysis::read_stage(&path),
                 path,
             }
         })

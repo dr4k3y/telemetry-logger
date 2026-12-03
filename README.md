@@ -19,7 +19,7 @@ Top priority: minimal impact on the game (CPU, RAM, I/O). Recordings store raw s
 | `crates/tl-acr` | Assetto Corsa Rally: shared memory layout (ACC 1.8 compatible) and capture source |
 | `apps/tl-logger` | The logger: `tl-logger` (tray icon) and `tl-logger-cli` (same capture, status in the terminal) |
 | `crates/tl-analysis` | Recording analysis for the viewer: runs split on restarts, stage distance, lazy channel decoding, min/max decimation |
-| `apps/tl-viewer` | Viewer (egui): runs, channel plots against distance or time, run overlays, time delta, track map |
+| `apps/tl-viewer` | Viewer (egui): runs, channel plots against distance or time, run overlays (also across recordings of the same stage), time delta, track map |
 | `apps/tl-dev` | Developer tools: `probe`, `snapshot`, `dump`, `diff`, `trace`, `sim`, `info`, `runs`, `export`, `codec-bench` |
 
 ## Running the logger
@@ -67,7 +67,7 @@ elease	l-viewer.exe path	o
 ecording.tlr
 ```
 
-Also available from the tray menu (Open viewer). A restart of the stage splits the recording into runs (the stage clock and distance reset); tick the runs to overlay them. With distance on the x axis, runs line up on the stage. A time delta plot shows where time was lost (+) or gained (-) against the first ticked run; with time on the x axis it is drawn over the first run's time (the delta when the other run reached the same spot). On the right: the whole track map, a close-up map that zooms together with the plots (it shows as much road as the plots and keeps the car at the cursor in its centre), and the values at the cursor. Drag to pan; hold the left mouse button and scroll up to zoom in or down to zoom out (Ctrl + wheel also zooms); double click to reset. Only the ticked channels are decoded (in the background), so long recordings open quickly.
+Also available from the tray menu (Open viewer). A restart of the stage splits the recording into runs (the stage clock and distance reset); tick the runs to overlay them. Runs from other recordings of the same stage can be added for comparison with the + button next to a recording in the list, Compare file..., or more paths on the command line (`tl-viewer.exe a.tlr b.tlr`); recordings of another stage (or game) are refused. Compared runs are named by recording letter and run number (A1, A2, B1). With distance on the x axis, runs line up on the stage. A time delta plot shows where time was lost (+) or gained (-) against the first ticked run; with time on the x axis it is drawn over the first run's time (the delta when the other run reached the same spot). On the right: the whole track map, a close-up map that zooms together with the plots (it shows as much road as the plots and keeps the car at the cursor in its centre), and the values at the cursor. Drag to pan; hold the left mouse button and scroll up to zoom in or down to zoom out (Ctrl + wheel also zooms); double click to reset. Only the ticked channels are decoded (in the background), so long recordings open quickly.
 
 ## Testing without the game
 

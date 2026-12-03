@@ -1,6 +1,6 @@
 //! Viewer for `.tlr` recordings: runs (split on restarts), channel plots
-//! against time or stage distance with a shared cursor, run overlays and a
-//! track map. Run it after driving; it is not meant to run next to the game.
+//! against time or stage distance with a shared cursor, run overlays (also
+//! from several recordings of the same stage) and a track map. Run it after driving; it is not meant to run next to the game.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod files;
@@ -49,11 +49,12 @@ fn main() -> eframe::Result {
             .with_inner_size([1400.0, 900.0]),
         ..Default::default()
     };
-    let path = std::env::args_os().nth(1).map(PathBuf::from);
+    // The first file is opened, the others are added for comparison.
+    let paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     eframe::run_native(
         "Telemetry viewer",
         options,
-        Box::new(move |cc| Ok(Box::new(Viewer::new(cc, path)))),
+        Box::new(move |cc| Ok(Box::new(Viewer::new(cc, paths)))),
     )
 }
 
@@ -102,11 +103,25 @@ struct Open {
     shown: Vec<bool>,
 }
 
+/// A run ticked for display, with the recording it comes from.
+struct Shown<'a> {
+    open: &'a Open,
+    run: &'a Run,
+    color: Color32,
+    name: String,
+}
+
 struct Viewer {
     settings: Settings,
     files: Vec<FileEntry>,
-    open: Option<Open>,
-    loading: Option<PathBuf>,
+    /// Open recordings; the first one decides the stage, the others are
+    /// recordings of the same stage added for comparison.
+    opens: Vec<Open>,
+    /// Recordings being opened: path and whether it is added to the open ones.
+    loading: Vec<(PathBuf, bool)>,
+    /// Recordings to add once the recording opened alone has loaded (it
+    /// decides the stage, and would otherwise replace them).
+    queued: Vec<PathBuf>,
     error: Option<String>,
     filter: String,
     /// Cursor position on the x axis (from the previous frame).
@@ -123,7 +138,7 @@ struct Viewer {
 }
 
 impl Viewer {
-    fn new(cc: &eframe::CreationContext<'_>, path: Option<PathBuf>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, paths: Vec<PathBuf>) -> Self {
         let mut settings: Settings = cc
             .storage
             .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
@@ -139,8 +154,9 @@ impl Viewer {
                 .map(files::list)
                 .unwrap_or_default(),
             settings,
-            open: None,
-            loading: None,
+            opens: Vec::new(),
+            loading: Vec::new(),
+            queued: Vec::new(),
             error: None,
             filter: String::new(),
             hover_x: None,
@@ -151,13 +167,17 @@ impl Viewer {
             catalog: page_channels(Page::Physics),
             settings_window: SettingsWindow::new(),
         };
-        if let Some(p) = path {
-            v.open_file(&cc.egui_ctx, p);
+        for (i, p) in paths.into_iter().enumerate() {
+            v.open_file(&cc.egui_ctx, p, i > 0);
         }
         v
     }
 
-    fn open_file(&mut self, ctx: &egui::Context, path: PathBuf) {
+    /// Open `path` alone, or with `add` next to the open recordings (same stage only).
+    fn open_file(&mut self, ctx: &egui::Context, path: PathBuf, add: bool) {
+        if add && self.opens.iter().any(|o| o.rec.path == path) {
+            return;
+        }
         let wanted: Vec<usize> = self
             .settings
             .channels
@@ -165,7 +185,17 @@ impl Viewer {
             .filter_map(|n| self.catalog.iter().position(|c| &c.name == n))
             .collect();
         let preload: Vec<Channel> = wanted.iter().map(|&i| self.catalog[i].clone()).collect();
-        self.loading = Some(path.clone());
+        if !add {
+            // A file opened alone supersedes everything pending.
+            self.loading.clear();
+            self.queued.clear();
+        } else if self.loading.iter().any(|(_, a)| !a) {
+            if !self.queued.contains(&path) {
+                self.queued.push(path);
+            }
+            return;
+        }
+        self.loading.push((path.clone(), add));
         self.error = None;
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -179,7 +209,13 @@ impl Viewer {
 
     /// Start decoding selected channels that are not loaded yet.
     fn request_missing(&mut self, ctx: &egui::Context) {
-        let Some(open) = &mut self.open else { return };
+        for i in 0..self.opens.len() {
+            self.request_missing_in(ctx, i);
+        }
+    }
+
+    fn request_missing_in(&mut self, ctx: &egui::Context, index: usize) {
+        let open = &mut self.opens[index];
         let missing: Vec<usize> = self
             .settings
             .channels
@@ -211,24 +247,39 @@ impl Viewer {
         });
     }
 
-    fn receive(&mut self) {
+    fn receive(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Opened(path, res) => {
-                    if self.loading.as_ref() != Some(&path) {
+                    let Some(pos) = self.loading.iter().position(|(p, _)| *p == path) else {
                         continue; // superseded by another file
+                    };
+                    let (_, add) = self.loading.remove(pos);
+                    if !add {
+                        for p in std::mem::take(&mut self.queued) {
+                            self.open_file(ctx, p, true);
+                        }
                     }
-                    self.loading = None;
                     match *res {
                         Ok((rec, cols)) => {
+                            if add {
+                                if let Err(e) = self.can_add(&rec) {
+                                    self.error = Some(e);
+                                    continue;
+                                }
+                            } else {
+                                self.opens.clear();
+                            }
                             let shown = (0..rec.runs.len()).map(|_| true).collect();
                             let ranges = cols
                                 .iter()
                                 .map(|(i, v)| (*i, run_ranges(&rec.runs, v)))
                                 .collect();
-                            self.reset_view = true;
-                            self.view_x = None;
-                            self.open = Some(Open {
+                            if !add {
+                                self.reset_view = true;
+                                self.view_x = None;
+                            }
+                            self.opens.push(Open {
                                 rec,
                                 ranges,
                                 data: cols.into_iter().collect(),
@@ -240,7 +291,7 @@ impl Viewer {
                     }
                 }
                 Msg::Loaded(path, res) => {
-                    let Some(open) = self.open.as_mut().filter(|o| o.rec.path == path) else {
+                    let Some(open) = self.opens.iter_mut().find(|o| o.rec.path == path) else {
                         continue;
                     };
                     match res {
@@ -261,6 +312,52 @@ impl Viewer {
         }
     }
 
+    /// Stage of the open recordings (the first one decides).
+    fn stage(&self) -> Option<String> {
+        self.opens.first().and_then(|o| o.rec.stage())
+    }
+
+    /// Whether `rec` can be compared with the open recordings.
+    fn can_add(&self, rec: &Recording) -> Result<(), String> {
+        if self.opens.iter().any(|o| o.rec.path == rec.path) {
+            return Err(format!("{} is already open", file_name(&rec.path)));
+        }
+        let Some(first) = self.opens.first() else {
+            return Ok(());
+        };
+        match (first.rec.stage(), rec.stage()) {
+            (Some(a), Some(b)) if a == b => Ok(()),
+            (a, b) => Err(format!(
+                "Only runs of the same stage can be compared: {} is {}, the open recording is {}",
+                file_name(&rec.path),
+                b.as_deref().unwrap_or("an unknown stage"),
+                a.as_deref().unwrap_or("an unknown stage"),
+            )),
+        }
+    }
+
+    /// Runs ticked for display, from every open recording.
+    fn shown_runs(&self) -> Vec<Shown<'_>> {
+        let multi = self.opens.len() > 1;
+        let mut out = Vec::new();
+        let mut g = 0;
+        for (fi, open) in self.opens.iter().enumerate() {
+            for run in &open.rec.runs {
+                let color = run_color(g);
+                g += 1;
+                if open.shown[run.index] && !run.phys.is_empty() {
+                    out.push(Shown {
+                        open,
+                        run,
+                        color,
+                        name: run_name(fi, run.index, multi),
+                    });
+                }
+            }
+        }
+        out
+    }
+
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if ui
@@ -278,7 +375,20 @@ impl Viewer {
                     .set_directory(self.settings.folder.clone().unwrap_or_default())
                     .pick_file()
             {
-                self.open_file(ui.ctx(), p);
+                self.open_file(ui.ctx(), p, false);
+            }
+            if ui
+                .add_enabled(!self.opens.is_empty(), egui::Button::new("Compare file..."))
+                .on_hover_text("Add runs from other recordings of the same stage")
+                .clicked()
+                && let Some(ps) = rfd::FileDialog::new()
+                    .add_filter("Telemetry recording", &["tlr"])
+                    .set_directory(self.settings.folder.clone().unwrap_or_default())
+                    .pick_files()
+            {
+                for p in ps {
+                    self.open_file(ui.ctx(), p, true);
+                }
             }
             ui.separator();
             ui.label("X axis:");
@@ -293,22 +403,25 @@ impl Viewer {
             ui.separator();
             ui.checkbox(&mut self.settings.show_map, "Map");
             ui.separator();
-            if let Some(p) = &self.loading {
+            if let Some((p, _)) = self.loading.first() {
                 ui.spinner();
                 ui.label(format!("Loading {}", file_name(p)));
-            } else if let Some(o) = &self.open {
+            } else if let [o] = self.opens.as_slice() {
                 ui.label(RichText::new(format!("{}  |  {}", o.rec.car(), o.rec.track())).strong());
                 ui.label(format!(
                     "{}  ({:.0} s)",
                     file_name(&o.rec.path),
                     o.rec.duration()
                 ));
-                if o.rec.damaged_tail.is_some() {
-                    ui.colored_label(Color32::ORANGE, "file was not closed cleanly");
-                }
-                if !o.pending.is_empty() {
-                    ui.spinner();
-                }
+            } else if let Some(o) = self.opens.first() {
+                ui.label(RichText::new(o.rec.track()).strong());
+                ui.label(format!("{} recordings", self.opens.len()));
+            }
+            if self.opens.iter().any(|o| o.rec.damaged_tail.is_some()) {
+                ui.colored_label(Color32::ORANGE, "a file was not closed cleanly");
+            }
+            if self.opens.iter().any(|o| !o.pending.is_empty()) {
+                ui.spinner();
             }
             if let Some(e) = &self.error {
                 ui.colored_label(Color32::LIGHT_RED, e);
@@ -337,6 +450,7 @@ impl Viewer {
             ui.small(dir.display().to_string());
         }
         let mut clicked = None;
+        let stage = self.stage();
         egui::ScrollArea::vertical()
             .id_salt("files")
             .max_height(220.0)
@@ -345,34 +459,96 @@ impl Viewer {
                     ui.weak("No .tlr files in this folder");
                 }
                 for f in &self.files {
-                    let current = self.open.as_ref().is_some_and(|o| o.rec.path == f.path);
-                    if ui
-                        .selectable_label(current, &f.label)
-                        .on_hover_text(f.path.display().to_string())
-                        .clicked()
-                    {
-                        clicked = Some(f.path.clone());
-                    }
+                    let current = self.opens.iter().any(|o| o.rec.path == f.path);
+                    let same_stage = stage.is_some() && f.stage == stage;
+                    ui.horizontal(|ui| {
+                        // "+" adds the file to the comparison; only for the same stage.
+                        let add = ui
+                            .add_enabled(same_stage && !current, egui::Button::new("+").small())
+                            .on_hover_text("Compare: add the runs of this recording")
+                            .on_disabled_hover_text(if current {
+                                "Already open"
+                            } else if stage.is_none() {
+                                "Open a recording first"
+                            } else {
+                                "Different stage: only runs of the same stage can be compared"
+                            });
+                        if add.clicked() {
+                            clicked = Some((f.path.clone(), true));
+                        }
+                        let text = if stage.is_some() && !same_stage {
+                            RichText::new(&f.label).weak()
+                        } else {
+                            RichText::new(&f.label)
+                        };
+                        let hover = format!(
+                            "{}\n{}",
+                            f.stage.as_deref().unwrap_or("unknown stage"),
+                            f.path.display()
+                        );
+                        if ui
+                            .selectable_label(current, text)
+                            .on_hover_text(hover)
+                            .clicked()
+                        {
+                            clicked = Some((f.path.clone(), false));
+                        }
+                    });
                 }
             });
-        if let Some(p) = clicked {
-            self.open_file(ui.ctx(), p);
+        if let Some((p, add)) = clicked {
+            self.open_file(ui.ctx(), p, add);
         }
 
         ui.separator();
         ui.heading("Runs");
-        if let Some(o) = &mut self.open {
-            for (i, run) in o.rec.runs.iter().enumerate() {
+        if self.opens.is_empty() {
+            ui.weak("Open a recording");
+        }
+        let multi = self.opens.len() > 1;
+        let mut remove = None;
+        let mut g = 0;
+        for (fi, o) in self.opens.iter_mut().enumerate() {
+            if multi {
                 ui.horizontal(|ui| {
+                    if ui
+                        .small_button("x")
+                        .on_hover_text("Remove from the comparison")
+                        .clicked()
+                    {
+                        remove = Some(fi);
+                    }
+                    ui.label(RichText::new(format!("{}", file_letter(fi))).strong())
+                        .on_hover_text(o.rec.path.display().to_string());
+                    ui.label(format!("{}  {}", o.rec.car(), file_name(&o.rec.path)));
+                });
+            }
+            for (i, run) in o.rec.runs.iter().enumerate() {
+                let color = run_color(g);
+                g += 1;
+                ui.horizontal(|ui| {
+                    if multi {
+                        ui.add_space(12.0);
+                    }
                     ui.checkbox(&mut o.shown[i], "");
                     let (r, _) =
                         ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                    ui.painter().rect_filled(r, 2.0, run_color(i));
-                    ui.label(run_label(run));
+                    ui.painter().rect_filled(r, 2.0, color);
+                    ui.label(run_label(&run_name(fi, i, multi), run));
                 });
             }
-        } else {
-            ui.weak("Open a recording");
+        }
+        if let Some(fi) = remove {
+            self.opens.remove(fi);
+            self.reset_view = true;
+            self.view_x = None;
+        }
+        if multi {
+            ui.small("Δt is measured against the first ticked run.");
+        } else if !self.opens.is_empty() {
+            ui.small(
+                "Use + next to a recording of the same stage to compare runs from several files.",
+            );
         }
 
         ui.separator();
@@ -415,37 +591,38 @@ impl Viewer {
 
     /// Map and values at the cursor; a fixed panel so the plots never move.
     fn info_panel(&mut self, ui: &mut egui::Ui) {
-        let Some(o) = &self.open else { return };
         let axis = self.settings.axis;
-        let runs: Vec<&Run> = o
-            .rec
-            .runs
-            .iter()
-            .filter(|r| o.shown[r.index] && !r.phys.is_empty())
-            .collect();
+        let runs = self.shown_runs();
         let (hover_x, view_x) = (self.hover_x, self.view_x);
         egui::ScrollArea::vertical().id_salt("info").show(ui, |ui| {
             if self.settings.show_map {
-                map_plot(ui, &o.rec, &runs, axis, hover_x);
+                map_plot(ui, &runs, axis, hover_x);
                 ui.add_space(4.0);
-                zoom_map_plot(ui, &o.rec, &runs, axis, hover_x, view_x);
+                zoom_map_plot(ui, &runs, axis, hover_x, view_x);
                 ui.separator();
             }
-            values_or_help(ui, o, &runs, axis, hover_x, &self.settings.channels);
+            values_or_help(
+                ui,
+                &runs,
+                axis,
+                hover_x,
+                &self.settings.channels,
+                &self.catalog,
+            );
         });
     }
 }
 
 fn values_or_help(
     ui: &mut egui::Ui,
-    o: &Open,
-    runs: &[&Run],
+    runs: &[Shown<'_>],
     axis: XAxis,
     hover_x: Option<f64>,
     channels: &[String],
+    catalog: &[Channel],
 ) {
     match hover_x {
-        Some(x) => cursor_values(ui, o, runs, axis, x, channels),
+        Some(x) => cursor_values(ui, runs, axis, x, channels, catalog),
         None => {
             ui.weak("Hover a plot to see values here.");
             ui.weak(
@@ -457,24 +634,19 @@ fn values_or_help(
 
 impl Viewer {
     fn central(&mut self, ui: &mut egui::Ui) {
-        let Some(o) = &self.open else {
+        if self.opens.is_empty() {
             ui.centered_and_justified(|ui| {
                 ui.label("Pick a recording on the left or use Open file...");
             });
             return;
-        };
+        }
         let axis = self.settings.axis;
-        let runs: Vec<&Run> = o
-            .rec
-            .runs
-            .iter()
-            .filter(|r| o.shown[r.index] && !r.phys.is_empty())
-            .collect();
-        let mut hover = None;
-        let mut view = None;
         // Reset every plot in the same frame, then repaint once more so the
         // linked x axes settle without waiting for mouse input.
         let reset = std::mem::take(&mut self.reset_view);
+        let runs = self.shown_runs();
+        let mut hover = None;
+        let mut view = None;
         if reset {
             ui.ctx().request_repaint();
         }
@@ -483,7 +655,7 @@ impl Viewer {
         let full_x = runs
             .iter()
             .filter_map(|r| {
-                let xs = x_axis(r, axis);
+                let xs = x_axis(r.run, axis);
                 Some((*xs.first()?, *xs.last()?))
             })
             .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
@@ -501,14 +673,15 @@ impl Viewer {
                         .link_axis(link, [true, false])
                         .link_cursor(link, [true, false])
                         .allow_scroll(false)
-                        .y_axis_label(format!("Δt vs run {} [s]", reference.index + 1))
+                        .y_axis_label(format!("Δt vs {} [s]", reference.name))
                         .y_axis_min_width(60.0)
                         .allow_zoom([true, false])
                         .allow_drag([true, false])
                         .reset_if(reset)
                         .show(ui, |pu| {
                             let mut range = None;
-                            for run in others {
+                            for s in others {
+                                let (reference, run) = (reference.run, s.run);
                                 let (r, o) = (
                                     (&reference.x_dist[..], &reference.x_time[..]),
                                     (&run.x_dist[..], &run.x_time[..]),
@@ -524,11 +697,7 @@ impl Viewer {
                                     )
                                 });
                                 pu.line(
-                                    Line::new(
-                                        format!("Run {}", run.index + 1),
-                                        PlotPoints::new(pts),
-                                    )
-                                    .color(run_color(run.index)),
+                                    Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color),
                                 );
                             }
                             set_y_range(pu, range);
@@ -545,17 +714,17 @@ impl Viewer {
                     }
                 }
                 for name in &self.settings.channels {
-                    let Some(ci) = o.rec.channel_index(name) else {
+                    let Some(ci) = self.catalog.iter().position(|c| &c.name == name) else {
                         continue;
                     };
-                    let ch = &o.rec.channels[ci];
-                    let Some(values) = o.data.get(&ci) else {
+                    let ch = &self.catalog[ci];
+                    if runs.iter().any(|s| !s.open.data.contains_key(&ci)) {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label(format!("decoding {name}..."));
                         });
                         continue;
-                    };
+                    }
                     let label = if ch.unit.is_empty() {
                         ch.name.clone()
                     } else {
@@ -563,12 +732,11 @@ impl Viewer {
                     };
                     // Whole-run value range of the shown runs: zooming and
                     // panning never change the y axis.
-                    let range = o.ranges.get(&ci).and_then(|r| {
-                        runs.iter()
-                            .map(|run| r[run.index])
-                            .filter(|(a, b)| a <= b)
-                            .reduce(|x, y| (x.0.min(y.0), x.1.max(y.1)))
-                    });
+                    let range = runs
+                        .iter()
+                        .filter_map(|s| s.open.ranges.get(&ci).map(|r| r[s.run.index]))
+                        .filter(|(a, b)| a <= b)
+                        .reduce(|x, y| (x.0.min(y.0), x.1.max(y.1)));
                     let resp = Plot::new(("channel", ci))
                         .height(PLOT_HEIGHT)
                         .link_axis(link, [true, false])
@@ -587,16 +755,15 @@ impl Viewer {
                                 (b.min()[0], b.max()[0])
                             };
                             let buckets = pu.response().rect.width().max(100.0) as usize;
-                            for run in &runs {
-                                let xs = x_axis(run, axis);
-                                let ys = &values[run.phys.clone()];
+                            for s in &runs {
+                                let Some(values) = s.open.data.get(&ci) else {
+                                    continue;
+                                };
+                                let xs = x_axis(s.run, axis);
+                                let ys = &values[s.run.phys.clone()];
                                 let pts = decimate(xs, ys, lo, hi, buckets);
                                 pu.line(
-                                    Line::new(
-                                        format!("Run {}", run.index + 1),
-                                        PlotPoints::new(pts),
-                                    )
-                                    .color(run_color(run.index)),
+                                    Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color),
                                 );
                             }
                             set_y_range(pu, range);
@@ -626,14 +793,14 @@ impl Viewer {
 
 impl eframe::App for Viewer {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.receive();
+        self.receive(ui.ctx());
         self.request_missing(ui.ctx());
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::left("side")
             .resizable(true)
             .default_size(300.0)
             .show(ui, |ui| self.side_panel(ui));
-        if self.open.is_some() {
+        if !self.opens.is_empty() {
             egui::Panel::right("info")
                 .resizable(true)
                 .default_size(380.0)
@@ -682,16 +849,28 @@ fn run_color(i: usize) -> Color32 {
     RUN_COLORS[i % RUN_COLORS.len()]
 }
 
-fn run_label(run: &Run) -> String {
+fn run_label(name: &str, run: &Run) -> String {
     match run.clock_zero {
         Some(_) => format!(
-            "Run {}: {}  {:.2} km",
-            run.index + 1,
+            "{name}: {}  {:.2} km",
             format_clock(run.stage_time),
             run.length / 1000.0
         ),
-        None => format!("Run {}: not started", run.index + 1),
+        None => format!("{name}: not started"),
     }
+}
+
+/// "Run 2" with one recording open, "B2" (recording B, run 2) when comparing.
+fn run_name(file: usize, run: usize, multi: bool) -> String {
+    if multi {
+        format!("{}{}", file_letter(file), run + 1)
+    } else {
+        format!("Run {}", run + 1)
+    }
+}
+
+fn file_letter(i: usize) -> char {
+    char::from(b'A' + (i % 26) as u8)
 }
 
 fn format_clock(s: f32) -> String {
@@ -719,34 +898,28 @@ fn map_point(p: [f32; 2]) -> [f64; 2] {
 }
 
 /// Track seen from above, one line per run, with the cursor position.
-fn map_plot(ui: &mut egui::Ui, rec: &Recording, runs: &[&Run], axis: XAxis, x: Option<f64>) {
+fn map_plot(ui: &mut egui::Ui, runs: &[Shown<'_>], axis: XAxis, x: Option<f64>) {
     Plot::new("map")
         .height(MAP_HEIGHT)
         .data_aspect(1.0)
         .show_axes([false, false])
         .allow_scroll(false)
         .show(ui, |pu| {
-            for run in runs {
-                let gfx = &rec.map[run.gfx.clone()];
+            for s in runs {
+                let gfx = &s.open.rec.map[s.run.gfx.clone()];
                 let step = gfx.len().div_ceil(MAP_MAX_POINTS).max(1);
                 let pts: Vec<[f64; 2]> = gfx.iter().step_by(step).map(|&p| map_point(p)).collect();
-                pu.line(
-                    Line::new(format!("Run {}", run.index + 1), PlotPoints::new(pts))
-                        .color(run_color(run.index)),
-                );
-                if let Some(p) = x.and_then(|x| car_position(rec, run, axis, x)) {
-                    pu.points(
-                        Points::new("", vec![p])
-                            .radius(5.0)
-                            .color(run_color(run.index)),
-                    );
+                pu.line(Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color));
+                if let Some(p) = x.and_then(|x| car_position(s, axis, x)) {
+                    pu.points(Points::new("", vec![p]).radius(5.0).color(s.color));
                 }
             }
         });
 }
 
 /// Map position of `run`'s car at plot x `x`.
-fn car_position(rec: &Recording, run: &Run, axis: XAxis, x: f64) -> Option<[f64; 2]> {
+fn car_position(s: &Shown<'_>, axis: XAxis, x: f64) -> Option<[f64; 2]> {
+    let (rec, run) = (&s.open.rec, s.run);
     let fi = frame_at(run, axis, x)?;
     let gi = nearest_index(&rec.graphics_t, rec.physics_t[fi])?;
     Some(map_point(rec.map[gi]))
@@ -769,8 +942,7 @@ fn view_width_m(run: &Run, axis: XAxis, lo: f64, hi: f64) -> Option<f64> {
 /// at the cursor (or at the middle of the visible range).
 fn zoom_map_plot(
     ui: &mut egui::Ui,
-    rec: &Recording,
-    runs: &[&Run],
+    runs: &[Shown<'_>],
     axis: XAxis,
     hover_x: Option<f64>,
     view_x: Option<(f64, f64)>,
@@ -778,14 +950,14 @@ fn zoom_map_plot(
     let Some(reference) = runs.first() else {
         return;
     };
-    let xs = x_axis(reference, axis);
+    let xs = x_axis(reference.run, axis);
     let (lo, hi) = view_x.unwrap_or((
         xs.first().copied().unwrap_or(0.0),
         xs.last().copied().unwrap_or(0.0),
     ));
     let x = hover_x.unwrap_or((lo + hi) / 2.0);
-    let center = car_position(rec, reference, axis, x);
-    let half = view_width_m(reference, axis, lo, hi)
+    let center = car_position(reference, axis, x);
+    let half = view_width_m(reference.run, axis, lo, hi)
         .unwrap_or(1000.0)
         .max(2.0 * ZOOM_MAP_MIN_HALF_M)
         / 2.0;
@@ -806,21 +978,17 @@ fn zoom_map_plot(
                     [c[0] + half, c[1] + half],
                 ));
             }
-            for run in runs {
-                let gfx = &rec.map[run.gfx.clone()];
+            for s in runs {
+                let gfx = &s.open.rec.map[s.run.gfx.clone()];
                 let step = gfx.len().div_ceil(ZOOM_MAP_MAX_POINTS).max(1);
                 let pts: Vec<[f64; 2]> = gfx.iter().step_by(step).map(|&p| map_point(p)).collect();
                 pu.line(
-                    Line::new(format!("Run {}", run.index + 1), PlotPoints::new(pts))
-                        .color(run_color(run.index))
+                    Line::new(s.name.as_str(), PlotPoints::new(pts))
+                        .color(s.color)
                         .width(2.0),
                 );
-                if let Some(p) = car_position(rec, run, axis, x) {
-                    pu.points(
-                        Points::new("", vec![p])
-                            .radius(6.0)
-                            .color(run_color(run.index)),
-                    );
+                if let Some(p) = car_position(s, axis, x) {
+                    pu.points(Points::new("", vec![p]).radius(6.0).color(s.color));
                 }
             }
         });
@@ -829,11 +997,11 @@ fn zoom_map_plot(
 /// Values of the selected channels at the cursor, one column per run.
 fn cursor_values(
     ui: &mut egui::Ui,
-    o: &Open,
-    runs: &[&Run],
+    runs: &[Shown<'_>],
     axis: XAxis,
     x: f64,
     names: &[String],
+    catalog: &[Channel],
 ) {
     let unit = match axis {
         XAxis::Time => "s",
@@ -841,22 +1009,19 @@ fn cursor_values(
     };
     egui::Grid::new("cursor").striped(true).show(ui, |ui| {
         ui.label(format!("at {x:.1} {unit}"));
-        for run in runs {
-            ui.colored_label(run_color(run.index), format!("Run {}", run.index + 1));
+        for s in runs {
+            ui.colored_label(s.color, &s.name);
         }
         ui.end_row();
         for name in names {
-            let Some(ci) = o.rec.channel_index(name) else {
-                continue;
-            };
-            let Some(values) = o.data.get(&ci) else {
+            let Some(ci) = catalog.iter().position(|c| &c.name == name) else {
                 continue;
             };
             ui.label(name);
-            for run in runs {
-                match frame_at(run, axis, x) {
-                    Some(fi) => ui.monospace(format!("{:>9.2}", values[fi])),
-                    None => ui.label("-"),
+            for s in runs {
+                match (s.open.data.get(&ci), frame_at(s.run, axis, x)) {
+                    (Some(values), Some(fi)) => ui.monospace(format!("{:>9.2}", values[fi])),
+                    _ => ui.label("-"),
                 };
             }
             ui.end_row();

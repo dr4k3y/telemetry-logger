@@ -41,6 +41,7 @@ fn opens_recording_and_splits_runs() {
             ("game".into(), "acr".into()),
             ("layout".into(), "acc-1.8".into()),
             ("car".into(), "Test Car".into()),
+            ("track".into(), "Test Stage".into()),
         ],
     };
     let mut w = Writer::new(BufWriter::new(File::create(&path).unwrap()), &header, 1).unwrap();
@@ -82,6 +83,10 @@ fn opens_recording_and_splits_runs() {
     let (rec, pre) = Recording::open(&path, std::slice::from_ref(&speed)).unwrap();
 
     assert_eq!(rec.car(), "Test Car");
+    // Stage identity (decides which recordings can be compared), also from the header alone.
+    assert_eq!(rec.stage().as_deref(), Some("acr: Test Stage"));
+    assert_eq!(tl_analysis::read_stage(&path), rec.stage());
+    assert_eq!(tl_analysis::read_stage(&dir.join("missing.tlr")), None);
     assert_eq!(rec.physics_t.len(), 2000);
     assert_eq!(rec.graphics_t.len(), 200);
     assert_eq!(pre[0].len(), 2000);

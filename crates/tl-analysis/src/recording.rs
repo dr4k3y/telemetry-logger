@@ -248,6 +248,12 @@ impl Recording {
         self.physics_t.last().copied().unwrap_or(0.0)
     }
 
+    /// Stage identity used to decide which recordings can be compared
+    /// (`None` if the recording does not name its stage).
+    pub fn stage(&self) -> Option<String> {
+        stage_key(&self.header)
+    }
+
     /// Index of a physics channel by name.
     pub fn channel_index(&self, name: &str) -> Option<usize> {
         self.channels.iter().position(|c| c.name == name)
@@ -259,4 +265,20 @@ impl ChannelSource {
     pub fn page(&self) -> u16 {
         self.page
     }
+}
+
+/// Game and stage of a recording: runs can only be compared when both match.
+fn stage_key(header: &Header) -> Option<String> {
+    let track = header.meta(tl_format::meta::TRACK)?.trim();
+    if track.is_empty() {
+        return None;
+    }
+    let game = header.meta(tl_format::meta::GAME).unwrap_or("");
+    Some(format!("{game}: {track}"))
+}
+
+/// Stage of the recording at `path`, read from its header only (cheap enough
+/// for listing a folder).
+pub fn read_stage(path: &Path) -> Option<String> {
+    stage_key(Reader::open_path(path).ok()?.header())
 }
