@@ -252,13 +252,13 @@ pub fn run(
                 match step {
                     Step::Live { .. } => {
                         game.step_physics(dt);
-                        if n % graphics_every == 0 {
+                        if n.is_multiple_of(graphics_every) {
                             game.write_graphics(2);
                         }
                     }
                     Step::Pause(_) | Step::Restart(_) => game.step_paused(),
                     Step::Replay(_) => {
-                        if n % graphics_every == 0 {
+                        if n.is_multiple_of(graphics_every) {
                             game.write_graphics(1);
                         }
                     }

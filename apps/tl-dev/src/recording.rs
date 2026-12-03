@@ -188,7 +188,7 @@ pub fn export_csv(path: &Path, page_name: &str, out: &Path) -> Result<()> {
                         line.push_str(&field.format(f).replace(',', ";"));
                     }
                     FieldKind::F32 => {
-                        for v in b.chunks_exact(4) {
+                        for v in b.as_chunks::<4>().0 {
                             line.push_str(&format!(
                                 ",{}",
                                 f32::from_le_bytes([v[0], v[1], v[2], v[3]])
@@ -196,7 +196,7 @@ pub fn export_csv(path: &Path, page_name: &str, out: &Path) -> Result<()> {
                         }
                     }
                     FieldKind::I32 => {
-                        for v in b.chunks_exact(4) {
+                        for v in b.as_chunks::<4>().0 {
                             line.push_str(&format!(
                                 ",{}",
                                 i32::from_le_bytes([v[0], v[1], v[2], v[3]])
@@ -211,5 +211,33 @@ pub fn export_csv(path: &Path, page_name: &str, out: &Path) -> Result<()> {
     }
     w.flush()?;
     println!("wrote {rows} rows to {}", out.display());
+    Ok(())
+}
+
+/// Print the runs found by the viewer's analysis.
+pub fn runs(path: &Path) -> Result<()> {
+    let t = std::time::Instant::now();
+    let (rec, _) = tl_analysis::Recording::open(path, &[])?;
+    println!(
+        "{} / {}: {:.1} s, {} physics frames (opened in {:.0} ms)",
+        rec.car(),
+        rec.track(),
+        rec.duration(),
+        rec.physics_t.len(),
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    for r in &rec.runs {
+        let clock = r.clock_zero.map_or("never started".to_string(), |z| {
+            format!("clock 0 at {z:.2} s")
+        });
+        println!(
+            "  run {}: from {:>7.2} s, {clock}, stage time {:.3} s, {:.0} m, {} physics frames",
+            r.index + 1,
+            r.start,
+            r.stage_time,
+            r.length,
+            r.phys.len()
+        );
+    }
     Ok(())
 }

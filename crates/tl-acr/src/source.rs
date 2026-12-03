@@ -247,7 +247,8 @@ impl GameSource for AcrSource {
                 // No SYNCHRONIZE handle: scan the process list, but only
                 // every 5th call (~5 s), since a scan costs real CPU time.
                 self.alive_checks = self.alive_checks.wrapping_add(1);
-                self.alive_checks % 5 != 0 || find_process(PROCESS_NAME).is_ok_and(|p| p.is_some())
+                !self.alive_checks.is_multiple_of(5)
+                    || find_process(PROCESS_NAME).is_ok_and(|p| p.is_some())
             }
             None => true,
         }

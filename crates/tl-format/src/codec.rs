@@ -57,8 +57,8 @@ pub(crate) fn decode_frames(
 
     let mut timestamps = Vec::with_capacity(count);
     let mut ts = first_ts;
-    for d in ts_bytes.chunks_exact(8) {
-        ts = ts.wrapping_add(u64::from_le_bytes(d.try_into().expect("8 bytes")) as i64);
+    for d in ts_bytes.as_chunks::<8>().0 {
+        ts = ts.wrapping_add(u64::from_le_bytes(*d) as i64);
         timestamps.push(ts);
     }
 
@@ -155,7 +155,7 @@ mod tests {
         let mut raw = Vec::new();
         encode_frames(&mut raw, 16, &[0, 1], &frames);
         // Columns of [frame0 byte, xor with frame0]: every second byte is zero.
-        assert!(raw[16..].chunks_exact(2).all(|c| c == [0xAB, 0]));
+        assert!(raw[16..].as_chunks::<2>().0.iter().all(|c| *c == [0xAB, 0]));
     }
 
     #[test]

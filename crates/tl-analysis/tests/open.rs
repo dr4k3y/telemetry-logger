@@ -1,0 +1,111 @@
+//! Open a synthetic ACR recording with a restart and check timelines, runs
+//! and lazily loaded channels.
+
+use std::fs::File;
+use std::io::BufWriter;
+
+use tl_acr::{Graphics, Page, Physics};
+use tl_analysis::Recording;
+use tl_format::{Header, PageInfo, Writer};
+use zerocopy::{FromZeros, IntoBytes};
+
+const FREQ: i64 = 1_000_000;
+
+fn set_clock(g: &mut Graphics, s: f32) {
+    let text = format!("{:02}:{:06.3}", (s / 60.0) as u32, s % 60.0);
+    for (dst, c) in g.current_time.iter_mut().zip(text.encode_utf16()) {
+        *dst = c;
+    }
+}
+
+#[test]
+fn opens_recording_and_splits_runs() {
+    let dir = std::env::temp_dir().join(format!("tl-analysis-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rec.tlr");
+
+    let header = Header {
+        qpc_frequency: FREQ as u64,
+        start_qpc: 0,
+        start_unix_ms: 0,
+        pages: Page::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, p)| PageInfo {
+                id: i as u16,
+                name: p.name().into(),
+                size: p.size() as u32,
+            })
+            .collect(),
+        meta: vec![
+            ("game".into(), "acr".into()),
+            ("layout".into(), "acc-1.8".into()),
+            ("car".into(), "Test Car".into()),
+        ],
+    };
+    let mut w = Writer::new(BufWriter::new(File::create(&path).unwrap()), &header, 1).unwrap();
+
+    // Two runs of 10 s: 1 s countdown, then 20 m/s. Physics 100 Hz, graphics 10 Hz.
+    // Run 2 starts at t = 12 s after a 2 s pause.
+    let (mut pts, mut pdata, mut gts, mut gdata) = (vec![], vec![], vec![], vec![]);
+    for (run, t0) in [(0, 0.0f64), (1, 12.0)] {
+        for i in 0..1000 {
+            let t = t0 + f64::from(i) * 0.01;
+            let driving = (t - t0 - 1.0).max(0.0);
+            let mut p = Physics::new_zeroed();
+            p.packet_id = i;
+            p.speed_kmh = if driving > 0.0 { 72.0 } else { 0.0 };
+            p.gear = 2 + run;
+            pts.push((t * FREQ as f64) as i64);
+            pdata.extend_from_slice(p.as_bytes());
+            if i % 10 == 0 {
+                let mut g = Graphics::new_zeroed();
+                g.packet_id = i / 10;
+                set_clock(&mut g, driving as f32);
+                g.distance_traveled = 200.0 + (driving * 20.0) as f32;
+                g.car_coordinates[0] = [driving as f32, 0.0, -(driving as f32)];
+                gts.push((t * FREQ as f64) as i64);
+                gdata.extend_from_slice(g.as_bytes());
+            }
+        }
+    }
+    w.write_frames(0, &pts, &pdata).unwrap();
+    w.write_frames(1, &gts, &gdata).unwrap();
+    w.finish(&[]).unwrap();
+
+    let rec_channels = tl_acr::page_channels(Page::Physics);
+    let speed = rec_channels
+        .iter()
+        .find(|c| c.name == "speed_kmh")
+        .unwrap()
+        .clone();
+    let (rec, pre) = Recording::open(&path, std::slice::from_ref(&speed)).unwrap();
+
+    assert_eq!(rec.car(), "Test Car");
+    assert_eq!(rec.physics_t.len(), 2000);
+    assert_eq!(rec.graphics_t.len(), 200);
+    assert_eq!(pre[0].len(), 2000);
+    assert_eq!(pre[0][500], 72.0);
+
+    assert_eq!(rec.runs.len(), 2);
+    let (a, b) = (&rec.runs[0], &rec.runs[1]);
+    assert_eq!(a.phys, 0..1000);
+    assert_eq!(b.phys, 1000..2000);
+    assert!((a.clock_zero.unwrap() - 1.0).abs() < 0.02);
+    assert!((b.clock_zero.unwrap() - 13.0).abs() < 0.02);
+    assert!((a.stage_time - 8.9).abs() < 0.02);
+    assert!((a.length - 178.0).abs() < 1.0);
+    // Distance axis starts at 0 when the clock starts and never decreases.
+    assert!(a.x_dist.windows(2).all(|w| w[0] <= w[1]));
+    assert!((b.x_dist[999] - 178.0).abs() < 1.0);
+    assert!((b.x_time[0] + 1.0).abs() < 0.02);
+
+    // Lazy loading gives the same values.
+    let gear = rec.channels[rec.channel_index("gear").unwrap()].clone();
+    let loaded = rec.physics.load(&[gear, speed]).unwrap();
+    assert_eq!(loaded[0][10], 1.0);
+    assert_eq!(loaded[0][1500], 2.0);
+    assert_eq!(loaded[1], pre[0]);
+
+    std::fs::remove_dir_all(&dir).ok();
+}

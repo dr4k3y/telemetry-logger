@@ -1,0 +1,657 @@
+//! Viewer for `.tlr` recordings: runs (split on restarts), channel plots
+//! against time or stage distance with a shared cursor, run overlays and a
+//! track map. Run it after driving; it is not meant to run next to the game.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod files;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use eframe::egui::{self, Color32, Id, RichText};
+use egui_plot::{Line, Plot, PlotPoints, Points};
+use serde::{Deserialize, Serialize};
+use tl_acr::{Channel, Page, page_channels};
+use tl_analysis::series::{decimate, nearest_index, time_delta};
+use tl_analysis::{Recording, Run};
+
+use crate::files::FileEntry;
+
+const DEFAULT_CHANNELS: &[&str] = &["speed_kmh", "rpms", "gear", "gas", "brake", "steer_angle"];
+const RUN_COLORS: [Color32; 6] = [
+    Color32::from_rgb(0x4e, 0xa1, 0xff),
+    Color32::from_rgb(0xff, 0x8c, 0x1a),
+    Color32::from_rgb(0x3c, 0xc8, 0x6e),
+    Color32::from_rgb(0xe8, 0x4a, 0x5f),
+    Color32::from_rgb(0xb0, 0x7c, 0xf0),
+    Color32::from_rgb(0xd8, 0xc8, 0x3a),
+];
+const PLOT_HEIGHT: f32 = 150.0;
+const MAP_HEIGHT: f32 = 340.0;
+const MAP_MAX_POINTS: usize = 4000;
+/// Resolution of the time delta plot.
+const DELTA_STEP_M: f64 = 5.0;
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Telemetry viewer")
+            .with_inner_size([1400.0, 900.0]),
+        ..Default::default()
+    };
+    let path = std::env::args_os().nth(1).map(PathBuf::from);
+    eframe::run_native(
+        "Telemetry viewer",
+        options,
+        Box::new(move |cc| Ok(Box::new(Viewer::new(cc, path)))),
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum XAxis {
+    Time,
+    Distance,
+}
+
+/// Settings remembered between sessions.
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct Settings {
+    folder: Option<PathBuf>,
+    channels: Vec<String>,
+    axis: XAxis,
+    show_map: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            folder: None,
+            channels: DEFAULT_CHANNELS.iter().map(|s| s.to_string()).collect(),
+            axis: XAxis::Distance,
+            show_map: true,
+        }
+    }
+}
+
+type Columns = Vec<(usize, Vec<f32>)>;
+
+enum Msg {
+    Opened(PathBuf, Box<Result<(Recording, Columns), String>>),
+    Loaded(PathBuf, Result<Columns, String>),
+}
+
+struct Open {
+    rec: Recording,
+    /// Decoded physics channels by index into `rec.channels`.
+    data: HashMap<usize, Vec<f32>>,
+    pending: HashSet<usize>,
+    /// Runs shown in the plots.
+    shown: Vec<bool>,
+}
+
+struct Viewer {
+    settings: Settings,
+    files: Vec<FileEntry>,
+    open: Option<Open>,
+    loading: Option<PathBuf>,
+    error: Option<String>,
+    filter: String,
+    /// Cursor position on the x axis (from the previous frame).
+    hover_x: Option<f64>,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    /// Physics channel catalog (same for every ACR recording).
+    catalog: Vec<Channel>,
+}
+
+impl Viewer {
+    fn new(cc: &eframe::CreationContext<'_>, path: Option<PathBuf>) -> Self {
+        let mut settings: Settings = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
+            .unwrap_or_default();
+        if settings.folder.is_none() {
+            settings.folder = Some(files::logger_output_dir());
+        }
+        let (tx, rx) = channel();
+        let mut v = Self {
+            files: settings
+                .folder
+                .as_deref()
+                .map(files::list)
+                .unwrap_or_default(),
+            settings,
+            open: None,
+            loading: None,
+            error: None,
+            filter: String::new(),
+            hover_x: None,
+            tx,
+            rx,
+            catalog: page_channels(Page::Physics),
+        };
+        if let Some(p) = path {
+            v.open_file(&cc.egui_ctx, p);
+        }
+        v
+    }
+
+    fn open_file(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let wanted: Vec<usize> = self
+            .settings
+            .channels
+            .iter()
+            .filter_map(|n| self.catalog.iter().position(|c| &c.name == n))
+            .collect();
+        let preload: Vec<Channel> = wanted.iter().map(|&i| self.catalog[i].clone()).collect();
+        self.loading = Some(path.clone());
+        self.error = None;
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let res = Recording::open(&path, &preload)
+                .map(|(rec, cols)| (rec, wanted.into_iter().zip(cols).collect()))
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::Opened(path, Box::new(res)));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Start decoding selected channels that are not loaded yet.
+    fn request_missing(&mut self, ctx: &egui::Context) {
+        let Some(open) = &mut self.open else { return };
+        let missing: Vec<usize> = self
+            .settings
+            .channels
+            .iter()
+            .filter_map(|n| open.rec.channel_index(n))
+            .filter(|i| !open.data.contains_key(i) && !open.pending.contains(i))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        open.pending.extend(&missing);
+        let chans: Vec<Channel> = missing
+            .iter()
+            .map(|&i| open.rec.channels[i].clone())
+            .collect();
+        let (src, path, tx, ctx) = (
+            open.rec.physics.clone(),
+            open.rec.path.clone(),
+            self.tx.clone(),
+            ctx.clone(),
+        );
+        std::thread::spawn(move || {
+            let res = src
+                .load(&chans)
+                .map(|cols| missing.into_iter().zip(cols).collect())
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::Loaded(path, res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn receive(&mut self) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                Msg::Opened(path, res) => {
+                    if self.loading.as_ref() != Some(&path) {
+                        continue; // superseded by another file
+                    }
+                    self.loading = None;
+                    match *res {
+                        Ok((rec, cols)) => {
+                            let shown = (0..rec.runs.len()).map(|_| true).collect();
+                            self.open = Some(Open {
+                                rec,
+                                data: cols.into_iter().collect(),
+                                pending: HashSet::new(),
+                                shown,
+                            });
+                        }
+                        Err(e) => self.error = Some(e),
+                    }
+                }
+                Msg::Loaded(path, res) => {
+                    let Some(open) = self.open.as_mut().filter(|o| o.rec.path == path) else {
+                        continue;
+                    };
+                    match res {
+                        Ok(cols) => {
+                            for (i, v) in cols {
+                                open.pending.remove(&i);
+                                open.data.insert(i, v);
+                            }
+                        }
+                        Err(e) => {
+                            open.pending.clear();
+                            self.error = Some(e);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui.button("Open file...").clicked()
+                && let Some(p) = rfd::FileDialog::new()
+                    .add_filter("Telemetry recording", &["tlr"])
+                    .set_directory(self.settings.folder.clone().unwrap_or_default())
+                    .pick_file()
+            {
+                self.open_file(ui.ctx(), p);
+            }
+            ui.separator();
+            ui.label("X axis:");
+            ui.radio_value(&mut self.settings.axis, XAxis::Distance, "Distance");
+            ui.radio_value(&mut self.settings.axis, XAxis::Time, "Time");
+            ui.separator();
+            ui.checkbox(&mut self.settings.show_map, "Map");
+            ui.separator();
+            if let Some(p) = &self.loading {
+                ui.spinner();
+                ui.label(format!("Loading {}", file_name(p)));
+            } else if let Some(o) = &self.open {
+                ui.label(RichText::new(format!("{}  |  {}", o.rec.car(), o.rec.track())).strong());
+                ui.label(format!(
+                    "{}  ({:.0} s)",
+                    file_name(&o.rec.path),
+                    o.rec.duration()
+                ));
+                if o.rec.damaged_tail.is_some() {
+                    ui.colored_label(Color32::ORANGE, "file was not closed cleanly");
+                }
+                if !o.pending.is_empty() {
+                    ui.spinner();
+                }
+            }
+            if let Some(e) = &self.error {
+                ui.colored_label(Color32::LIGHT_RED, e);
+            }
+        });
+    }
+
+    fn side_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Recordings");
+        ui.horizontal(|ui| {
+            if ui.button("Folder...").clicked()
+                && let Some(dir) = rfd::FileDialog::new()
+                    .set_directory(self.settings.folder.clone().unwrap_or_default())
+                    .pick_folder()
+            {
+                self.files = files::list(&dir);
+                self.settings.folder = Some(dir);
+            }
+            if ui.button("Refresh").clicked()
+                && let Some(dir) = &self.settings.folder
+            {
+                self.files = files::list(dir);
+            }
+        });
+        if let Some(dir) = &self.settings.folder {
+            ui.small(dir.display().to_string());
+        }
+        let mut clicked = None;
+        egui::ScrollArea::vertical()
+            .id_salt("files")
+            .max_height(220.0)
+            .show(ui, |ui| {
+                if self.files.is_empty() {
+                    ui.weak("No .tlr files in this folder");
+                }
+                for f in &self.files {
+                    let current = self.open.as_ref().is_some_and(|o| o.rec.path == f.path);
+                    if ui
+                        .selectable_label(current, &f.label)
+                        .on_hover_text(f.path.display().to_string())
+                        .clicked()
+                    {
+                        clicked = Some(f.path.clone());
+                    }
+                }
+            });
+        if let Some(p) = clicked {
+            self.open_file(ui.ctx(), p);
+        }
+
+        ui.separator();
+        ui.heading("Runs");
+        if let Some(o) = &mut self.open {
+            for (i, run) in o.rec.runs.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut o.shown[i], "");
+                    let (r, _) =
+                        ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                    ui.painter().rect_filled(r, 2.0, run_color(i));
+                    ui.label(run_label(run));
+                });
+            }
+        } else {
+            ui.weak("Open a recording");
+        }
+
+        ui.separator();
+        ui.heading("Channels");
+        ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("filter"));
+        let filter = self.filter.to_lowercase();
+        egui::ScrollArea::vertical()
+            .id_salt("channels")
+            .show(ui, |ui| {
+                let mut i = 0;
+                while i < self.catalog.len() {
+                    let field = self.catalog[i].field;
+                    let end = i + self.catalog[i..]
+                        .iter()
+                        .take_while(|c| c.field == field)
+                        .count();
+                    let group: Vec<usize> = (i..end)
+                        .filter(|&k| filter.is_empty() || self.catalog[k].name.contains(&filter))
+                        .collect();
+                    if group.len() == 1 && end - i == 1 {
+                        channel_checkbox(ui, &mut self.settings.channels, &self.catalog[i]);
+                    } else if !group.is_empty() {
+                        egui::CollapsingHeader::new(field)
+                            .id_salt(field)
+                            .default_open(!filter.is_empty())
+                            .show(ui, |ui| {
+                                for k in group {
+                                    channel_checkbox(
+                                        ui,
+                                        &mut self.settings.channels,
+                                        &self.catalog[k],
+                                    );
+                                }
+                            });
+                    }
+                    i = end;
+                }
+            });
+    }
+
+    /// Map and values at the cursor; a fixed panel so the plots never move.
+    fn info_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(o) = &self.open else { return };
+        let axis = self.settings.axis;
+        let runs: Vec<&Run> = o
+            .rec
+            .runs
+            .iter()
+            .filter(|r| o.shown[r.index] && !r.phys.is_empty())
+            .collect();
+        if self.settings.show_map {
+            map_plot(ui, &o.rec, &runs, axis, self.hover_x);
+            ui.separator();
+        }
+        match self.hover_x {
+            Some(x) => cursor_values(ui, o, &runs, axis, x, &self.settings.channels),
+            None => {
+                ui.weak("Hover a plot to see values here.");
+                ui.weak("Drag to pan, Ctrl + wheel to zoom, double click to reset.");
+            }
+        }
+    }
+
+    fn central(&mut self, ui: &mut egui::Ui) {
+        let Some(o) = &self.open else {
+            ui.centered_and_justified(|ui| {
+                ui.label("Pick a recording on the left or use Open file...");
+            });
+            return;
+        };
+        let axis = self.settings.axis;
+        let runs: Vec<&Run> = o
+            .rec
+            .runs
+            .iter()
+            .filter(|r| o.shown[r.index] && !r.phys.is_empty())
+            .collect();
+        let mut hover = None;
+
+        let link = Id::unique("x-link");
+        egui::ScrollArea::vertical()
+            .id_salt("plots")
+            .show(ui, |ui| {
+                // Time lost (+) or gained (-) against the first shown run.
+                if axis == XAxis::Distance
+                    && let [reference, others @ ..] = runs.as_slice()
+                    && !others.is_empty()
+                {
+                    let resp = Plot::new("delta")
+                        .height(PLOT_HEIGHT)
+                        .link_axis(link, [true, false])
+                        .link_cursor(link, [true, false])
+                        .allow_scroll(false)
+                        .y_axis_label(format!("Δt vs run {} [s]", reference.index + 1))
+                        .y_axis_min_width(60.0)
+                        .show(ui, |pu| {
+                            for run in others {
+                                let pts = time_delta(
+                                    (&reference.x_dist, &reference.x_time),
+                                    (&run.x_dist, &run.x_time),
+                                    DELTA_STEP_M,
+                                );
+                                pu.line(
+                                    Line::new(
+                                        format!("Run {}", run.index + 1),
+                                        PlotPoints::new(pts),
+                                    )
+                                    .color(run_color(run.index)),
+                                );
+                            }
+                            pu.pointer_coordinate().map(|p| p.x)
+                        });
+                    if resp.response.hovered() {
+                        hover = resp.inner;
+                    }
+                }
+                for name in &self.settings.channels {
+                    let Some(ci) = o.rec.channel_index(name) else {
+                        continue;
+                    };
+                    let ch = &o.rec.channels[ci];
+                    let Some(values) = o.data.get(&ci) else {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(format!("decoding {name}..."));
+                        });
+                        continue;
+                    };
+                    let label = if ch.unit.is_empty() {
+                        ch.name.clone()
+                    } else {
+                        format!("{} [{}]", ch.name, ch.unit)
+                    };
+                    let resp = Plot::new(("channel", ci))
+                        .height(PLOT_HEIGHT)
+                        .link_axis(link, [true, false])
+                        .link_cursor(link, [true, false])
+                        .allow_scroll(false)
+                        .y_axis_label(label)
+                        .y_axis_min_width(60.0)
+                        .show(ui, |pu| {
+                            let b = pu.plot_bounds();
+                            let (lo, hi) = if pu.auto_bounds().x || b.width() <= 0.0 {
+                                (f64::NEG_INFINITY, f64::INFINITY)
+                            } else {
+                                (b.min()[0], b.max()[0])
+                            };
+                            let buckets = pu.response().rect.width().max(100.0) as usize;
+                            for run in &runs {
+                                let xs = x_axis(run, axis);
+                                let ys = &values[run.phys.clone()];
+                                let pts = decimate(xs, ys, lo, hi, buckets);
+                                pu.line(
+                                    Line::new(
+                                        format!("Run {}", run.index + 1),
+                                        PlotPoints::new(pts),
+                                    )
+                                    .color(run_color(run.index)),
+                                );
+                            }
+                            pu.pointer_coordinate().map(|p| p.x)
+                        });
+                    if resp.response.hovered() {
+                        hover = resp.inner.or(hover);
+                    }
+                }
+            });
+        if hover.is_some() || !ui.ctx().is_pointer_over_egui() {
+            self.hover_x = hover;
+        }
+    }
+}
+
+impl eframe::App for Viewer {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.receive();
+        self.request_missing(ui.ctx());
+        egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
+        egui::Panel::left("side")
+            .resizable(true)
+            .default_size(300.0)
+            .show(ui, |ui| self.side_panel(ui));
+        if self.open.is_some() {
+            egui::Panel::right("info")
+                .resizable(true)
+                .default_size(380.0)
+                .show(ui, |ui| self.info_panel(ui));
+        }
+        egui::CentralPanel::default().show(ui, |ui| self.central(ui));
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, eframe::APP_KEY, &self.settings);
+    }
+}
+
+fn channel_checkbox(ui: &mut egui::Ui, selected: &mut Vec<String>, ch: &Channel) {
+    let mut on = selected.contains(&ch.name);
+    let text = if ch.unit.is_empty() {
+        ch.name.clone()
+    } else {
+        format!("{} [{}]", ch.name, ch.unit)
+    };
+    if ui.checkbox(&mut on, text).changed() {
+        if on {
+            selected.push(ch.name.clone());
+        } else {
+            selected.retain(|n| n != &ch.name);
+        }
+    }
+}
+
+fn x_axis(run: &Run, axis: XAxis) -> &[f64] {
+    match axis {
+        XAxis::Time => &run.x_time,
+        XAxis::Distance => &run.x_dist,
+    }
+}
+
+fn run_color(i: usize) -> Color32 {
+    RUN_COLORS[i % RUN_COLORS.len()]
+}
+
+fn run_label(run: &Run) -> String {
+    match run.clock_zero {
+        Some(_) => format!(
+            "Run {}: {}  {:.2} km",
+            run.index + 1,
+            format_clock(run.stage_time),
+            run.length / 1000.0
+        ),
+        None => format!("Run {}: not started", run.index + 1),
+    }
+}
+
+fn format_clock(s: f32) -> String {
+    let m = (s / 60.0).floor();
+    format!("{}:{:06.3}", m as u32, s - m * 60.0)
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map_or_else(
+        || p.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// Physics frame of `run` at the cursor.
+fn frame_at(run: &Run, axis: XAxis, x: f64) -> Option<usize> {
+    nearest_index(x_axis(run, axis), x).map(|i| run.phys.start + i)
+}
+
+/// Track seen from above, one line per run, with the cursor position.
+fn map_plot(ui: &mut egui::Ui, rec: &Recording, runs: &[&Run], axis: XAxis, x: Option<f64>) {
+    Plot::new("map")
+        .height(MAP_HEIGHT)
+        .data_aspect(1.0)
+        .show_axes([false, false])
+        .allow_scroll(false)
+        .show(ui, |pu| {
+            for run in runs {
+                let gfx = &rec.map[run.gfx.clone()];
+                let step = gfx.len().div_ceil(MAP_MAX_POINTS).max(1);
+                let pts: Vec<[f64; 2]> = gfx
+                    .iter()
+                    .step_by(step)
+                    .map(|p| [f64::from(p[0]), -f64::from(p[1])])
+                    .collect();
+                pu.line(
+                    Line::new(format!("Run {}", run.index + 1), PlotPoints::new(pts))
+                        .color(run_color(run.index)),
+                );
+                if let Some(x) = x
+                    && let Some(fi) = frame_at(run, axis, x)
+                    && let Some(gi) = nearest_index(&rec.graphics_t, rec.physics_t[fi])
+                {
+                    let p = rec.map[gi];
+                    pu.points(
+                        Points::new("", vec![[f64::from(p[0]), -f64::from(p[1])]])
+                            .radius(5.0)
+                            .color(run_color(run.index)),
+                    );
+                }
+            }
+        });
+}
+
+/// Values of the selected channels at the cursor, one column per run.
+fn cursor_values(
+    ui: &mut egui::Ui,
+    o: &Open,
+    runs: &[&Run],
+    axis: XAxis,
+    x: f64,
+    names: &[String],
+) {
+    let unit = match axis {
+        XAxis::Time => "s",
+        XAxis::Distance => "m",
+    };
+    egui::Grid::new("cursor").striped(true).show(ui, |ui| {
+        ui.label(format!("at {x:.1} {unit}"));
+        for run in runs {
+            ui.colored_label(run_color(run.index), format!("Run {}", run.index + 1));
+        }
+        ui.end_row();
+        for name in names {
+            let Some(ci) = o.rec.channel_index(name) else {
+                continue;
+            };
+            let Some(values) = o.data.get(&ci) else {
+                continue;
+            };
+            ui.label(name);
+            for run in runs {
+                match frame_at(run, axis, x) {
+                    Some(fi) => ui.monospace(format!("{:>9.2}", values[fi])),
+                    None => ui.label("-"),
+                };
+            }
+            ui.end_row();
+        }
+    });
+}

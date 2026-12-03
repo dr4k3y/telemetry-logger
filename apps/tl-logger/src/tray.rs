@@ -49,6 +49,7 @@ struct Items {
     edit_config: MenuItem,
     reload_config: MenuItem,
     open_log: MenuItem,
+    open_viewer: MenuItem,
     exit: MenuItem,
 }
 
@@ -101,6 +102,7 @@ pub fn run(args: Args) -> Result<()> {
         edit_config: MenuItem::new("Edit settings", true, None),
         reload_config: MenuItem::new("Reload settings", true, None),
         open_log: MenuItem::new("Open log", true, None),
+        open_viewer: MenuItem::new("Open viewer", viewer_exe().is_some(), None),
         exit: MenuItem::new("Exit", true, None),
     };
     let menu = Menu::new();
@@ -110,6 +112,7 @@ pub fn run(args: Args) -> Result<()> {
         &PredefinedMenuItem::separator(),
         &items.auto_record,
         &PredefinedMenuItem::separator(),
+        &items.open_viewer,
         &items.change_dir,
         &items.open_dir,
         &PredefinedMenuItem::separator(),
@@ -219,6 +222,10 @@ impl App {
             self.reload_config();
         } else if id == it.open_log.id() {
             open_in_notepad(self.log.path());
+        } else if id == it.open_viewer.id()
+            && let Some(exe) = viewer_exe()
+        {
+            let _ = Command::new(exe).spawn();
         }
         self.refresh();
         ControlFlow::Continue(())
@@ -454,4 +461,12 @@ fn truncate(s: &str, max: usize) -> String {
 
 fn open_in_notepad(path: &Path) {
     let _ = Command::new("notepad.exe").arg(path).spawn();
+}
+
+/// `tl-viewer.exe` next to the logger, if installed.
+fn viewer_exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe()
+        .ok()?
+        .with_file_name("tl-viewer.exe");
+    exe.is_file().then_some(exe)
 }

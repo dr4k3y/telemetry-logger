@@ -18,7 +18,9 @@ Top priority: minimal impact on the game (CPU, RAM, I/O). Recordings store raw s
 | `crates/tl-capture` | Capture pipeline: game source → sampler thread → writer thread, session tracking, output folder handling |
 | `crates/tl-acr` | Assetto Corsa Rally: shared memory layout (ACC 1.8 compatible) and capture source |
 | `apps/tl-logger` | The logger: `tl-logger` (tray icon) and `tl-logger-cli` (same capture, status in the terminal) |
-| `apps/tl-dev` | Developer tools: `probe`, `snapshot`, `dump`, `diff`, `trace`, `sim`, `info`, `export`, `codec-bench` |
+| `crates/tl-analysis` | Recording analysis for the viewer: runs split on restarts, stage distance, lazy channel decoding, min/max decimation |
+| `apps/tl-viewer` | Viewer (egui): runs, channel plots against distance or time, run overlays, time delta, track map |
+| `apps/tl-dev` | Developer tools: `probe`, `snapshot`, `dump`, `diff`, `trace`, `sim`, `info`, `runs`, `export`, `codec-bench` |
 
 ## Running the logger
 
@@ -52,6 +54,15 @@ idle_timeout_s = 120
 Recording starts when a stage is loaded and the physics page is live, pauses (nothing is written) while the game is paused, and stops 5 s after returning to the menu, after 2 minutes of pause, or when the game exits. While recording, the logger uses about 1 % of one CPU core and ~8 MB of RAM; recordings take about 290 MB per hour of driving.
 
 If the output folder is unavailable (disconnected drive, no permission), recordings go to `%LOCALAPPDATA%\telemetry_logger\fallback\` and a warning is shown.
+
+## Viewer
+
+```powershell
+.	argetelease	l-viewer.exe                                    # lists recordings from the logger's folder
+.	argetelease	l-viewer.exe path	oecording.tlr
+```
+
+Also available from the tray menu (Open viewer). A restart of the stage splits the recording into runs (the stage clock and distance reset); tick the runs to overlay them. With distance on the x axis, runs line up on the stage and a time delta plot shows where time was lost (+) or gained (-) against the first ticked run. The map and the values at the cursor are on the right. Drag to pan, Ctrl + wheel to zoom, double click to reset. Only the ticked channels are decoded (in the background), so long recordings open quickly.
 
 ## Testing without the game
 

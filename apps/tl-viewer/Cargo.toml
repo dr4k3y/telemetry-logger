@@ -1,0 +1,20 @@
+[package]
+name = "tl-viewer"
+description = "Viewer for .tlr telemetry recordings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "persistence"] }
+egui_plot = "0.39"
+rfd.workspace = true
+serde.workspace = true
+tl-acr.workspace = true
+tl-analysis.workspace = true
+tl-logger = { path = "../tl-logger" }
+
+[lints]
+workspace = true

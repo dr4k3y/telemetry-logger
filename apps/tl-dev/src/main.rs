@@ -103,6 +103,8 @@ enum Cmd {
     CodecBench { file: PathBuf },
     /// Summarize a .tlr recording.
     Info { file: PathBuf },
+    /// List the runs (restarts split runs) of a .tlr recording.
+    Runs { file: PathBuf },
     /// Export all frames of one page of a .tlr recording to CSV.
     Export {
         file: PathBuf,
@@ -197,6 +199,7 @@ fn main() -> Result<()> {
         }
         Cmd::CodecBench { file } => codec_bench::run(&file),
         Cmd::Info { file } => recording::info(&file),
+        Cmd::Runs { file } => recording::runs(&file),
         Cmd::Export { file, page, out } => {
             recording::export_csv(&file, Page::from(page).name(), &out)
         }

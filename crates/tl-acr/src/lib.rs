@@ -11,12 +11,14 @@
 //! - `wheel_load` is populated, `camber_rad`, `ride_height`, `tyre_temp_i/m/o` are not,
 //! - the static page is all zeros until a stage is loaded.
 
+pub mod channels;
 pub mod field;
 pub mod layout;
 #[cfg(windows)]
 pub mod source;
 pub mod steam;
 
+pub use channels::{Channel, page_channels};
 pub use field::{FieldDesc, FieldKind};
 pub use layout::{Graphics, Physics, Static};
 #[cfg(windows)]

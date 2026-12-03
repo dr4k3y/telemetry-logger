@@ -64,7 +64,7 @@ impl SharedMapping {
     /// If the read would go past the mapped length or `offset` is not 4-aligned.
     pub fn read_i32(&self, offset: usize) -> i32 {
         assert!(
-            offset % 4 == 0 && offset + 4 <= self.len,
+            offset.is_multiple_of(4) && offset + 4 <= self.len,
             "bad i32 offset {offset}"
         );
         // SAFETY: bounds and alignment checked above (the view base is page-aligned).
@@ -209,7 +209,7 @@ impl OwnedMapping {
     /// If out of bounds or not 4-aligned.
     pub fn write_i32(&mut self, offset: usize, v: i32) {
         assert!(
-            offset % 4 == 0 && offset + 4 <= self.len,
+            offset.is_multiple_of(4) && offset + 4 <= self.len,
             "bad i32 offset {offset}"
         );
         // SAFETY: bounds and alignment checked (page-aligned base).

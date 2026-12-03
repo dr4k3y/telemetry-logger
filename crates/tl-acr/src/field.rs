@@ -52,14 +52,18 @@ impl FieldDesc {
         match self.kind {
             FieldKind::WChar => {
                 let units: Vec<u16> = b
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|c| u16::from_le_bytes([c[0], c[1]]))
                     .collect();
                 format!("{:?}", crate::wstr(&units))
             }
             FieldKind::F32 | FieldKind::I32 => {
                 let vals: Vec<String> = b
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|c| {
                         let raw = [c[0], c[1], c[2], c[3]];
                         if self.kind == FieldKind::F32 {

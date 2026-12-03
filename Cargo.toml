@@ -5,7 +5,7 @@ members = ["crates/*", "apps/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.95"
 publish = false
 
 [workspace.dependencies]
@@ -13,6 +13,7 @@ tl-win = { path = "crates/tl-win" }
 tl-acr = { path = "crates/tl-acr" }
 tl-format = { path = "crates/tl-format" }
 tl-capture = { path = "crates/tl-capture" }
+tl-analysis = { path = "crates/tl-analysis" }
 
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
