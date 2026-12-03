@@ -92,6 +92,8 @@ struct Open {
     rec: Recording,
     /// Decoded physics channels by index into `rec.channels`.
     data: HashMap<usize, Vec<f32>>,
+    /// Per channel: value range of every run, for a fixed y axis.
+    ranges: HashMap<usize, Vec<(f32, f32)>>,
     pending: HashSet<usize>,
     /// Runs shown in the plots.
     shown: Vec<bool>,
@@ -212,8 +214,13 @@ impl Viewer {
                     match *res {
                         Ok((rec, cols)) => {
                             let shown = (0..rec.runs.len()).map(|_| true).collect();
+                            let ranges = cols
+                                .iter()
+                                .map(|(i, v)| (*i, run_ranges(&rec.runs, v)))
+                                .collect();
                             self.open = Some(Open {
                                 rec,
+                                ranges,
                                 data: cols.into_iter().collect(),
                                 pending: HashSet::new(),
                                 shown,
@@ -230,6 +237,7 @@ impl Viewer {
                         Ok(cols) => {
                             for (i, v) in cols {
                                 open.pending.remove(&i);
+                                open.ranges.insert(i, run_ranges(&open.rec.runs, &v));
                                 open.data.insert(i, v);
                             }
                         }
@@ -456,13 +464,22 @@ impl Viewer {
                         .allow_scroll(false)
                         .y_axis_label(format!("Δt vs run {} [s]", reference.index + 1))
                         .y_axis_min_width(60.0)
+                        .allow_zoom([true, false])
+                        .allow_drag([true, false])
                         .show(ui, |pu| {
+                            let mut range = None;
                             for run in others {
                                 let pts = time_delta(
                                     (&reference.x_dist, &reference.x_time),
                                     (&run.x_dist, &run.x_time),
                                     DELTA_STEP_M,
                                 );
+                                range = pts.iter().fold(range, |r, p| {
+                                    let y = p[1] as f32;
+                                    Some(
+                                        r.map_or((y, y), |(a, b): (f32, f32)| (a.min(y), b.max(y))),
+                                    )
+                                });
                                 pu.line(
                                     Line::new(
                                         format!("Run {}", run.index + 1),
@@ -471,6 +488,7 @@ impl Viewer {
                                     .color(run_color(run.index)),
                                 );
                             }
+                            set_y_range(pu, range);
                             lmb_wheel_zoom(pu);
                             pu.pointer_coordinate().map(|p| p.x)
                         });
@@ -495,11 +513,21 @@ impl Viewer {
                     } else {
                         format!("{} [{}]", ch.name, ch.unit)
                     };
+                    // Whole-run value range of the shown runs: zooming and
+                    // panning never change the y axis.
+                    let range = o.ranges.get(&ci).and_then(|r| {
+                        runs.iter()
+                            .map(|run| r[run.index])
+                            .filter(|(a, b)| a <= b)
+                            .reduce(|x, y| (x.0.min(y.0), x.1.max(y.1)))
+                    });
                     let resp = Plot::new(("channel", ci))
                         .height(PLOT_HEIGHT)
                         .link_axis(link, [true, false])
                         .link_cursor(link, [true, false])
                         .allow_scroll(false)
+                        .allow_zoom([true, false])
+                        .allow_drag([true, false])
                         .y_axis_label(label)
                         .y_axis_min_width(60.0)
                         .show(ui, |pu| {
@@ -522,6 +550,7 @@ impl Viewer {
                                     .color(run_color(run.index)),
                                 );
                             }
+                            set_y_range(pu, range);
                             lmb_wheel_zoom(pu);
                             pu.pointer_coordinate().map(|p| p.x)
                         });
@@ -794,4 +823,27 @@ fn lmb_wheel_zoom(pu: &mut PlotUi<'_>) {
     };
     let center = PlotPoint::new(x, pu.plot_bounds().center().y);
     pu.zoom_bounds(egui::vec2((dy * WHEEL_ZOOM_PER_POINT).exp(), 1.0), center);
+}
+
+/// Min and max of `values` within each run (`(inf, -inf)` if a run has no finite value).
+fn run_ranges(runs: &[Run], values: &[f32]) -> Vec<(f32, f32)> {
+    runs.iter()
+        .map(|run| {
+            values[run.phys.clone()]
+                .iter()
+                .filter(|v| v.is_finite())
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &v| {
+                    (a.min(v), b.max(v))
+                })
+        })
+        .collect()
+}
+
+/// Fix the y axis to `range` plus a margin, so zooming the x axis never
+/// rescales it.
+fn set_y_range(pu: &mut PlotUi<'_>, range: Option<(f32, f32)>) {
+    let Some((lo, hi)) = range else { return };
+    let (lo, hi) = (f64::from(lo), f64::from(hi));
+    let pad = if hi > lo { (hi - lo) * 0.05 } else { 1.0 };
+    pu.set_plot_bounds_y(lo - pad..=hi + pad);
 }
