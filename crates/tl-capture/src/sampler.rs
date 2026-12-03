@@ -20,6 +20,7 @@ use crate::writer::{Msg, SessionEnd, SessionStart};
 
 pub(crate) struct SamplerConfig {
     pub poll_period: Duration,
+    pub poll_after_frame: Duration,
     pub idle_poll_period: Duration,
     pub attach_interval: Duration,
     pub flush_interval: Duration,
@@ -95,6 +96,7 @@ impl<S: GameSource> Sampler<S> {
         let freq = qpc_frequency();
         let mut last_alive_check = 0i64;
         let mut last_status = 0i64;
+        let mut last_counter = None;
 
         while !self.shared.stop.load(Ordering::Relaxed) {
             if !self.source.is_attached() {
@@ -130,9 +132,11 @@ impl<S: GameSource> Sampler<S> {
             };
 
             let mut phase = None;
+            let mut new_step = false;
             let decision = if alive {
                 let obs = self.source.observe(now);
                 phase = Some(obs.phase);
+                new_step = last_counter.replace(obs.physics_counter) != Some(obs.physics_counter);
                 if self.shared.auto_record.load(Ordering::Relaxed) {
                     self.tracker.update(now, Some(obs))
                 } else {
@@ -183,9 +187,16 @@ impl<S: GameSource> Sampler<S> {
                 }
             }
             if fast {
-                if self.timer.sleep(self.cfg.poll_period).is_err() {
+                // A step was just published: the next one is rarely sooner
+                // than `poll_after_frame`, so skip the useless early polls.
+                let period = if new_step {
+                    self.cfg.poll_after_frame
+                } else {
+                    self.cfg.poll_period
+                };
+                if self.timer.sleep(period).is_err() {
                     // Never spin: fall back to the coarse system sleep.
-                    std::thread::sleep(self.cfg.poll_period);
+                    std::thread::sleep(period);
                 }
             } else if self.source.is_attached() {
                 std::thread::park_timeout(self.cfg.idle_poll_period);

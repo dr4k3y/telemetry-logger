@@ -75,7 +75,23 @@ How the logger uses this (`tl-acr` source):
 | 1 ms | 0.99 % | 2.5 % |
 | 0.5 ms (default) | 1.14 % | 0.96 % |
 
-Physics steps are not evenly spaced: observed intervals cluster around 1.5, 3.0 and 4.5 ms, and some steps come less than 1 ms apart, so any polling misses a few. `tl-dev trace` records the exact publish timeline (busy-polling) for designing a smarter schedule. Checking whether `acr.exe` is alive must be cheap: a process-list snapshot every second cost ~0.7 % of a core, a `SYNCHRONIZE` handle costs nothing measurable.
+Physics steps are not evenly spaced: observed intervals cluster around 1.5, 3.0 and 4.5 ms, and some steps come less than 1 ms apart, so any polling misses a few. A timer requested for 0.5 ms actually wakes after ~0.6-1.2 ms (the shortest gap between captured steps was 0.52 ms at 0.5 ms polling and 1.03 ms at 1 ms).
+
+### Publish timeline (`tl-dev trace`, 30 s of driving)
+
+9952 physics steps, none skipped by the game. Intervals: min 0.11 ms, median 3.0 ms, p99 4.8 ms, max 9.3 ms; 0.1 % below 0.5 ms, 1.9 % below 1 ms, 3.1 % below 1.5 ms. Short intervals follow a normal or long one (mean 3.2 ms before), i.e. a late step is followed by a catch-up step.
+
+Replaying the trace against polling schedules (timer overshoot modelled as +0.1-0.7 ms; relative results hold for overshoot models from +0.05-0.3 to +0.3-1.2 ms):
+
+| Schedule | Missed steps | Wake-ups / s |
+|---|---|---|
+| fixed 0.5 ms | 0.25 % | 1110 |
+| fixed 1 ms | 0.96 % | 715 |
+| 1 ms after a new step, then 0.5 ms | 0.26 % | 927 |
+| **1.5 ms after a new step, then 0.25 ms** (default) | 0.13 % | 902 |
+| 1.25 ms after a new step, then 0.25 ms | 0.13 % | 1028 |
+
+The logger therefore sleeps `poll_after_frame_us` (1500) after seeing a new step and `poll_period_us` (250) otherwise. Checking whether `acr.exe` is alive must be cheap: a process-list snapshot every second cost ~0.7 % of a core, a `SYNCHRONIZE` handle costs nothing measurable.
 
 ## Compression (`tl-dev codec-bench`, 36 s of driving)
 
@@ -90,4 +106,4 @@ Physics floats change on every step, so ~3.3x is close to the lossless limit: ab
 ## Still to verify
 
 - Replay and the results screen at the end of a stage.
-- An exact publish timeline (`tl-dev trace`) to design a cheaper polling schedule (thread priority is deliberately not raised).
+- Missed steps and CPU of the adaptive schedule measured on the real game (thread priority is deliberately not raised).

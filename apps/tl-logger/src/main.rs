@@ -61,8 +61,9 @@ fn run_console(args: Args) -> Result<()> {
     println!("config:  {}", config_path.display());
     println!("output:  {}", capture_cfg.output.dir.display());
     println!(
-        "polling: {} us while recording",
-        capture_cfg.poll_period.as_micros()
+        "polling: {} us, {} us after a new physics step",
+        capture_cfg.poll_period.as_micros(),
+        capture_cfg.poll_after_frame.as_micros()
     );
     println!("Waiting for Assetto Corsa Rally... (Ctrl+C to stop)\n");
 

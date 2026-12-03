@@ -23,11 +23,16 @@ const QUEUE_LEN: usize = 64;
 
 #[derive(Debug, Clone)]
 pub struct CaptureConfig {
-    /// Polling period while recording. ACR publishes physics at 333 Hz but
-    /// irregularly (steps can be ~1-1.5 ms apart); measured while driving:
-    /// 1 ms polling = ~1.0 % of a core and 2.5 % missed steps, 0.5 ms =
-    /// ~1.1 % and ~1 % missed.
+    /// Polling period while recording and waiting for the next physics step.
+    /// ACR publishes physics at 333 Hz but irregularly (median 3 ms, ~2 % of
+    /// steps less than 1 ms apart), so a step can be missed if two arrive
+    /// within one poll.
     pub poll_period: Duration,
+    /// Sleep right after a new physics step was seen. The next step is rarely
+    /// closer than this, so polling fast immediately afterwards only wastes
+    /// wake-ups. Simulated on a 30 s trace of ACR: 1.5 ms then 0.25 ms halves
+    /// the missed steps and cuts wake-ups by ~20 % compared to a fixed 0.5 ms.
+    pub poll_after_frame: Duration,
     /// Polling period while the game runs but nothing is recorded.
     pub idle_poll_period: Duration,
     /// How often to look for the game while it is not running.
@@ -49,7 +54,8 @@ pub struct CaptureConfig {
 impl Default for CaptureConfig {
     fn default() -> Self {
         Self {
-            poll_period: Duration::from_micros(500),
+            poll_period: Duration::from_micros(250),
+            poll_after_frame: Duration::from_micros(1500),
             idle_poll_period: Duration::from_millis(100),
             attach_interval: Duration::from_secs(2),
             flush_interval: Duration::from_secs(1),
@@ -103,6 +109,7 @@ impl Capture {
         let timer = HiResTimer::new()?;
         let sampler_cfg = SamplerConfig {
             poll_period: cfg.poll_period,
+            poll_after_frame: cfg.poll_after_frame,
             idle_poll_period: cfg.idle_poll_period,
             attach_interval: cfg.attach_interval,
             flush_interval: cfg.flush_interval,

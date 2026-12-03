@@ -34,6 +34,8 @@ pub struct CaptureSection {
     pub auto_record: bool,
     /// Polling period while recording, in microseconds.
     pub poll_period_us: u64,
+    /// Sleep after a new physics step, in microseconds.
+    pub poll_after_frame_us: u64,
     /// zstd compression level (1 = fastest).
     pub zstd_level: i32,
     /// Stop after this many seconds in the menu.
@@ -60,6 +62,7 @@ impl Default for CaptureSection {
         Self {
             auto_record: true,
             poll_period_us: d.poll_period.as_micros() as u64,
+            poll_after_frame_us: d.poll_after_frame.as_micros() as u64,
             zstd_level: d.zstd_level,
             menu_grace_s: d.menu_grace.as_secs(),
             idle_timeout_s: d.idle_timeout.as_secs(),
@@ -107,7 +110,10 @@ impl Config {
 
     pub fn capture_config(&self) -> CaptureConfig {
         CaptureConfig {
-            poll_period: Duration::from_micros(self.capture.poll_period_us.clamp(200, 20_000)),
+            poll_period: Duration::from_micros(self.capture.poll_period_us.clamp(100, 20_000)),
+            poll_after_frame: Duration::from_micros(
+                self.capture.poll_after_frame_us.clamp(100, 20_000),
+            ),
             zstd_level: self.capture.zstd_level.clamp(1, 19),
             menu_grace: Duration::from_secs(self.capture.menu_grace_s),
             idle_timeout: Duration::from_secs(self.capture.idle_timeout_s),

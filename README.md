@@ -39,7 +39,8 @@ min_free_gb = 1.0
 
 [capture]
 auto_record = true
-poll_period_us = 500          # 1000 halves wake-ups but misses ~2.5 % of physics steps instead of ~1 %
+poll_period_us = 250          # polling while waiting for the next physics step
+poll_after_frame_us = 1500    # sleep after a new step (steps are rarely closer than that)
 zstd_level = 1
 menu_grace_s = 5
 idle_timeout_s = 120
