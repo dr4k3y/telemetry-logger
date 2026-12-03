@@ -1,13 +1,20 @@
 //! Human-readable description of status changes, shared by the console
 //! output and the tray app's log file.
 
-use tl_capture::StatusSnapshot;
+use tl_capture::{CaptureState, Phase, StatusSnapshot};
 
 /// Lines describing what changed between two status snapshots.
 pub fn changes(old: &StatusSnapshot, new: &StatusSnapshot) -> Vec<String> {
     let mut out = Vec::new();
     if new.state != old.state {
         out.push(format!("[{:?}]", new.state));
+    }
+    if new.state == CaptureState::Recording
+        && old.state == CaptureState::Recording
+        && new.phase != old.phase
+        && let Some(p) = new.phase
+    {
+        out.push(format!("  game {}", phase_name(p)));
     }
     if new.current_file != old.current_file
         && let Some(f) = &new.current_file
@@ -36,4 +43,13 @@ pub fn changes(old: &StatusSnapshot, new: &StatusSnapshot) -> Vec<String> {
         out.push(format!("  ERROR: {e}"));
     }
     out
+}
+
+fn phase_name(p: Phase) -> &'static str {
+    match p {
+        Phase::Live => "live (recording)",
+        Phase::Paused => "paused (nothing written)",
+        Phase::Menu => "in menu (nothing written)",
+        Phase::Replay => "in replay (nothing written)",
+    }
 }

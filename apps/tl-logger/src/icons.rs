@@ -12,6 +12,8 @@ pub enum Look {
     /// Game running, not recording.
     Attached,
     Recording,
+    /// Recording, but the game is paused or in a menu: nothing is written.
+    RecordingIdle,
     /// Automatic recording switched off.
     Paused,
 }
@@ -21,19 +23,26 @@ const fn color(look: Look) -> [u8; 3] {
         Look::Waiting => [0x8a, 0x8a, 0x8a],
         Look::Attached => [0xe6, 0xb8, 0x00],
         Look::Recording => [0xe0, 0x22, 0x22],
+        Look::RecordingIdle => [0x8c, 0x4a, 0x4a],
         Look::Paused => [0x3a, 0x6e, 0xd8],
     }
 }
 
 /// Icons for every look, without and with the warning badge.
 pub struct Icons {
-    plain: [Icon; 4],
-    warn: [Icon; 4],
+    plain: [Icon; 5],
+    warn: [Icon; 5],
 }
 
 impl Icons {
     pub fn new() -> Self {
-        let all = [Look::Waiting, Look::Attached, Look::Recording, Look::Paused];
+        let all = [
+            Look::Waiting,
+            Look::Attached,
+            Look::Recording,
+            Look::RecordingIdle,
+            Look::Paused,
+        ];
         Self {
             plain: all.map(|l| draw(color(l), false)),
             warn: all.map(|l| draw(color(l), true)),

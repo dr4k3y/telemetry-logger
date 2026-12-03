@@ -177,6 +177,7 @@ impl<S: GameSource> Sampler<S> {
                 {
                     self.send_event(now, events::PHASE, events::phase_data(p));
                     self.last_phase = Some(p);
+                    self.shared.status.update(|s| s.phase = Some(p));
                 }
                 if now - last_status >= freq {
                     last_status = now;
@@ -289,6 +290,7 @@ impl<S: GameSource> Sampler<S> {
                 CaptureState::Waiting
             };
             s.dropped_frames = dropped;
+            s.phase = None;
         });
     }
 

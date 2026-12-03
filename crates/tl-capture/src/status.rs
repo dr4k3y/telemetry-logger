@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::source::Phase;
+
 /// High-level state, e.g. for the tray icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CaptureState {
@@ -32,6 +34,9 @@ pub struct StatusSnapshot {
     pub bytes_written: u64,
     pub frames_written: u64,
     pub dropped_frames: u64,
+    /// Game phase while recording (`None` when not recording). Nothing is
+    /// written while it is not [`Phase::Live`].
+    pub phase: Option<Phase>,
 }
 
 pub type Notify = Arc<dyn Fn() + Send + Sync>;

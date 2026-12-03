@@ -10,7 +10,7 @@ use clap::Parser;
 use tl_acr::AcrSource;
 use tl_capture::output::check_writable;
 use tl_capture::status::Notify;
-use tl_capture::{Capture, CaptureState, StatusSnapshot};
+use tl_capture::{Capture, CaptureState, Phase, StatusSnapshot};
 use tl_logger::applog::AppLog;
 use tl_logger::config::CaptureSection;
 use tl_logger::{Config, report};
@@ -238,6 +238,9 @@ impl App {
         }
 
         let look = match s.state {
+            CaptureState::Recording if s.phase.is_some_and(|p| p != Phase::Live) => {
+                Look::RecordingIdle
+            }
             CaptureState::Recording => Look::Recording,
             _ if !s.auto_record => Look::Paused,
             CaptureState::Attached => Look::Attached,
@@ -413,7 +416,16 @@ fn status_text(s: &StatusSnapshot) -> String {
     let game = s.game.map_or_else(|| "ACR".to_string(), str::to_uppercase);
     match s.state {
         CaptureState::Recording => {
-            let mut t = format!("Recording {game}: {:.1} MB", s.bytes_written as f64 / 1e6);
+            let what = match s.phase {
+                Some(Phase::Paused) => "paused, nothing written",
+                Some(Phase::Menu) => "in menu, nothing written",
+                Some(Phase::Replay) => "replay, nothing written",
+                Some(Phase::Live) | None => "driving",
+            };
+            let mut t = format!(
+                "Recording {game} ({what}): {:.1} MB",
+                s.bytes_written as f64 / 1e6
+            );
             if s.dropped_frames > 0 {
                 t.push_str(&format!(", {} frames dropped", s.dropped_frames));
             }
