@@ -68,6 +68,10 @@ How the logger uses this (`tl-acr` source):
 - pause = stage loaded but `air_temp`, `water_temp` and `tyre_core_temperature[0]` are all 0; nothing is recorded and polling slows to 10 Hz; recording stops after `idle_timeout_s`,
 - driving = stage loaded and physics filled; a restart keeps the same file (the viewer splits runs on the time/distance reset).
 
+## Finish line
+
+Crossing the finish line stops `current_time` at the stage time while the game keeps publishing graphics frames (and `distance_traveled` keeps growing while the car rolls on); on Greece Elatia - Zeli the clock stood at 06:07.961 for the remaining 25 s of the recording. A restart or exit happens with the clock still running, and a pause stops the graphics frames. The viewer therefore marks a run as finished when the clock stood still for at least 2 s while graphics frames kept coming; the stage length is the distance at the moment the clock stopped (11 649 m for Elatia - Zeli, `track_spline_length` 12 218 m).
+
 ## Polling cost and losses (logger recording while driving, 28 s each)
 
 | Poll period | Logger CPU (one core) | Missed physics steps |

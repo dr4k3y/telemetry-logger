@@ -29,6 +29,8 @@ const RUN_COLORS: [Color32; 6] = [
     Color32::from_rgb(0xb0, 0x7c, 0xf0),
     Color32::from_rgb(0xd8, 0xc8, 0x3a),
 ];
+/// Name colour of runs that did not reach the finish line.
+const UNFINISHED: Color32 = Color32::from_rgb(0xf0, 0x5a, 0x5a);
 const PLOT_HEIGHT: f32 = 150.0;
 const MAP_HEIGHT: f32 = 340.0;
 const MAP_MAX_POINTS: usize = 4000;
@@ -534,7 +536,13 @@ impl Viewer {
                     let (r, _) =
                         ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
                     ui.painter().rect_filled(r, 2.0, color);
-                    ui.label(run_label(&run_name(fi, i, multi), run));
+                    let text = RichText::new(run_label(&run_name(fi, i, multi), run));
+                    if run.finished {
+                        ui.label(text).on_hover_text("Driven to the finish line");
+                    } else {
+                        ui.label(text.color(UNFINISHED))
+                            .on_hover_text("Did not reach the finish line (restart, exit or recording started late)");
+                    }
                 });
             }
         }
@@ -544,7 +552,9 @@ impl Viewer {
             self.view_x = None;
         }
         if multi {
-            ui.small("Δt is measured against the first ticked run.");
+            ui.small(
+                "Δt is measured against the fastest ticked finished run (or the first ticked run).",
+            );
         } else if !self.opens.is_empty() {
             ui.small(
                 "Use + next to a recording of the same stage to compare runs from several files.",
@@ -665,7 +675,14 @@ impl Viewer {
             .id_salt("plots")
             .show(ui, |ui| {
                 // Time lost (+) or gained (-) against the first shown run.
-                if let [reference, others @ ..] = runs.as_slice()
+                let reference = delta_reference(&runs);
+                let others: Vec<&Shown<'_>> = runs
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| Some(i) != reference)
+                    .map(|(_, s)| s)
+                    .collect();
+                if let Some(reference) = reference.map(|i| &runs[i])
                     && !others.is_empty()
                 {
                     let resp = Plot::new("delta")
@@ -847,6 +864,17 @@ fn x_axis(run: &Run, axis: XAxis) -> &[f64] {
 
 fn run_color(i: usize) -> Color32 {
     RUN_COLORS[i % RUN_COLORS.len()]
+}
+
+/// Index (in `runs`) of the run the time delta is measured against: the
+/// fastest finished run if any is shown, else the first shown run.
+fn delta_reference(runs: &[Shown<'_>]) -> Option<usize> {
+    runs.iter()
+        .enumerate()
+        .filter(|(_, s)| s.run.finished)
+        .min_by(|a, b| a.1.run.stage_time.total_cmp(&b.1.run.stage_time))
+        .map(|(i, _)| i)
+        .or((!runs.is_empty()).then_some(0))
 }
 
 fn run_label(name: &str, run: &Run) -> String {

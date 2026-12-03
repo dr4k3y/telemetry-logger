@@ -30,8 +30,10 @@ pub struct Run {
     pub dist0: f32,
     /// Highest stage clock in the run (s).
     pub stage_time: f32,
-    /// Distance driven after the clock started (m).
+    /// Distance driven after the clock started (m), up to the finish line if finished.
     pub length: f32,
+    /// Driven to the finish line (the stage clock stopped while the game kept running).
+    pub finished: bool,
     /// Physics samples of this run.
     pub phys: Range<usize>,
     /// Graphics samples of this run.
@@ -208,6 +210,7 @@ impl Recording {
                 dist0: s.dist0,
                 stage_time: s.stage_time,
                 length: s.length,
+                finished: s.finished,
                 phys,
                 gfx: s.gfx.clone(),
                 x_time,

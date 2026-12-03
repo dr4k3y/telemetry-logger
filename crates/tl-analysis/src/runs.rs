@@ -24,14 +24,21 @@ pub struct RunSpan {
     pub dist0: f32,
     /// Highest stage clock seen.
     pub stage_time: f32,
-    /// Distance driven after the clock started.
+    /// Distance driven after the clock started (up to the finish line if finished).
     pub length: f32,
+    /// The stage was driven to the finish: the clock stopped while the game
+    /// kept publishing frames.
+    pub finished: bool,
 }
 
 /// Clock going back by more than this means a restart.
 const CLOCK_RESET_S: f32 = 0.5;
 /// Distance going back by more than this means a restart.
 const DIST_RESET_M: f32 = 50.0;
+/// The clock standing still this long while graphics frames keep coming means
+/// the finish line was crossed. A pause stops the frames, a restart or exit
+/// happens with the clock still running, so neither looks like a finish.
+const FINISH_HOLD_S: f64 = 2.0;
 
 /// Parse an ACR time string such as `03:20.410` or `1:02:03.500` to seconds.
 pub fn parse_clock(s: &str) -> Option<f32> {
@@ -72,17 +79,32 @@ fn describe(s: &[GfxSample], gfx: Range<usize>) -> RunSpan {
         None => (None, run[0].dist),
     };
     let stage_time = run.iter().filter_map(|g| g.clock).fold(0f32, f32::max);
-    let length = run
-        .iter()
-        .skip(first_running.unwrap_or(run.len()))
-        .map(|g| g.dist - dist0)
-        .fold(0f32, f32::max);
+    // First sample showing the final clock value, and whether frames kept
+    // coming with the clock stopped there.
+    let stopped = run.iter().position(|g| g.clock == Some(stage_time));
+    let finished = stage_time > 0.0
+        && stopped.is_some_and(|i| {
+            run[i..]
+                .iter()
+                .take_while(|g| g.clock == Some(stage_time))
+                .last()
+                .is_some_and(|last| last.t - run[i].t >= FINISH_HOLD_S)
+        });
+    let length = match (finished, stopped) {
+        (true, Some(i)) => run[i].dist - dist0,
+        _ => run
+            .iter()
+            .skip(first_running.unwrap_or(run.len()))
+            .map(|g| g.dist - dist0)
+            .fold(0f32, f32::max),
+    };
     RunSpan {
         gfx,
         clock_zero,
         dist0,
         stage_time,
         length,
+        finished,
     }
 }
 
@@ -130,6 +152,30 @@ mod tests {
         assert_eq!(runs[0].length, 77.0);
         assert_eq!(runs[1].gfx, 5..9);
         assert!((runs[1].clock_zero.unwrap() - 12.2).abs() < 1e-6);
+        assert!(!runs[0].finished && !runs[1].finished);
+    }
+
+    #[test]
+    fn stopped_clock_with_frames_means_finished() {
+        // Drive, cross the line at clock 3.0, keep rolling for 3 s.
+        let finished = vec![
+            g(0.0, 0.0, 223.0),
+            g(1.0, 0.5, 230.0),
+            g(3.5, 3.0, 300.0),
+            g(4.5, 3.0, 310.0),
+            g(6.5, 3.0, 315.0),
+        ];
+        let r = &split_runs(&finished)[0];
+        assert!(r.finished);
+        assert_eq!(r.stage_time, 3.0);
+        assert_eq!(r.length, 300.0 - 223.0, "length up to the finish line");
+
+        // Clock still running at the end (restart or exit): not finished.
+        let running = &finished[..3];
+        assert!(!split_runs(running)[0].finished);
+        // Clock stopped only briefly (last frame before a pause): not finished.
+        let brief = vec![g(0.0, 0.0, 223.0), g(1.0, 1.0, 240.0), g(1.5, 1.0, 241.0)];
+        assert!(!split_runs(&brief)[0].finished);
     }
 
     #[test]

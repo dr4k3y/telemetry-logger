@@ -231,12 +231,17 @@ pub fn runs(path: &Path) -> Result<()> {
             format!("clock 0 at {z:.2} s")
         });
         println!(
-            "  run {}: from {:>7.2} s, {clock}, stage time {:.3} s, {:.0} m, {} physics frames",
+            "  run {}: from {:>7.2} s, {clock}, stage time {:.3} s, {:.0} m, {} physics frames, {}",
             r.index + 1,
             r.start,
             r.stage_time,
             r.length,
-            r.phys.len()
+            r.phys.len(),
+            if r.finished {
+                "finished"
+            } else {
+                "not finished"
+            }
         );
     }
     Ok(())
