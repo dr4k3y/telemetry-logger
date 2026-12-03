@@ -177,9 +177,14 @@ impl SettingsWindow {
                     ui.end_row();
 
                     ui.label("Compression level");
-                    ui.add(egui::DragValue::new(&mut d.capture.zstd_level).range(1..=19));
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut d.capture.zstd_level).range(1..=19))
+                            .on_hover_text(COMPRESSION_HELP);
+                        ui.label(compression_hint(d.capture.zstd_level));
+                    });
                     ui.end_row();
                 });
+            ui.small(COMPRESSION_HELP);
         });
 
         ui.separator();
@@ -246,5 +251,23 @@ impl SettingsWindow {
         };
         self.message = Some((false, text.into()));
         Outcome::Saved { old, new: dir }
+    }
+}
+
+/// Measured with `tl-dev codec-bench` on a 7-minute ACR recording
+/// (raw physics ~0.26 MB/s while driving).
+const COMPRESSION_HELP: &str = "zstd level 1-19. 1 is recommended: higher levels make files only \
+slightly smaller but cost much more CPU while driving. Measured on ACR: 3 = 1 % smaller, \
+6 = 2.5 %, 9 = 3 %, 19 = 5 % smaller but 35x slower (~2 % of a CPU core instead of ~0.05 %). \
+Applies to new recordings; existing files stay readable.";
+
+/// Short effect of a compression level next to the value.
+fn compression_hint(level: i32) -> &'static str {
+    match level {
+        ..=1 => "fastest (recommended)",
+        2..=3 => "~1 % smaller files, slightly more CPU",
+        4..=9 => "~3 % smaller files, 3-5x more CPU",
+        10..=15 => "~4 % smaller files, 10x+ more CPU",
+        _ => "~5 % smaller files, up to 35x more CPU",
     }
 }

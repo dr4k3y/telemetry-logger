@@ -95,6 +95,18 @@ pub fn run(path: &Path) -> Result<()> {
             transpose: true,
             level: 6,
         },
+        Variant {
+            name: "xor + columns + zstd9",
+            xor: true,
+            transpose: true,
+            level: 9,
+        },
+        Variant {
+            name: "xor + columns + zstd19",
+            xor: true,
+            transpose: true,
+            level: 19,
+        },
     ];
     for page in ["physics", "graphics"] {
         let (size, chunks) = load_chunks(path, page)?;

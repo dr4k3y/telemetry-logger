@@ -103,6 +103,18 @@ The logger therefore sleeps `poll_after_frame_us` (1500) after seeing a new step
 
 Physics floats change on every step, so ~3.3x is close to the lossless limit: about 80 KB/s, roughly 290 MB per hour of driving.
 
+### zstd level (format v2, 7 min of driving, physics 110 MB raw)
+
+| Level | Physics stored | vs level 1 | Speed | CPU while driving (~0.26 MB/s raw) |
+|---|---|---|---|---|
+| 1 (default) | 32.7 MB | - | 490 MB/s | ~0.05 % of a core |
+| 3 | 32.3 MB | -1 % | 314 MB/s | ~0.1 % |
+| 6 | 31.8 MB | -2.5 % | 133 MB/s | ~0.2 % |
+| 9 | 31.8 MB | -2.7 % | 99 MB/s | ~0.3 % |
+| 19 | 31.0 MB | -5 % | 14 MB/s | ~2 % |
+
+Higher levels are not worth it while recording; level 1 stays the default.
+
 ## Still to verify
 
 - Replay and the results screen at the end of a stage.
