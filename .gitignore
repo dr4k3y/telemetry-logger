@@ -3,3 +3,6 @@
 *.tlr
 *.tlr.part
 /captures
+
+# Installer output (scripts\build-installer.ps1)
+/dist

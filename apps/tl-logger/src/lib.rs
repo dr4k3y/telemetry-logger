@@ -11,6 +11,14 @@ pub use config::Config;
 /// new settings, so the logger reloads them right away.
 pub const SETTINGS_CHANGED_EVENT: &str = "Local\\telemetry_logger_settings_changed";
 
+/// Event the tray logger waits on to exit cleanly (finishing the current
+/// recording); signalled by `tl-logger --quit`, which the installer runs
+/// before replacing or removing the program.
+pub const QUIT_EVENT: &str = "Local\\telemetry_logger_quit";
+
+/// Named mutex held by the running tray logger.
+pub const INSTANCE_MUTEX: &str = "Local\\telemetry_logger_tray";
+
 /// Tell a running logger that the settings file changed. Returns `false`
 /// if no logger is running (it reads the settings when it starts).
 #[cfg(windows)]

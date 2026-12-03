@@ -13,7 +13,7 @@ use tl_capture::status::Notify;
 use tl_capture::{Capture, CaptureState, Phase, StatusSnapshot};
 use tl_logger::applog::AppLog;
 use tl_logger::config::CaptureSection;
-use tl_logger::{Config, SETTINGS_CHANGED_EVENT, report};
+use tl_logger::{Config, INSTANCE_MUTEX, QUIT_EVENT, SETTINGS_CHANGED_EVENT, report};
 use tl_win::ui::{
     LoopEvent, MessageKind, NamedEvent, SingleInstance, ThreadTimer, Waker, message_box,
     run_message_loop,
@@ -24,7 +24,6 @@ use tray_icon::{MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use crate::icons::{Icons, Look};
 
 const TITLE: &str = "Telemetry logger";
-const INSTANCE_MUTEX: &str = "Local\\telemetry_logger_tray";
 /// Tooltip refresh while recording.
 const REFRESH_MS: u32 = 2000;
 /// Windows truncates tray tooltips to 127 characters.
@@ -39,7 +38,14 @@ pub struct Args {
     /// Record from the `tl-dev sim` simulator instead of the game.
     #[arg(long)]
     sim: bool,
+    /// Ask a running logger to finish its recording and exit, wait until it
+    /// has (used by the installer), then exit.
+    #[arg(long)]
+    quit: bool,
 }
+
+/// Longest wait for a running logger to exit after `--quit`.
+const QUIT_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The menu is deliberately short: all settings are edited in the viewer
 /// (double click the icon), which notifies the logger when they change.
@@ -67,9 +73,54 @@ struct App {
     restart_pending: bool,
     /// Set by the settings watcher thread when the viewer saved new settings.
     settings_changed: Arc<AtomicBool>,
+    /// Set when `tl-logger --quit` (the installer) asked to exit.
+    quit: Arc<AtomicBool>,
+}
+
+/// `--quit`: signal the running logger and wait until it released its
+/// single-instance mutex (its recording is closed by then).
+fn quit_running() -> Result<()> {
+    if !NamedEvent::signal(QUIT_EVENT)? {
+        return Ok(()); // not running
+    }
+    let deadline = std::time::Instant::now() + QUIT_WAIT;
+    while std::time::Instant::now() < deadline {
+        if SingleInstance::acquire(INSTANCE_MUTEX)?.is_some() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    anyhow::bail!(
+        "the running logger did not exit within {} s",
+        QUIT_WAIT.as_secs()
+    )
+}
+
+/// Thread blocked on a named event (costs nothing): sets `flag` and wakes the
+/// message loop every time the event is signalled. Ends with the process.
+fn watch_event(name: &str, flag: Arc<AtomicBool>, waker: Waker) -> Result<()> {
+    let event = NamedEvent::create(name).with_context(|| format!("cannot create event {name}"))?;
+    std::thread::Builder::new()
+        .name("tl-event-watch".into())
+        .spawn(move || {
+            loop {
+                event.wait();
+                flag.store(true, Ordering::Release);
+                waker.wake();
+            }
+        })?;
+    Ok(())
 }
 
 pub fn run(args: Args) -> Result<()> {
+    if args.quit {
+        // Run by the installer: never show a message box (it would block it).
+        if let Err(e) = quit_running() {
+            AppLog::open(AppLog::default_path()).line(&format!("--quit: {e:#}"));
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let Some(_instance) = SingleInstance::acquire(INSTANCE_MUTEX)? else {
         message_box(
             TITLE,
@@ -123,23 +174,16 @@ pub fn run(args: Args) -> Result<()> {
 
     let waker = Waker::for_current_thread();
 
-    // The viewer signals this event after saving settings. A thread blocked
-    // on it costs nothing; it ends with the process.
+    // The viewer signals the first event after saving settings, the
+    // installer the second one before it replaces the program.
     let settings_changed = Arc::new(AtomicBool::new(false));
-    let event =
-        NamedEvent::create(SETTINGS_CHANGED_EVENT).context("cannot create the settings event")?;
-    {
-        let (flag, waker) = (settings_changed.clone(), waker.clone());
-        std::thread::Builder::new()
-            .name("tl-settings-watch".into())
-            .spawn(move || {
-                loop {
-                    event.wait();
-                    flag.store(true, Ordering::Release);
-                    waker.wake();
-                }
-            })?;
-    }
+    watch_event(
+        SETTINGS_CHANGED_EVENT,
+        settings_changed.clone(),
+        waker.clone(),
+    )?;
+    let quit = Arc::new(AtomicBool::new(false));
+    watch_event(QUIT_EVENT, quit.clone(), waker.clone())?;
     let mut app = App {
         config,
         config_path,
@@ -154,6 +198,7 @@ pub fn run(args: Args) -> Result<()> {
         refresh: None,
         restart_pending: false,
         settings_changed,
+        quit,
     };
     app.start_capture()?;
     app.refresh();
@@ -187,6 +232,10 @@ impl App {
     fn handle(&mut self, event: LoopEvent) -> ControlFlow<()> {
         match event {
             LoopEvent::Wake | LoopEvent::Timer => {
+                if self.quit.load(Ordering::Acquire) {
+                    self.log.line("asked to exit (installer)");
+                    return ControlFlow::Break(());
+                }
                 if self.settings_changed.swap(false, Ordering::AcqRel) {
                     self.reload_config();
                 }
