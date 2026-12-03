@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui::{self, Color32, Id, RichText};
-use egui_plot::{Line, Plot, PlotPoints, Points};
+use egui_plot::{Line, Plot, PlotPoint, PlotPoints, PlotUi, Points};
 use serde::{Deserialize, Serialize};
 use tl_acr::{Channel, Page, page_channels};
 use tl_analysis::series::{decimate, nearest_index, time_delta};
@@ -30,6 +30,8 @@ const RUN_COLORS: [Color32; 6] = [
 const PLOT_HEIGHT: f32 = 150.0;
 const MAP_HEIGHT: f32 = 340.0;
 const MAP_MAX_POINTS: usize = 4000;
+/// Zoom per scrolled point with the left button held (a wheel notch is ~50 points, ~20 %).
+const WHEEL_ZOOM_PER_POINT: f32 = 0.0036;
 /// Resolution of the time delta plot.
 const DELTA_STEP_M: f64 = 5.0;
 
@@ -389,7 +391,9 @@ impl Viewer {
             Some(x) => cursor_values(ui, o, &runs, axis, x, &self.settings.channels),
             None => {
                 ui.weak("Hover a plot to see values here.");
-                ui.weak("Drag to pan, Ctrl + wheel to zoom, double click to reset.");
+                ui.weak(
+                    "Drag to pan; hold the left button and scroll up/down (or Ctrl + wheel) to zoom; double click to reset.",
+                );
             }
         }
     }
@@ -441,6 +445,7 @@ impl Viewer {
                                     .color(run_color(run.index)),
                                 );
                             }
+                            lmb_wheel_zoom(pu);
                             pu.pointer_coordinate().map(|p| p.x)
                         });
                     if resp.response.hovered() {
@@ -491,6 +496,7 @@ impl Viewer {
                                     .color(run_color(run.index)),
                                 );
                             }
+                            lmb_wheel_zoom(pu);
                             pu.pointer_coordinate().map(|p| p.x)
                         });
                     if resp.response.hovered() {
@@ -654,4 +660,27 @@ fn cursor_values(
             ui.end_row();
         }
     });
+}
+
+/// Left button held + wheel zooms the x axis around the pointer: scrolling up
+/// zooms in, down zooms out. The linked plots follow. The scroll is consumed
+/// so the plot list does not scroll at the same time.
+fn lmb_wheel_zoom(pu: &mut PlotUi<'_>) {
+    let r = pu.response();
+    if !(r.contains_pointer() || r.is_pointer_button_down_on()) {
+        return;
+    }
+    let (down, dy) = pu
+        .ctx()
+        .input(|i| (i.pointer.primary_down(), i.smooth_scroll_delta.y));
+    if !down || dy == 0.0 {
+        return;
+    }
+    pu.ctx()
+        .input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+    let Some(PlotPoint { x, .. }) = pu.pointer_coordinate() else {
+        return;
+    };
+    let center = PlotPoint::new(x, pu.plot_bounds().center().y);
+    pu.zoom_bounds(egui::vec2((dy * WHEEL_ZOOM_PER_POINT).exp(), 1.0), center);
 }

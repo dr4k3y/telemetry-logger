@@ -58,11 +58,14 @@ If the output folder is unavailable (disconnected drive, no permission), recordi
 ## Viewer
 
 ```powershell
-.	argetelease	l-viewer.exe                                    # lists recordings from the logger's folder
-.	argetelease	l-viewer.exe path	oecording.tlr
+.	arget
+elease	l-viewer.exe                                    # lists recordings from the logger's folder
+.	arget
+elease	l-viewer.exe path	o
+ecording.tlr
 ```
 
-Also available from the tray menu (Open viewer). A restart of the stage splits the recording into runs (the stage clock and distance reset); tick the runs to overlay them. With distance on the x axis, runs line up on the stage and a time delta plot shows where time was lost (+) or gained (-) against the first ticked run. The map and the values at the cursor are on the right. Drag to pan, Ctrl + wheel to zoom, double click to reset. Only the ticked channels are decoded (in the background), so long recordings open quickly.
+Also available from the tray menu (Open viewer). A restart of the stage splits the recording into runs (the stage clock and distance reset); tick the runs to overlay them. With distance on the x axis, runs line up on the stage and a time delta plot shows where time was lost (+) or gained (-) against the first ticked run. The map and the values at the cursor are on the right. Drag to pan; hold the left mouse button and scroll up to zoom in or down to zoom out (Ctrl + wheel also zooms); double click to reset. Only the ticked channels are decoded (in the background), so long recordings open quickly.
 
 ## Testing without the game
 
