@@ -1,0 +1,250 @@
+//! Settings window: edits the logger configuration (the same file the tray
+//! logger reads) and tells a running logger to reload it.
+
+use std::path::PathBuf;
+
+use eframe::egui::{self, Color32, RichText};
+use tl_capture::output::check_writable;
+use tl_logger::Config;
+
+/// Width of the label column, the same in every section.
+const LABEL_WIDTH: f32 = 170.0;
+
+pub struct SettingsWindow {
+    open: bool,
+    path: PathBuf,
+    draft: Config,
+    dir_text: String,
+    message: Option<(bool, String)>,
+}
+
+/// What the window did this frame.
+pub enum Outcome {
+    None,
+    /// Settings were saved; the recordings folder changed from `old` to `new`.
+    Saved {
+        old: PathBuf,
+        new: PathBuf,
+    },
+}
+
+impl SettingsWindow {
+    pub fn new() -> Self {
+        Self {
+            open: false,
+            path: Config::default_path(),
+            draft: Config::default(),
+            dir_text: String::new(),
+            message: None,
+        }
+    }
+
+    /// Open the window with the settings currently on disk.
+    pub fn open(&mut self) {
+        self.message = None;
+        match Config::load(&self.path) {
+            Ok(c) => self.set_draft(c),
+            Err(e) => {
+                self.set_draft(Config::default());
+                self.message = Some((true, format!("{e:#}\nShowing the defaults.")));
+            }
+        }
+        self.open = true;
+    }
+
+    fn set_draft(&mut self, c: Config) {
+        self.dir_text = c.output.dir.display().to_string();
+        self.draft = c;
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context) -> Outcome {
+        let mut outcome = Outcome::None;
+        let mut open = self.open;
+        let mut close = false;
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(520.0)
+            .show(ctx, |ui| {
+                outcome = self.contents(ui, &mut close);
+            });
+        self.open = open && !close;
+        outcome
+    }
+
+    fn contents(&mut self, ui: &mut egui::Ui, close: &mut bool) -> Outcome {
+        let d = &mut self.draft;
+        ui.heading("Recordings");
+        egui::Grid::new("settings_output")
+            .num_columns(2)
+            .spacing([12.0, 6.0])
+            .min_col_width(LABEL_WIDTH)
+            .show(ui, |ui| {
+                ui.label("Folder");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.dir_text).desired_width(300.0));
+                    if ui.button("Browse...").clicked()
+                        && let Some(dir) = rfd::FileDialog::new()
+                            .set_title("Folder for telemetry recordings")
+                            .set_directory(&self.dir_text)
+                            .pick_folder()
+                    {
+                        self.dir_text = dir.display().to_string();
+                    }
+                });
+                ui.end_row();
+
+                ui.label("");
+                ui.checkbox(
+                    &mut d.output.per_game_subfolders,
+                    "Separate subfolder per game (ACR, LMU, ...)",
+                );
+                ui.end_row();
+
+                ui.label("File name");
+                ui.vertical(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.output.file_name_template)
+                            .desired_width(300.0),
+                    );
+                    ui.small("{date} {time} {game} {car} {track}");
+                });
+                ui.end_row();
+
+                ui.label("Low disk warning");
+                ui.add(
+                    egui::DragValue::new(&mut d.output.min_free_gb)
+                        .range(0.0..=1000.0)
+                        .speed(0.1)
+                        .suffix(" GB free"),
+                );
+                ui.end_row();
+            });
+
+        ui.separator();
+        ui.heading("Recording");
+        egui::Grid::new("settings_capture")
+            .num_columns(2)
+            .spacing([12.0, 6.0])
+            .min_col_width(LABEL_WIDTH)
+            .show(ui, |ui| {
+                ui.label("");
+                ui.checkbox(
+                    &mut d.capture.auto_record,
+                    "Record automatically while driving",
+                );
+                ui.end_row();
+
+                ui.label("Stop in menu after");
+                ui.add(
+                    egui::DragValue::new(&mut d.capture.menu_grace_s)
+                        .range(1..=600)
+                        .suffix(" s"),
+                );
+                ui.end_row();
+
+                ui.label("Stop when paused after");
+                ui.add(
+                    egui::DragValue::new(&mut d.capture.idle_timeout_s)
+                        .range(5..=3600)
+                        .suffix(" s"),
+                );
+                ui.end_row();
+            });
+
+        egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
+            ui.small("Polling trades CPU use against missed physics steps; see docs/acr-shared-memory.md.");
+            egui::Grid::new("settings_advanced")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
+                .min_col_width(LABEL_WIDTH)
+                .show(ui, |ui| {
+                    ui.label("Polling period");
+                    ui.add(
+                        egui::DragValue::new(&mut d.capture.poll_period_us)
+                            .range(100..=20_000)
+                            .suffix(" µs"),
+                    );
+                    ui.end_row();
+
+                    ui.label("Sleep after a physics step");
+                    ui.add(
+                        egui::DragValue::new(&mut d.capture.poll_after_frame_us)
+                            .range(100..=20_000)
+                            .suffix(" µs"),
+                    );
+                    ui.end_row();
+
+                    ui.label("Compression level");
+                    ui.add(egui::DragValue::new(&mut d.capture.zstd_level).range(1..=19));
+                    ui.end_row();
+                });
+        });
+
+        ui.separator();
+        let mut outcome = Outcome::None;
+        ui.horizontal(|ui| {
+            // The window stays open after saving so the confirmation is visible.
+            if ui.button(RichText::new("Save").strong()).clicked() {
+                outcome = self.save();
+            }
+            if ui.button("Close").clicked() {
+                *close = true;
+            }
+            if ui
+                .button("Defaults")
+                .on_hover_text("Fill in the default values (not saved yet)")
+                .clicked()
+            {
+                let keep_dir = self.dir_text.clone();
+                self.set_draft(Config::default());
+                self.dir_text = keep_dir;
+                self.message = None;
+            }
+        });
+        if let Some((error, text)) = &self.message {
+            let color = if *error {
+                Color32::LIGHT_RED
+            } else {
+                Color32::LIGHT_GREEN
+            };
+            ui.colored_label(color, text);
+        }
+        ui.small(format!("Settings file: {}", self.path.display()));
+        outcome
+    }
+
+    fn save(&mut self) -> Outcome {
+        let dir = PathBuf::from(self.dir_text.trim());
+        if dir.as_os_str().is_empty() {
+            self.message = Some((true, "Choose a folder for the recordings.".into()));
+            return Outcome::None;
+        }
+        if let Err(e) = check_writable(&dir) {
+            self.message = Some((true, format!("Cannot write to {}: {e}", dir.display())));
+            return Outcome::None;
+        }
+        if self.draft.output.file_name_template.trim().is_empty() {
+            self.message = Some((true, "The file name must not be empty.".into()));
+            return Outcome::None;
+        }
+        let old = Config::load(&self.path)
+            .map(|c| c.output.dir)
+            .unwrap_or_default();
+        self.draft.output.dir = dir.clone();
+        if let Err(e) = self.draft.save(&self.path) {
+            self.message = Some((true, format!("{e:#}")));
+            return Outcome::None;
+        }
+        let text = match tl_logger::notify_settings_changed() {
+            Ok(true) => {
+                "Saved. The logger applied them; a new folder is used from the next recording."
+            }
+            Ok(false) => "Saved. The logger is not running; it uses them when it starts.",
+            Err(_) => "Saved. Restart the logger to apply them.",
+        };
+        self.message = Some((false, text.into()));
+        Outcome::Saved { old, new: dir }
+    }
+}

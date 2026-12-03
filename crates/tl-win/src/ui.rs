@@ -9,7 +9,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
-use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, GetCurrentThreadId, INFINITE, OpenEventW,
+    SetEvent, WaitForSingleObject,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, KillTimer, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING,
     MB_OK, MB_SETFOREGROUND, MSG, MessageBoxW, PostThreadMessageW, SetTimer, TranslateMessage,
@@ -167,3 +170,84 @@ impl Drop for SingleInstance {
 
 // SAFETY: a mutex handle may be used and closed from any thread.
 unsafe impl Send for SingleInstance {}
+
+/// Named auto-reset event: one process waits, others signal it (e.g. "settings
+/// changed"). Lets another program notify the logger without polling.
+pub struct NamedEvent(HANDLE);
+
+impl NamedEvent {
+    /// Create (or open, if it exists) the event for waiting.
+    pub fn create(name: &str) -> io::Result<Self> {
+        let name = wide(name);
+        // SAFETY: default security, auto-reset, initially not signalled, NUL-terminated name.
+        let h = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };
+        if h.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(h))
+    }
+
+    /// Signal an existing event. `Ok(false)` if nobody created it (the
+    /// waiting program is not running).
+    pub fn signal(name: &str) -> io::Result<bool> {
+        let name = wide(name);
+        // SAFETY: NUL-terminated name; only the right to set the event is requested.
+        let h = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
+        if h.is_null() {
+            let e = io::Error::last_os_error();
+            return if e.raw_os_error() == Some(2) {
+                Ok(false)
+            } else {
+                Err(e)
+            };
+        }
+        // SAFETY: `h` is a valid event handle opened above and closed right after.
+        let ok = unsafe { SetEvent(h) } != 0;
+        // SAFETY: as above.
+        unsafe { CloseHandle(h) };
+        if ok {
+            Ok(true)
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    /// Block until the event is signalled.
+    pub fn wait(&self) {
+        // SAFETY: valid event handle owned by `self`.
+        unsafe { WaitForSingleObject(self.0, INFINITE) };
+    }
+}
+
+impl Drop for NamedEvent {
+    fn drop(&mut self) {
+        // SAFETY: valid handle owned by this value.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+// SAFETY: event handles may be waited on and closed from any thread.
+unsafe impl Send for NamedEvent {}
+// SAFETY: waiting on the same event from several threads is allowed by Win32.
+unsafe impl Sync for NamedEvent {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_event_wakes_the_waiter() {
+        let name = format!("Local\\tl_win_test_event_{}", std::process::id());
+        assert!(!NamedEvent::signal(&name).unwrap(), "nobody created it yet");
+        let ev = NamedEvent::create(&name).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            ev.wait();
+            tx.send(()).unwrap();
+        });
+        assert!(NamedEvent::signal(&name).unwrap());
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("waiter woken");
+        waiter.join().unwrap();
+    }
+}

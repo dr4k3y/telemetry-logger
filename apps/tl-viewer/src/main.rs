@@ -4,6 +4,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod files;
+mod settings;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use tl_analysis::series::{decimate, nearest_index, time_delta, time_delta_over_t
 use tl_analysis::{Recording, Run};
 
 use crate::files::FileEntry;
+use crate::settings::{Outcome, SettingsWindow};
 
 const DEFAULT_CHANNELS: &[&str] = &["speed_kmh", "rpms", "gear", "gas", "brake", "steer_angle"];
 const RUN_COLORS: [Color32; 6] = [
@@ -117,6 +119,7 @@ struct Viewer {
     rx: Receiver<Msg>,
     /// Physics channel catalog (same for every ACR recording).
     catalog: Vec<Channel>,
+    settings_window: SettingsWindow,
 }
 
 impl Viewer {
@@ -146,6 +149,7 @@ impl Viewer {
             tx,
             rx,
             catalog: page_channels(Page::Physics),
+            settings_window: SettingsWindow::new(),
         };
         if let Some(p) = path {
             v.open_file(&cc.egui_ctx, p);
@@ -259,6 +263,15 @@ impl Viewer {
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
+            if ui
+                .button("Settings")
+                .on_hover_text(
+                    "Logger settings: recordings folder, file names, automatic recording",
+                )
+                .clicked()
+            {
+                self.settings_window.open();
+            }
             if ui.button("Open file...").clicked()
                 && let Some(p) = rfd::FileDialog::new()
                     .add_filter("Telemetry recording", &["tlr"])
@@ -627,6 +640,14 @@ impl eframe::App for Viewer {
                 .show(ui, |ui| self.info_panel(ui));
         }
         egui::CentralPanel::default().show(ui, |ui| self.central(ui));
+
+        if let Outcome::Saved { old, new } = self.settings_window.show(ui.ctx()) {
+            // Follow the logger to its new folder unless another one was chosen here.
+            if self.settings.folder.is_none() || self.settings.folder.as_ref() == Some(&old) {
+                self.files = files::list(&new);
+                self.settings.folder = Some(new);
+            }
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

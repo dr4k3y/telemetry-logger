@@ -4,18 +4,19 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use clap::Parser;
 use tl_acr::AcrSource;
-use tl_capture::output::check_writable;
 use tl_capture::status::Notify;
 use tl_capture::{Capture, CaptureState, Phase, StatusSnapshot};
 use tl_logger::applog::AppLog;
 use tl_logger::config::CaptureSection;
-use tl_logger::{Config, report};
+use tl_logger::{Config, SETTINGS_CHANGED_EVENT, report};
 use tl_win::ui::{
-    LoopEvent, MessageKind, SingleInstance, ThreadTimer, Waker, message_box, run_message_loop,
+    LoopEvent, MessageKind, NamedEvent, SingleInstance, ThreadTimer, Waker, message_box,
+    run_message_loop,
 };
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -40,16 +41,13 @@ pub struct Args {
     sim: bool,
 }
 
+/// The menu is deliberately short: all settings are edited in the viewer
+/// (double click the icon), which notifies the logger when they change.
 struct Items {
     status: MenuItem,
-    last: MenuItem,
     auto_record: CheckMenuItem,
-    change_dir: MenuItem,
-    open_dir: MenuItem,
-    edit_config: MenuItem,
-    reload_config: MenuItem,
-    open_log: MenuItem,
     open_viewer: MenuItem,
+    open_log: MenuItem,
     exit: MenuItem,
 }
 
@@ -67,6 +65,8 @@ struct App {
     refresh: Option<ThreadTimer>,
     /// Capture settings changed while recording; restart when it ends.
     restart_pending: bool,
+    /// Set by the settings watcher thread when the viewer saved new settings.
+    settings_changed: Arc<AtomicBool>,
 }
 
 pub fn run(args: Args) -> Result<()> {
@@ -90,34 +90,23 @@ pub fn run(args: Args) -> Result<()> {
 
     let items = Items {
         status: MenuItem::new("Starting...", false, None),
-        last: MenuItem::new("No recording yet", false, None),
         auto_record: CheckMenuItem::new(
             "Record automatically",
             true,
             config.capture.auto_record,
             None,
         ),
-        change_dir: MenuItem::new("Change recordings folder...", true, None),
-        open_dir: MenuItem::new("Open recordings folder", true, None),
-        edit_config: MenuItem::new("Edit settings", true, None),
-        reload_config: MenuItem::new("Reload settings", true, None),
+        open_viewer: MenuItem::new("Open viewer and settings", viewer_exe().is_some(), None),
         open_log: MenuItem::new("Open log", true, None),
-        open_viewer: MenuItem::new("Open viewer", viewer_exe().is_some(), None),
         exit: MenuItem::new("Exit", true, None),
     };
     let menu = Menu::new();
     menu.append_items(&[
         &items.status,
-        &items.last,
         &PredefinedMenuItem::separator(),
         &items.auto_record,
         &PredefinedMenuItem::separator(),
         &items.open_viewer,
-        &items.change_dir,
-        &items.open_dir,
-        &PredefinedMenuItem::separator(),
-        &items.edit_config,
-        &items.reload_config,
         &items.open_log,
         &PredefinedMenuItem::separator(),
         &items.exit,
@@ -133,6 +122,24 @@ pub fn run(args: Args) -> Result<()> {
         .context("cannot create the tray icon")?;
 
     let waker = Waker::for_current_thread();
+
+    // The viewer signals this event after saving settings. A thread blocked
+    // on it costs nothing; it ends with the process.
+    let settings_changed = Arc::new(AtomicBool::new(false));
+    let event =
+        NamedEvent::create(SETTINGS_CHANGED_EVENT).context("cannot create the settings event")?;
+    {
+        let (flag, waker) = (settings_changed.clone(), waker.clone());
+        std::thread::Builder::new()
+            .name("tl-settings-watch".into())
+            .spawn(move || {
+                loop {
+                    event.wait();
+                    flag.store(true, Ordering::Release);
+                    waker.wake();
+                }
+            })?;
+    }
     let mut app = App {
         config,
         config_path,
@@ -146,6 +153,7 @@ pub fn run(args: Args) -> Result<()> {
         last: StatusSnapshot::default(),
         refresh: None,
         restart_pending: false,
+        settings_changed,
     };
     app.start_capture()?;
     app.refresh();
@@ -178,7 +186,12 @@ impl App {
 
     fn handle(&mut self, event: LoopEvent) -> ControlFlow<()> {
         match event {
-            LoopEvent::Wake | LoopEvent::Timer => self.refresh(),
+            LoopEvent::Wake | LoopEvent::Timer => {
+                if self.settings_changed.swap(false, Ordering::AcqRel) {
+                    self.reload_config();
+                }
+                self.refresh();
+            }
             LoopEvent::Dispatched => {}
         }
         // Drain both channels on every message so they never grow.
@@ -188,7 +201,7 @@ impl App {
                 ..
             } = e
             {
-                self.open_dir();
+                self.open_viewer();
             }
         }
         while let Ok(e) = MenuEvent::receiver().try_recv() {
@@ -212,20 +225,15 @@ impl App {
             if let Some(c) = &self.capture {
                 c.set_auto_record(on);
             }
-        } else if id == it.change_dir.id() {
-            self.change_dir();
-        } else if id == it.open_dir.id() {
-            self.open_dir();
-        } else if id == it.edit_config.id() {
-            self.edit_config();
-        } else if id == it.reload_config.id() {
-            self.reload_config();
+            // Persist it, so the viewer's settings show the same state.
+            self.config.capture.auto_record = on;
+            if let Err(e) = self.config.save(&self.config_path) {
+                self.log.line(&format!("cannot save settings: {e:#}"));
+            }
         } else if id == it.open_log.id() {
             open_in_notepad(self.log.path());
-        } else if id == it.open_viewer.id()
-            && let Some(exe) = viewer_exe()
-        {
-            let _ = Command::new(exe).spawn();
+        } else if id == it.open_viewer.id() {
+            self.open_viewer();
         }
         self.refresh();
         ControlFlow::Continue(())
@@ -260,13 +268,6 @@ impl App {
 
         let status = status_text(&s);
         self.items.status.set_text(&status);
-        if let Some(f) = &s.last_file {
-            let name = f.file_name().map_or_else(
-                || f.display().to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            );
-            self.items.last.set_text(format!("Last: {name}"));
-        }
         let mut tip = format!("{TITLE}\n{status}");
         if let Some(p) = problem {
             tip.push('\n');
@@ -295,48 +296,13 @@ impl App {
             .unwrap_or_else(|| self.config.output.dir.clone())
     }
 
-    fn change_dir(&mut self) {
-        let current = self.config.output.dir.clone();
-        let Some(dir) = rfd::FileDialog::new()
-            .set_title("Folder for telemetry recordings")
-            .set_directory(&current)
-            .pick_folder()
-        else {
-            return;
-        };
-        if let Err(e) = check_writable(&dir) {
-            message_box(
-                TITLE,
-                &format!(
-                    "Cannot write to {}:\n{e}\n\nThe folder was not changed.",
-                    dir.display()
-                ),
-                MessageKind::Error,
-            );
-            return;
-        }
-        self.config.output.dir = dir.clone();
-        if let Err(e) = self.config.save(&self.config_path) {
-            message_box(
-                TITLE,
-                &format!("The new folder is used, but the settings could not be saved:\n{e:#}"),
-                MessageKind::Warning,
-            );
-        }
-        if let Some(c) = &self.capture {
-            c.set_output(self.config.output_config());
-        }
-        self.log
-            .line(&format!("recordings folder: {}", dir.display()));
-        if self.last.state == CaptureState::Recording {
-            message_box(
-                TITLE,
-                &format!(
-                    "The current recording is finished in the old folder; the next one goes to\n{}",
-                    dir.display()
-                ),
-                MessageKind::Info,
-            );
+    /// Open the viewer (settings are edited there); without it, the recordings folder.
+    fn open_viewer(&self) {
+        match viewer_exe() {
+            Some(exe) => {
+                let _ = Command::new(exe).spawn();
+            }
+            None => self.open_dir(),
         }
     }
 
@@ -347,17 +313,6 @@ impl App {
         }
         let _ = std::fs::create_dir_all(&dir);
         let _ = Command::new("explorer.exe").arg(&dir).spawn();
-    }
-
-    fn edit_config(&mut self) {
-        // Write the defaults first so every key is visible and editable.
-        if !self.config_path.exists()
-            && let Err(e) = self.config.save(&self.config_path)
-        {
-            message_box(TITLE, &format!("{e:#}"), MessageKind::Error);
-            return;
-        }
-        open_in_notepad(&self.config_path);
     }
 
     fn reload_config(&mut self) {
@@ -374,6 +329,12 @@ impl App {
         };
         let old = std::mem::replace(&mut self.config, new);
         self.log.line("settings reloaded");
+        if self.config.output != old.output {
+            self.log.line(&format!(
+                "recordings folder: {}",
+                self.config.output.dir.display()
+            ));
+        }
         if let Some(c) = &self.capture {
             c.set_output(self.config.output_config());
         }

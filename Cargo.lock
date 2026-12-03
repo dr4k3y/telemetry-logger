@@ -2174,7 +2174,6 @@ dependencies = [
  "clap",
  "ctrlc",
  "dirs",
- "rfd",
  "serde",
  "tl-acr",
  "tl-capture",
@@ -2194,6 +2193,7 @@ dependencies = [
  "serde",
  "tl-acr",
  "tl-analysis",
+ "tl-capture",
  "tl-logger",
 ]
 

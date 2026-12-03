@@ -26,7 +26,6 @@ tl-win.workspace = true
 toml.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-rfd.workspace = true
 tray-icon.workspace = true
 
 [lints]
