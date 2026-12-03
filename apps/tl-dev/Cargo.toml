@@ -10,7 +10,6 @@ publish.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tl-acr.workspace = true
-tl-analysis.workspace = true
 tl-games.workspace = true
 tl-capture.workspace = true
 tl-format.workspace = true

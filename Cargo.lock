@@ -2149,7 +2149,6 @@ dependencies = [
  "anyhow",
  "clap",
  "tl-acr",
- "tl-analysis",
  "tl-capture",
  "tl-format",
  "tl-games",
