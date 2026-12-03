@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui::{self, Color32, Id, RichText};
-use egui_plot::{Line, Plot, PlotPoint, PlotPoints, PlotUi, Points};
+use egui_plot::{Line, Plot, PlotBounds, PlotPoint, PlotPoints, PlotUi, Points};
 use serde::{Deserialize, Serialize};
 use tl_acr::{Channel, Page, page_channels};
 use tl_analysis::series::{decimate, nearest_index, time_delta};
@@ -30,6 +30,10 @@ const RUN_COLORS: [Color32; 6] = [
 const PLOT_HEIGHT: f32 = 150.0;
 const MAP_HEIGHT: f32 = 340.0;
 const MAP_MAX_POINTS: usize = 4000;
+/// The close-up map draws the whole run in more detail (~1 m between points on a 12 km stage).
+const ZOOM_MAP_MAX_POINTS: usize = 20_000;
+/// Smallest area around the car shown by the close-up map.
+const ZOOM_MAP_MIN_HALF_M: f64 = 25.0;
 /// Zoom per scrolled point with the left button held (a wheel notch is ~50 points, ~20 %).
 const WHEEL_ZOOM_PER_POINT: f32 = 0.0036;
 /// Resolution of the time delta plot.
@@ -102,6 +106,8 @@ struct Viewer {
     filter: String,
     /// Cursor position on the x axis (from the previous frame).
     hover_x: Option<f64>,
+    /// Visible x range of the plots (from the previous frame).
+    view_x: Option<(f64, f64)>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     /// Physics channel catalog (same for every ACR recording).
@@ -130,6 +136,7 @@ impl Viewer {
             error: None,
             filter: String::new(),
             hover_x: None,
+            view_x: None,
             tx,
             rx,
             catalog: page_channels(Page::Physics),
@@ -383,21 +390,39 @@ impl Viewer {
             .iter()
             .filter(|r| o.shown[r.index] && !r.phys.is_empty())
             .collect();
-        if self.settings.show_map {
-            map_plot(ui, &o.rec, &runs, axis, self.hover_x);
-            ui.separator();
-        }
-        match self.hover_x {
-            Some(x) => cursor_values(ui, o, &runs, axis, x, &self.settings.channels),
-            None => {
-                ui.weak("Hover a plot to see values here.");
-                ui.weak(
-                    "Drag to pan; hold the left button and scroll up/down (or Ctrl + wheel) to zoom; double click to reset.",
-                );
+        let (hover_x, view_x) = (self.hover_x, self.view_x);
+        egui::ScrollArea::vertical().id_salt("info").show(ui, |ui| {
+            if self.settings.show_map {
+                map_plot(ui, &o.rec, &runs, axis, hover_x);
+                ui.add_space(4.0);
+                zoom_map_plot(ui, &o.rec, &runs, axis, hover_x, view_x);
+                ui.separator();
             }
+            values_or_help(ui, o, &runs, axis, hover_x, &self.settings.channels);
+        });
+    }
+}
+
+fn values_or_help(
+    ui: &mut egui::Ui,
+    o: &Open,
+    runs: &[&Run],
+    axis: XAxis,
+    hover_x: Option<f64>,
+    channels: &[String],
+) {
+    match hover_x {
+        Some(x) => cursor_values(ui, o, runs, axis, x, channels),
+        None => {
+            ui.weak("Hover a plot to see values here.");
+            ui.weak(
+                "Drag to pan; hold the left button and scroll up/down (or Ctrl + wheel) to zoom; double click to reset.",
+            );
         }
     }
+}
 
+impl Viewer {
     fn central(&mut self, ui: &mut egui::Ui) {
         let Some(o) = &self.open else {
             ui.centered_and_justified(|ui| {
@@ -413,6 +438,7 @@ impl Viewer {
             .filter(|r| o.shown[r.index] && !r.phys.is_empty())
             .collect();
         let mut hover = None;
+        let mut view = None;
 
         let link = Id::unique("x-link");
         egui::ScrollArea::vertical()
@@ -499,6 +525,8 @@ impl Viewer {
                             lmb_wheel_zoom(pu);
                             pu.pointer_coordinate().map(|p| p.x)
                         });
+                    let b = resp.transform.bounds();
+                    view = Some((b.min()[0], b.max()[0]));
                     if resp.response.hovered() {
                         hover = resp.inner.or(hover);
                     }
@@ -506,6 +534,9 @@ impl Viewer {
             });
         if hover.is_some() || !ui.ctx().is_pointer_over_egui() {
             self.hover_x = hover;
+        }
+        if view.is_some() {
+            self.view_x = view;
         }
     }
 }
@@ -612,14 +643,91 @@ fn map_plot(ui: &mut egui::Ui, rec: &Recording, runs: &[&Run], axis: XAxis, x: O
                     Line::new(format!("Run {}", run.index + 1), PlotPoints::new(pts))
                         .color(run_color(run.index)),
                 );
-                if let Some(x) = x
-                    && let Some(fi) = frame_at(run, axis, x)
-                    && let Some(gi) = nearest_index(&rec.graphics_t, rec.physics_t[fi])
-                {
-                    let p = rec.map[gi];
+                if let Some(p) = x.and_then(|x| car_position(rec, run, axis, x)) {
                     pu.points(
-                        Points::new("", vec![map_point(p)])
+                        Points::new("", vec![p])
                             .radius(5.0)
+                            .color(run_color(run.index)),
+                    );
+                }
+            }
+        });
+}
+
+/// Map position of `run`'s car at plot x `x`.
+fn car_position(rec: &Recording, run: &Run, axis: XAxis, x: f64) -> Option<[f64; 2]> {
+    let fi = frame_at(run, axis, x)?;
+    let gi = nearest_index(&rec.graphics_t, rec.physics_t[fi])?;
+    Some(map_point(rec.map[gi]))
+}
+
+/// Stage distance (m) covered by the plot x range `lo..hi` of `run`.
+fn view_width_m(run: &Run, axis: XAxis, lo: f64, hi: f64) -> Option<f64> {
+    match axis {
+        XAxis::Distance => Some(hi - lo),
+        XAxis::Time => {
+            let a = nearest_index(&run.x_time, lo)?;
+            let b = nearest_index(&run.x_time, hi)?;
+            Some(run.x_dist[b] - run.x_dist[a])
+        }
+    }
+}
+
+/// Close-up map that follows the plots: it shows as much road as the plots
+/// show (the visible distance), always centred on the first shown run's car
+/// at the cursor (or at the middle of the visible range).
+fn zoom_map_plot(
+    ui: &mut egui::Ui,
+    rec: &Recording,
+    runs: &[&Run],
+    axis: XAxis,
+    hover_x: Option<f64>,
+    view_x: Option<(f64, f64)>,
+) {
+    let Some(reference) = runs.first() else {
+        return;
+    };
+    let xs = x_axis(reference, axis);
+    let (lo, hi) = view_x.unwrap_or((
+        xs.first().copied().unwrap_or(0.0),
+        xs.last().copied().unwrap_or(0.0),
+    ));
+    let x = hover_x.unwrap_or((lo + hi) / 2.0);
+    let center = car_position(rec, reference, axis, x);
+    let half = view_width_m(reference, axis, lo, hi)
+        .unwrap_or(1000.0)
+        .max(2.0 * ZOOM_MAP_MIN_HALF_M)
+        / 2.0;
+
+    Plot::new("map_zoom")
+        .height(MAP_HEIGHT)
+        .data_aspect(1.0)
+        .show_axes([false, false])
+        .allow_drag(false)
+        .allow_zoom(false)
+        .allow_scroll(false)
+        .allow_boxed_zoom(false)
+        .allow_double_click_reset(false)
+        .show(ui, |pu| {
+            if let Some(c) = center {
+                pu.set_plot_bounds(PlotBounds::from_min_max(
+                    [c[0] - half, c[1] - half],
+                    [c[0] + half, c[1] + half],
+                ));
+            }
+            for run in runs {
+                let gfx = &rec.map[run.gfx.clone()];
+                let step = gfx.len().div_ceil(ZOOM_MAP_MAX_POINTS).max(1);
+                let pts: Vec<[f64; 2]> = gfx.iter().step_by(step).map(|&p| map_point(p)).collect();
+                pu.line(
+                    Line::new(format!("Run {}", run.index + 1), PlotPoints::new(pts))
+                        .color(run_color(run.index))
+                        .width(2.0),
+                );
+                if let Some(p) = car_position(rec, run, axis, x) {
+                    pu.points(
+                        Points::new("", vec![p])
+                            .radius(6.0)
                             .color(run_color(run.index)),
                     );
                 }
