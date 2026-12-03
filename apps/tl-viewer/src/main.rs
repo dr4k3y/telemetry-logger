@@ -589,6 +589,13 @@ fn frame_at(run: &Run, axis: XAxis, x: f64) -> Option<usize> {
     nearest_index(x_axis(run, axis), x).map(|i| run.phys.start + i)
 }
 
+/// Plot position of a car position `[x, z]` (game coordinates). With game z
+/// to the right and x up the map matches the real-world orientation (north
+/// up), checked against rally-maps.com for Greece Elatia - Zeli.
+fn map_point(p: [f32; 2]) -> [f64; 2] {
+    [f64::from(p[1]), f64::from(p[0])]
+}
+
 /// Track seen from above, one line per run, with the cursor position.
 fn map_plot(ui: &mut egui::Ui, rec: &Recording, runs: &[&Run], axis: XAxis, x: Option<f64>) {
     Plot::new("map")
@@ -600,11 +607,7 @@ fn map_plot(ui: &mut egui::Ui, rec: &Recording, runs: &[&Run], axis: XAxis, x: O
             for run in runs {
                 let gfx = &rec.map[run.gfx.clone()];
                 let step = gfx.len().div_ceil(MAP_MAX_POINTS).max(1);
-                let pts: Vec<[f64; 2]> = gfx
-                    .iter()
-                    .step_by(step)
-                    .map(|p| [f64::from(p[0]), -f64::from(p[1])])
-                    .collect();
+                let pts: Vec<[f64; 2]> = gfx.iter().step_by(step).map(|&p| map_point(p)).collect();
                 pu.line(
                     Line::new(format!("Run {}", run.index + 1), PlotPoints::new(pts))
                         .color(run_color(run.index)),
@@ -615,7 +618,7 @@ fn map_plot(ui: &mut egui::Ui, rec: &Recording, runs: &[&Run], axis: XAxis, x: O
                 {
                     let p = rec.map[gi];
                     pu.points(
-                        Points::new("", vec![[f64::from(p[0]), -f64::from(p[1])]])
+                        Points::new("", vec![map_point(p)])
                             .radius(5.0)
                             .color(run_color(run.index)),
                     );
