@@ -1,10 +1,18 @@
 [package]
 name = "tl-logger"
-description = "Background telemetry logger (tray app; --console for a terminal)"
+description = "Background telemetry logger: tray app (tl-logger) and console variant (tl-logger-cli)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+
+[[bin]]
+name = "tl-logger"
+path = "src/main.rs"
+
+[[bin]]
+name = "tl-logger-cli"
+path = "src/bin/cli.rs"
 
 [dependencies]
 anyhow.workspace = true
@@ -16,6 +24,10 @@ tl-acr.workspace = true
 tl-capture.workspace = true
 tl-win.workspace = true
 toml.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+rfd.workspace = true
+tray-icon.workspace = true
 
 [lints]
 workspace = true

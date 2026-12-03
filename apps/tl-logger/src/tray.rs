@@ -1,0 +1,445 @@
+//! Tray icon, menu and the UI event loop.
+
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use clap::Parser;
+use tl_acr::AcrSource;
+use tl_capture::output::check_writable;
+use tl_capture::status::Notify;
+use tl_capture::{Capture, CaptureState, StatusSnapshot};
+use tl_logger::applog::AppLog;
+use tl_logger::config::CaptureSection;
+use tl_logger::{Config, report};
+use tl_win::ui::{
+    LoopEvent, MessageKind, SingleInstance, ThreadTimer, Waker, message_box, run_message_loop,
+};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::{MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+use crate::icons::{Icons, Look};
+
+const TITLE: &str = "Telemetry logger";
+const INSTANCE_MUTEX: &str = "Local\\telemetry_logger_tray";
+/// Tooltip refresh while recording.
+const REFRESH_MS: u32 = 2000;
+/// Windows truncates tray tooltips to 127 characters.
+const TOOLTIP_MAX: usize = 127;
+
+#[derive(Parser)]
+#[command(version, about = "Low-overhead sim racing telemetry logger (tray)")]
+pub struct Args {
+    /// Config file (default: %APPDATA%\telemetry_logger\config.toml).
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Record from the `tl-dev sim` simulator instead of the game.
+    #[arg(long)]
+    sim: bool,
+}
+
+struct Items {
+    status: MenuItem,
+    last: MenuItem,
+    auto_record: CheckMenuItem,
+    change_dir: MenuItem,
+    open_dir: MenuItem,
+    edit_config: MenuItem,
+    reload_config: MenuItem,
+    open_log: MenuItem,
+    exit: MenuItem,
+}
+
+struct App {
+    config: Config,
+    config_path: PathBuf,
+    sim: bool,
+    waker: Waker,
+    capture: Option<Capture>,
+    tray: TrayIcon,
+    items: Items,
+    icons: Icons,
+    log: AppLog,
+    last: StatusSnapshot,
+    refresh: Option<ThreadTimer>,
+    /// Capture settings changed while recording; restart when it ends.
+    restart_pending: bool,
+}
+
+pub fn run(args: Args) -> Result<()> {
+    let Some(_instance) = SingleInstance::acquire(INSTANCE_MUTEX)? else {
+        message_box(
+            TITLE,
+            "The telemetry logger is already running (see the notification area).",
+            MessageKind::Info,
+        );
+        return Ok(());
+    };
+
+    let config_path = args.config.unwrap_or_else(Config::default_path);
+    let config = Config::load(&config_path)?;
+    let mut log = AppLog::open(AppLog::default_path());
+    log.line(&format!(
+        "started {} (config {})",
+        env!("CARGO_PKG_VERSION"),
+        config_path.display()
+    ));
+
+    let items = Items {
+        status: MenuItem::new("Starting...", false, None),
+        last: MenuItem::new("No recording yet", false, None),
+        auto_record: CheckMenuItem::new(
+            "Record automatically",
+            true,
+            config.capture.auto_record,
+            None,
+        ),
+        change_dir: MenuItem::new("Change recordings folder...", true, None),
+        open_dir: MenuItem::new("Open recordings folder", true, None),
+        edit_config: MenuItem::new("Edit settings", true, None),
+        reload_config: MenuItem::new("Reload settings", true, None),
+        open_log: MenuItem::new("Open log", true, None),
+        exit: MenuItem::new("Exit", true, None),
+    };
+    let menu = Menu::new();
+    menu.append_items(&[
+        &items.status,
+        &items.last,
+        &PredefinedMenuItem::separator(),
+        &items.auto_record,
+        &PredefinedMenuItem::separator(),
+        &items.change_dir,
+        &items.open_dir,
+        &PredefinedMenuItem::separator(),
+        &items.edit_config,
+        &items.reload_config,
+        &items.open_log,
+        &PredefinedMenuItem::separator(),
+        &items.exit,
+    ])?;
+
+    let icons = Icons::new();
+    let tray = TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
+        .with_tooltip(TITLE)
+        .with_icon(icons.get(Look::Waiting, false))
+        .build()
+        .context("cannot create the tray icon")?;
+
+    let waker = Waker::for_current_thread();
+    let mut app = App {
+        config,
+        config_path,
+        sim: args.sim,
+        waker: waker.clone(),
+        capture: None,
+        tray,
+        items,
+        icons,
+        log,
+        last: StatusSnapshot::default(),
+        refresh: None,
+        restart_pending: false,
+    };
+    app.start_capture()?;
+    app.refresh();
+
+    run_message_loop(&waker, |event| app.handle(event));
+
+    app.log.line("exiting");
+    if let Some(c) = app.capture.take() {
+        let s = c.shutdown();
+        app.log_changes(&s);
+    }
+    Ok(())
+}
+
+impl App {
+    fn start_capture(&mut self) -> Result<()> {
+        let source = if self.sim {
+            AcrSource::simulated()
+        } else {
+            AcrSource::new()
+        };
+        let waker = self.waker.clone();
+        let notify: Notify = Arc::new(move || waker.wake());
+        let capture = Capture::start(source, self.config.capture_config(), Some(notify))
+            .context("cannot start the capture")?;
+        capture.set_auto_record(self.items.auto_record.is_checked());
+        self.capture = Some(capture);
+        Ok(())
+    }
+
+    fn handle(&mut self, event: LoopEvent) -> ControlFlow<()> {
+        match event {
+            LoopEvent::Wake | LoopEvent::Timer => self.refresh(),
+            LoopEvent::Dispatched => {}
+        }
+        // Drain both channels on every message so they never grow.
+        while let Ok(e) = TrayIconEvent::receiver().try_recv() {
+            if let TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } = e
+            {
+                self.open_dir();
+            }
+        }
+        while let Ok(e) = MenuEvent::receiver().try_recv() {
+            if self.on_menu(e.id()).is_break() {
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn on_menu(&mut self, id: &MenuId) -> ControlFlow<()> {
+        let it = &self.items;
+        if id == it.exit.id() {
+            return ControlFlow::Break(());
+        } else if id == it.auto_record.id() {
+            let on = it.auto_record.is_checked();
+            self.log.line(&format!(
+                "automatic recording {}",
+                if on { "on" } else { "off" }
+            ));
+            if let Some(c) = &self.capture {
+                c.set_auto_record(on);
+            }
+        } else if id == it.change_dir.id() {
+            self.change_dir();
+        } else if id == it.open_dir.id() {
+            self.open_dir();
+        } else if id == it.edit_config.id() {
+            self.edit_config();
+        } else if id == it.reload_config.id() {
+            self.reload_config();
+        } else if id == it.open_log.id() {
+            open_in_notepad(self.log.path());
+        }
+        self.refresh();
+        ControlFlow::Continue(())
+    }
+
+    /// Update icon, tooltip and menu from the capture status.
+    fn refresh(&mut self) {
+        let Some(capture) = &self.capture else { return };
+        let s = capture.status();
+        self.log_changes(&s);
+
+        let recording = s.state == CaptureState::Recording;
+        if recording && self.refresh.is_none() {
+            self.refresh = ThreadTimer::start(REFRESH_MS).ok();
+        } else if !recording {
+            self.refresh = None;
+        }
+
+        let look = match s.state {
+            CaptureState::Recording => Look::Recording,
+            _ if !s.auto_record => Look::Paused,
+            CaptureState::Attached => Look::Attached,
+            CaptureState::Waiting | CaptureState::Stopped => Look::Waiting,
+        };
+        let problem = s.error.as_ref().or(s.warning.as_ref());
+        let _ = self
+            .tray
+            .set_icon(Some(self.icons.get(look, problem.is_some())));
+
+        let status = status_text(&s);
+        self.items.status.set_text(&status);
+        if let Some(f) = &s.last_file {
+            let name = f.file_name().map_or_else(
+                || f.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            self.items.last.set_text(format!("Last: {name}"));
+        }
+        let mut tip = format!("{TITLE}\n{status}");
+        if let Some(p) = problem {
+            tip.push('\n');
+            tip.push_str(p);
+        }
+        let _ = self.tray.set_tooltip(Some(truncate(&tip, TOOLTIP_MAX)));
+
+        if self.restart_pending && !recording {
+            self.restart_pending = false;
+            self.restart_capture();
+        }
+        self.last = s;
+    }
+
+    fn log_changes(&mut self, s: &StatusSnapshot) {
+        for line in report::changes(&self.last, s) {
+            self.log.line(line.trim_start());
+        }
+    }
+
+    /// Folder of the current or last recording, else the configured one.
+    fn recordings_dir(&self) -> PathBuf {
+        self.last
+            .output_dir
+            .clone()
+            .unwrap_or_else(|| self.config.output.dir.clone())
+    }
+
+    fn change_dir(&mut self) {
+        let current = self.config.output.dir.clone();
+        let Some(dir) = rfd::FileDialog::new()
+            .set_title("Folder for telemetry recordings")
+            .set_directory(&current)
+            .pick_folder()
+        else {
+            return;
+        };
+        if let Err(e) = check_writable(&dir) {
+            message_box(
+                TITLE,
+                &format!(
+                    "Cannot write to {}:\n{e}\n\nThe folder was not changed.",
+                    dir.display()
+                ),
+                MessageKind::Error,
+            );
+            return;
+        }
+        self.config.output.dir = dir.clone();
+        if let Err(e) = self.config.save(&self.config_path) {
+            message_box(
+                TITLE,
+                &format!("The new folder is used, but the settings could not be saved:\n{e:#}"),
+                MessageKind::Warning,
+            );
+        }
+        if let Some(c) = &self.capture {
+            c.set_output(self.config.output_config());
+        }
+        self.log
+            .line(&format!("recordings folder: {}", dir.display()));
+        if self.last.state == CaptureState::Recording {
+            message_box(
+                TITLE,
+                &format!(
+                    "The current recording is finished in the old folder; the next one goes to\n{}",
+                    dir.display()
+                ),
+                MessageKind::Info,
+            );
+        }
+    }
+
+    fn open_dir(&self) {
+        let mut dir = self.recordings_dir();
+        if self.config.output.per_game_subfolders && self.last.output_dir.is_none() {
+            dir = dir.join("ACR");
+        }
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = Command::new("explorer.exe").arg(&dir).spawn();
+    }
+
+    fn edit_config(&mut self) {
+        // Write the defaults first so every key is visible and editable.
+        if !self.config_path.exists()
+            && let Err(e) = self.config.save(&self.config_path)
+        {
+            message_box(TITLE, &format!("{e:#}"), MessageKind::Error);
+            return;
+        }
+        open_in_notepad(&self.config_path);
+    }
+
+    fn reload_config(&mut self) {
+        let new = match Config::load(&self.config_path) {
+            Ok(c) => c,
+            Err(e) => {
+                message_box(
+                    TITLE,
+                    &format!("{e:#}\n\nSettings were not changed."),
+                    MessageKind::Error,
+                );
+                return;
+            }
+        };
+        let old = std::mem::replace(&mut self.config, new);
+        self.log.line("settings reloaded");
+        if let Some(c) = &self.capture {
+            c.set_output(self.config.output_config());
+        }
+        if self.config.capture.auto_record != old.capture.auto_record {
+            self.items
+                .auto_record
+                .set_checked(self.config.capture.auto_record);
+            if let Some(c) = &self.capture {
+                c.set_auto_record(self.config.capture.auto_record);
+            }
+        }
+        // Timing and compression need a new pipeline; never cut a recording short for it.
+        if capture_params(&old.capture) != capture_params(&self.config.capture) {
+            if self.last.state == CaptureState::Recording {
+                self.restart_pending = true;
+                self.log
+                    .line("capture settings apply after the current recording");
+            } else {
+                self.restart_capture();
+            }
+        }
+    }
+
+    fn restart_capture(&mut self) {
+        if let Some(c) = self.capture.take() {
+            let s = c.shutdown();
+            self.log_changes(&s);
+            self.last = s;
+        }
+        self.log.line("capture restarted with new settings");
+        if let Err(e) = self.start_capture() {
+            self.log.line(&format!("ERROR: {e:#}"));
+            message_box(TITLE, &format!("{e:#}"), MessageKind::Error);
+        }
+    }
+}
+
+/// Capture settings that need a pipeline restart (all but `auto_record`).
+fn capture_params(c: &CaptureSection) -> CaptureSection {
+    CaptureSection {
+        auto_record: true,
+        ..c.clone()
+    }
+}
+
+fn status_text(s: &StatusSnapshot) -> String {
+    let game = s.game.map_or_else(|| "ACR".to_string(), str::to_uppercase);
+    match s.state {
+        CaptureState::Recording => {
+            let mut t = format!("Recording {game}: {:.1} MB", s.bytes_written as f64 / 1e6);
+            if s.dropped_frames > 0 {
+                t.push_str(&format!(", {} frames dropped", s.dropped_frames));
+            }
+            t
+        }
+        CaptureState::Attached if !s.auto_record => {
+            format!("{game} running, automatic recording off")
+        }
+        CaptureState::Attached => format!("{game} running, waiting for driving"),
+        CaptureState::Waiting if !s.auto_record => {
+            "Waiting for the game, automatic recording off".to_string()
+        }
+        CaptureState::Waiting => "Waiting for Assetto Corsa Rally".to_string(),
+        CaptureState::Stopped => "Stopped".to_string(),
+    }
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut t: String = s.chars().take(max - 3).collect();
+    t.push_str("...");
+    t
+}
+
+fn open_in_notepad(path: &Path) {
+    let _ = Command::new("notepad.exe").arg(path).spawn();
+}

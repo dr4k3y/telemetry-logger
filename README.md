@@ -17,16 +17,19 @@ Top priority: minimal impact on the game (CPU, RAM, I/O). Recordings store raw s
 | `crates/tl-format` | `.tlr` recording format: compressed, self-contained chunks of raw frames; survives crashes |
 | `crates/tl-capture` | Capture pipeline: game source → sampler thread → writer thread, session tracking, output folder handling |
 | `crates/tl-acr` | Assetto Corsa Rally: shared memory layout (ACC 1.8 compatible) and capture source |
-| `apps/tl-logger` | The logger (console mode for now; tray icon planned) |
+| `apps/tl-logger` | The logger: `tl-logger` (tray icon) and `tl-logger-cli` (same capture, status in the terminal) |
 | `apps/tl-dev` | Developer tools: `probe`, `snapshot`, `dump`, `diff`, `trace`, `sim`, `info`, `export`, `codec-bench` |
 
 ## Running the logger
 
 ```powershell
 cargo build --release
-.\target\release\tl-logger.exe --console                          # waits for ACR, records automatically
-.\target\release\tl-logger.exe --console --output-dir D:\Telemetry
+.\target\release\tl-logger.exe                                    # tray icon; waits for ACR, records automatically
+.\target\release\tl-logger-cli.exe                                # the same in a terminal
+.\target\release\tl-logger-cli.exe --output-dir D:\Telemetry
 ```
+
+The tray icon shows the state: grey = waiting for the game, yellow = game running, red = recording, blue = automatic recording switched off; an orange badge means a warning (fallback folder, low disk space, dropped frames) or an error, described in the tooltip. The menu (right click) can switch automatic recording off, change or open the recordings folder (double click also opens it), edit and reload the settings, and open the log (`%LOCALAPPDATA%\telemetry_logger\logger.log`). A changed folder applies to the next recording; changed capture settings apply once the current recording ends. Only one tray instance runs at a time.
 
 Recordings go to `Documents\TelemetryLogger\ACR\` by default. Settings live in `%APPDATA%\telemetry_logger\config.toml`; every key is optional:
 
@@ -56,7 +59,7 @@ The simulator publishes under its own shared memory names (`Local\tlsim_acpmf_*`
 
 ```powershell
 .\target\release\tl-dev.exe sim                                   # fake ACR: menu, stage, pause, restart, menu, second stage
-.\target\release\tl-logger.exe --console --sim --output-dir captures\test
+.\target\release\tl-logger-cli.exe --sim --output-dir captures\test
 .\target\release\tl-dev.exe info captures\test\ACR\<file>.tlr     # rates, missed frames, compression, events
 .\target\release\tl-dev.exe export captures\test\ACR\<file>.tlr physics physics.csv
 .\target\release\tl-dev.exe codec-bench captures\test\ACR\<file>.tlr   # compare chunk encodings

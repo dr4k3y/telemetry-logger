@@ -12,6 +12,7 @@ pub mod registry;
 pub mod thread;
 pub mod time;
 pub mod timer;
+pub mod ui;
 
 pub use mapping::{CopyOutcome, OwnedMapping, SharedMapping};
 pub use process::{ProcessWatch, find_process};

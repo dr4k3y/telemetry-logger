@@ -89,7 +89,6 @@ impl Config {
         }
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by the tray UI (stage 4)"))]
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
