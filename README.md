@@ -31,9 +31,11 @@ cargo build --release
 .\target\release\tl-logger-cli.exe --output-dir D:\Telemetry
 ```
 
-The tray icon shows the state: grey = waiting for the game, yellow = game running, red = recording, dark red = recording but the game is paused or in a menu (nothing is written), blue = automatic recording switched off; an orange badge means a warning (fallback folder, low disk space, dropped frames) or an error, described in the tooltip. The menu (right click) can switch automatic recording off, change or open the recordings folder (double click also opens it), edit and reload the settings, and open the log (`%LOCALAPPDATA%\telemetry_logger\logger.log`). A changed folder applies to the next recording; changed capture settings apply once the current recording ends. Only one tray instance runs at a time.
+The tray icon shows the state: grey = waiting for the game, yellow = game running, red = recording, dark red = recording but the game is paused or in a menu (nothing is written), blue = automatic recording switched off; an orange badge means a warning (fallback folder, low disk space, dropped frames) or an error, described in the tooltip. Double click the icon to open the viewer. The menu (right click) shows the status and can switch automatic recording on or off, open the viewer, open the log (`%LOCALAPPDATA%\telemetry_logger\logger.log`) and exit. Only one tray instance runs at a time.
 
-Recordings go to `Documents\TelemetryLogger\ACR\` by default. Settings live in `%APPDATA%\telemetry_logger\config.toml`; every key is optional:
+All settings are edited in the viewer (Settings button); on Save the running logger is notified and reloads them at once. A changed folder applies to the next recording; changed capture settings apply once the current recording ends.
+
+Recordings go to `Documents\TelemetryLogger\ACR\` by default. Settings live in `%APPDATA%\telemetry_logger\config.toml` (edited by the viewer's Settings window; every key is optional when editing by hand):
 
 ```toml
 [output]
