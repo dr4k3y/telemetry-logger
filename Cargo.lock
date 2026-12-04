@@ -2552,7 +2552,7 @@ dependencies = [
 
 [[package]]
 name = "tl-acr"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "tl-analysis",
@@ -2564,7 +2564,7 @@ dependencies = [
 
 [[package]]
 name = "tl-analysis"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "tl-format",
@@ -2572,7 +2572,7 @@ dependencies = [
 
 [[package]]
 name = "tl-capture"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "dirs",
  "tl-format",
@@ -2581,7 +2581,7 @@ dependencies = [
 
 [[package]]
 name = "tl-dev"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -2598,7 +2598,7 @@ dependencies = [
 
 [[package]]
 name = "tl-format"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "crc32fast",
  "thiserror 2.0.21",
@@ -2607,7 +2607,7 @@ dependencies = [
 
 [[package]]
 name = "tl-games"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "tl-acr",
@@ -2618,7 +2618,7 @@ dependencies = [
 
 [[package]]
 name = "tl-lmu"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "tl-analysis",
@@ -2630,7 +2630,7 @@ dependencies = [
 
 [[package]]
 name = "tl-logger"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -2647,7 +2647,7 @@ dependencies = [
 
 [[package]]
 name = "tl-viewer"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "eframe",
@@ -2665,7 +2665,7 @@ dependencies = [
 
 [[package]]
 name = "tl-win"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "windows-sys 0.59.0",
 ]
