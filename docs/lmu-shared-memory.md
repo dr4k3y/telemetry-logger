@@ -30,6 +30,31 @@ LMU publishes its own interface, documented by the headers in `<LMU>\Support\Sha
 - **Laps:** split on `mLapNumber`/`mLapStartET` from the telemetry; lap time = next lap's `mLapStartET` - this lap's. Distance along the lap comes from the scoring `mLapDist`, unwrapped across the line and interpolated to every telemetry frame. A lap is complete when it ran from the line to the line and the next lap followed directly (out laps and the lap in progress at the end are not).
 - **Map:** world x and z (left-handed, +y up), which gives a non-mirrored top view; whether +z is north depends on the track model.
 
+## Other tools: TinyPedal
+
+TinyPedal (checked at commit 6e8a12a, with its `pyLMUSharedMemory` library at e9b71b6) reads the same interface:
+
+- It opens `LMU_Data` with Python's `mmap` (read-write access) and polls it from a thread every 10 ms while driving (every 0.5 s while the data is frozen).
+- In its default "copy access" mode it copies the whole mapping when the `generic.events` flags for scoring or telemetry updates are set and the scoring and telemetry vehicle counts agree; "direct access" reads the live mapping without copying.
+- It does **not** wait on `LMU_Data_HoldEvent`/`LMU_Data_DataEvent` and does **not** take `LMU_SharedMemoryLockData`.
+
+So the most widely used LMU overlay polls without events and without the lock, like this logger. The logger is stricter: read-only mapping, only the player's records, and a two-copy consistency check instead of TinyPedal's vehicle-count heuristic.
+
+Using the data events instead of polling would save some wake-ups, but it is only safe if the events are manual-reset (waiting does not consume them); with auto-reset events every waiter takes signals from the others. `tl-dev lmu-probe` reports the type without waiting on them. If the game turns out to use manual-reset events, `LmuSource` can override `GameSource::wait_live` to wait on them (with polling as the fallback) without touching anything else.
+
+## Anti-cheat (Easy Anti-Cheat)
+
+LMU runs under EAC, which protects the game process: it blocks or flags opening the process for memory access, reading or writing its memory, injecting DLLs, hooks and debuggers. The logger does none of that:
+
+| What the logger does with LMU | Access |
+|---|---|
+| Lists processes to find `Le Mans Ultimate.exe` | process snapshot (`TH32CS_SNAPPROCESS`); the game is not opened |
+| Notices when the game exits | `OpenProcess(SYNCHRONIZE)` only: no memory, query or control rights (S397's own example opens the game with `SYNCHRONIZE \| PROCESS_QUERY_LIMITED_INFORMATION`, i.e. more) |
+| Reads telemetry | the official `LMU_Data` mapping, opened read-only (`FILE_MAP_READ`), from our own process |
+| Lock and data events | not used by the logger; `tl-dev lmu-probe` opens the events with query access only (no waiting, no signalling) |
+
+No memory of the game process is read or written, nothing is injected, no hooks, no overlay, no input. This is the access pattern of the interface S397 publishes for external tools (TinyPedal, SimHub, CrewChief use the same mapping). EAC's rules are not public, so this cannot be guaranteed, but the logger uses strictly less access than the official example code.
+
 ## Still to verify in the game
 
 Run `tl-dev lmu-probe --seconds 60` while driving (and once in the garage and paused) and record the results here:
