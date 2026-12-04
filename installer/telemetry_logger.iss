@@ -82,7 +82,10 @@ Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: s
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "TelemetryLogger"; Flags: deletevalue; Tasks: not autostart
 
 [Run]
-Filename: "{app}\{#LoggerExe}"; Description: "{cm:StartLogger}"; Flags: nowait postinstall skipifsilent
+; A silent installation is an update started by the viewer: start the
+; logger and the viewer again.
+Filename: "{app}\{#LoggerExe}"; Description: "{cm:StartLogger}"; Flags: nowait postinstall
+Filename: "{app}\{#ViewerExe}"; Flags: nowait postinstall skipifnotsilent
 
 [UninstallRun]
 Filename: "{app}\{#LoggerExe}"; Parameters: "--quit"; Flags: runhidden waituntilterminated; RunOnceId: "QuitLogger"

@@ -5,6 +5,7 @@
 
 mod files;
 mod settings;
+mod update;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -143,6 +144,7 @@ struct Viewer {
     /// What the game calls a run ("Run", "Lap").
     run_noun: &'static str,
     settings_window: SettingsWindow,
+    updater: update::Updater,
 }
 
 impl Viewer {
@@ -177,6 +179,7 @@ impl Viewer {
             channels: Vec::new(),
             run_noun: "Run",
             settings_window: SettingsWindow::new(),
+            updater: update::Updater::start(&cc.egui_ctx),
         };
         for (i, p) in paths.into_iter().enumerate() {
             v.open_file(&cc.egui_ctx, p, i > 0);
@@ -473,7 +476,68 @@ impl Viewer {
             if let Some(e) = &self.error {
                 ui.colored_label(Color32::LIGHT_RED, e);
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.version_button(ui);
+            });
         });
+    }
+
+    /// Current version; "Update to <version>" when a newer release exists.
+    fn version_button(&mut self, ui: &mut egui::Ui) {
+        let current = format!("v{}", update::CURRENT);
+        match self.updater.state() {
+            update::State::Checking => {
+                ui.add_enabled(false, egui::Button::new(current))
+                    .on_disabled_hover_text("Checking for updates...");
+            }
+            update::State::UpToDate => {
+                if ui
+                    .button(current)
+                    .on_hover_text("This is the latest version. Click to check again.")
+                    .clicked()
+                {
+                    self.updater.check(ui.ctx());
+                }
+            }
+            update::State::Failed(e) => {
+                if ui
+                    .button(RichText::new(current).color(Color32::ORANGE))
+                    .on_hover_text(format!(
+                        "{e}
+Click to check again."
+                    ))
+                    .clicked()
+                {
+                    self.updater.check(ui.ctx());
+                }
+            }
+            update::State::Available(r) => {
+                let text = RichText::new(format!("Update to {}", r.version))
+                    .color(Color32::BLACK)
+                    .strong();
+                if ui
+                    .add(egui::Button::new(text).fill(Color32::from_rgb(0x3c, 0xc8, 0x6e)))
+                    .on_hover_text(format!(
+                        "Download {} and install it (the viewer and the logger are closed                          and started again; settings and recordings are kept).
+{}",
+                        r.asset, r.url
+                    ))
+                    .clicked()
+                {
+                    self.updater.install(ui.ctx(), r);
+                }
+            }
+            update::State::Downloading(r) => {
+                ui.add_enabled(
+                    false,
+                    egui::Button::new(format!("Downloading {}...", r.version)),
+                );
+                ui.spinner();
+            }
+            update::State::Installing => {
+                ui.add_enabled(false, egui::Button::new("Installing..."));
+            }
+        }
     }
 
     fn side_panel(&mut self, ui: &mut egui::Ui) {
