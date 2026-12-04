@@ -193,6 +193,26 @@ fn stage_key(header: &Header) -> Option<String> {
     Some(format!("{game}: {track}"))
 }
 
+/// Game id and stage of a recording, read from its header only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileInfo {
+    /// Value of the `game` header entry (empty if missing).
+    pub game: String,
+    /// Stage identity, see [`Recording::stage`].
+    pub stage: Option<String>,
+}
+
+/// Game and stage of the recording at `path` from one header read (cheap
+/// enough for listing a folder); `None` if it is not a readable recording.
+pub fn read_info(path: &Path) -> Option<FileInfo> {
+    let r = Reader::open_path(path).ok()?;
+    let header = r.header();
+    Some(FileInfo {
+        game: header.meta(tl_format::meta::GAME).unwrap_or("").to_string(),
+        stage: stage_key(header),
+    })
+}
+
 /// Stage of the recording at `path`, read from its header only (cheap enough
 /// for listing a folder).
 pub fn read_stage(path: &Path) -> Option<String> {

@@ -91,6 +91,9 @@ fn opens_recording_and_splits_runs() {
     assert_eq!(rec.stage().as_deref(), Some("acr: Test Stage"));
     assert_eq!(tl_analysis::read_stage(&path), rec.stage());
     assert_eq!(tl_analysis::read_stage(&dir.join("missing.tlr")), None);
+    let info = tl_analysis::read_info(&path).unwrap();
+    assert_eq!((info.game.as_str(), info.stage), ("acr", rec.stage()));
+    assert_eq!(tl_analysis::read_info(&dir.join("missing.tlr")), None);
     assert_eq!(rec.frame_t.len(), 2000);
     assert_eq!(rec.pos_t.len(), 200);
     assert_eq!(pre[0].len(), 2000);

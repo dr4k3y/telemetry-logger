@@ -149,28 +149,35 @@ Click to check again."
                     .set_directory(self.settings.folder.clone().unwrap_or_default())
                     .pick_folder()
             {
-                self.files = files::list(&dir);
-                self.settings.folder = Some(dir);
+                self.set_folder(dir);
             }
-            if ui.button("Refresh").clicked()
-                && let Some(dir) = &self.settings.folder
-            {
-                self.files = files::list(dir);
+            if ui.button("Refresh").clicked() {
+                self.refresh_files();
             }
         });
         if let Some(dir) = &self.settings.folder {
             ui.small(dir.display().to_string());
         }
+        self.game_selector(ui);
+        let filter = self.settings.game_filter.clone();
         let mut clicked = None;
         let stage = self.stage();
         egui::ScrollArea::vertical()
             .id_salt("files")
             .max_height(220.0)
             .show(ui, |ui| {
-                if self.files.is_empty() {
-                    ui.weak("No .tlr files in this folder");
+                let mut listed = self
+                    .files
+                    .iter()
+                    .filter(|f| files::matches_game(f, filter.as_deref()))
+                    .peekable();
+                if listed.peek().is_none() {
+                    ui.weak(match filter.as_deref() {
+                        Some(g) => format!("No {} recordings in this folder", tl_games::name(g)),
+                        None => "No .tlr files in this folder".to_string(),
+                    });
                 }
-                for f in &self.files {
+                for f in listed {
                     let current = self.opens.iter().any(|o| o.rec.path == f.path);
                     let same_stage = stage.is_some() && f.stage == stage;
                     ui.horizontal(|ui| {
@@ -310,6 +317,31 @@ Click to check again."
                     i = end;
                 }
             });
+    }
+
+    /// One button per supported game (with its number of recordings) and
+    /// "All": switches the list between games without changing folders.
+    fn game_selector(&mut self, ui: &mut egui::Ui) {
+        let count = |game: Option<&str>| {
+            self.files
+                .iter()
+                .filter(|f| files::matches_game(f, game))
+                .count()
+        };
+        let mut choice = self.settings.game_filter.clone();
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut choice, None, format!("All ({})", count(None)))
+                .on_hover_text("Recordings of every game");
+            for g in tl_games::GAMES {
+                ui.selectable_value(
+                    &mut choice,
+                    Some(g.id.to_string()),
+                    format!("{} ({})", g.id.to_uppercase(), count(Some(g.id))),
+                )
+                .on_hover_text(g.name);
+            }
+        });
+        self.settings.game_filter = choice;
     }
 
     /// Map and values at the cursor; a fixed panel so the plots never move.

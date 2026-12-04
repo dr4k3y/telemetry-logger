@@ -72,6 +72,8 @@ struct Settings {
     game_channels: HashMap<String, Vec<String>>,
     axis: XAxis,
     show_map: bool,
+    /// Game whose recordings are listed (`None`: all games).
+    game_filter: Option<String>,
 }
 
 impl Default for Settings {
@@ -81,6 +83,7 @@ impl Default for Settings {
             game_channels: HashMap::new(),
             axis: XAxis::Distance,
             show_map: true,
+            game_filter: None,
         }
     }
 }
@@ -128,20 +131,13 @@ struct Viewer {
 
 impl Viewer {
     fn new(cc: &eframe::CreationContext<'_>, paths: Vec<PathBuf>) -> Self {
-        let mut settings: Settings = cc
+        let settings: Settings = cc
             .storage
             .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
             .unwrap_or_default();
-        if settings.folder.is_none() {
-            settings.folder = Some(files::logger_output_dir());
-        }
         let (tx, rx) = channel();
         let mut v = Self {
-            files: settings
-                .folder
-                .as_deref()
-                .map(files::list)
-                .unwrap_or_default(),
+            files: Vec::new(),
             settings,
             opens: Vec::new(),
             loading: Vec::new(),
@@ -160,10 +156,35 @@ impl Viewer {
             settings_window: SettingsWindow::new(),
             updater: update::Updater::start(&cc.egui_ctx),
         };
+        let folder = v
+            .settings
+            .folder
+            .take()
+            .unwrap_or_else(files::logger_output_dir);
+        v.set_folder(folder);
         for (i, p) in paths.into_iter().enumerate() {
             v.open_file(&cc.egui_ctx, p, i > 0);
         }
         v
+    }
+
+    /// List the recordings in `dir`. A game's subfolder (`...\ACR`) lists
+    /// the folder above it with that game selected, so switching games is
+    /// one click instead of another folder.
+    fn set_folder(&mut self, dir: PathBuf) {
+        let (root, game) = files::root_and_game(&dir);
+        if let Some(g) = game {
+            self.settings.game_filter = Some(g.to_string());
+        }
+        self.files = files::list(&root);
+        self.settings.folder = Some(root);
+    }
+
+    /// Re-read the recordings folder.
+    fn refresh_files(&mut self) {
+        if let Some(dir) = &self.settings.folder {
+            self.files = files::list(dir);
+        }
     }
 
     /// Ticked channels of `game` (its defaults the first time).
@@ -192,6 +213,17 @@ impl Viewer {
             self.store_channels();
             self.channels = self.channels_of(&game);
             self.game = Some(game);
+        }
+        // Opening another game's recording (e.g. with Open file...) shows that
+        // game's recordings in the list.
+        if self
+            .settings
+            .game_filter
+            .as_deref()
+            .is_some_and(|f| f != rec.game())
+            && tl_games::get(rec.game()).is_some()
+        {
+            self.settings.game_filter = Some(rec.game().to_string());
         }
         self.catalog = rec.channels.clone();
         self.run_noun = tl_games::get(rec.game()).map_or("Run", |g| g.decoder.run_noun());
@@ -253,9 +285,9 @@ impl eframe::App for Viewer {
 
         if let Outcome::Saved { old, new } = self.settings_window.show(ui.ctx()) {
             // Follow the logger to its new folder unless another one was chosen here.
-            if self.settings.folder.is_none() || self.settings.folder.as_ref() == Some(&old) {
-                self.files = files::list(&new);
-                self.settings.folder = Some(new);
+            let old_root = files::root_and_game(&old).0;
+            if self.settings.folder.is_none() || self.settings.folder.as_ref() == Some(&old_root) {
+                self.set_folder(new);
             }
         }
     }
