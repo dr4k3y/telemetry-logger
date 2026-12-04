@@ -61,8 +61,12 @@ const SESSION_CHECK: Duration = Duration::from_secs(1);
 /// Attempts to get two identical copies of a record.
 const MAX_COPIES: u32 = 4;
 
-/// `mGamePhase` value sent while the game is paused.
+/// `mGamePhase` value for a paused session. A single-player pause (escape
+/// menu) does not set it: the phase stays 5 and the data just freezes, see
+/// [`FROZEN_AFTER`].
 const GAME_PHASE_PAUSED: u8 = 9;
+/// Telemetry (100 Hz) not updated for this long while on track = paused.
+const FROZEN_AFTER: Duration = Duration::from_millis(500);
 
 // Offsets of the few values read on every poll.
 const SCORING_ET: usize = SCORING_OFFSET + core::mem::offset_of!(Scoring, current_et);
@@ -90,6 +94,8 @@ pub struct LmuSource {
     player_slot: Option<usize>,
     session_key: Option<u64>,
     next_session_check: i64,
+    /// Last telemetry `mElapsedTime` seen by `observe` and when it changed.
+    observed_et: Option<(u64, i64)>,
     build_id: Option<Option<String>>,
     /// Second copy for the consistency check (allocated once).
     scratch: Vec<u8>,
@@ -119,6 +125,7 @@ impl LmuSource {
             player_slot: None,
             session_key: None,
             next_session_check: i64::MIN,
+            observed_et: None,
             build_id: None,
             scratch: vec![0; size_of::<Telemetry>().max(size_of::<ScoringFrame>())],
             torn_copies: 0,
@@ -215,10 +222,10 @@ fn simulator_pid() -> Option<u32> {
 }
 
 /// Map the game state to a phase.
-fn phase(has_vehicle: bool, in_realtime: bool, game_phase: u8) -> Phase {
+fn phase(has_vehicle: bool, in_realtime: bool, game_phase: u8, frozen: bool) -> Phase {
     if !has_vehicle || !in_realtime {
         Phase::Menu
-    } else if game_phase == GAME_PHASE_PAUSED {
+    } else if game_phase == GAME_PHASE_PAUSED || frozen {
         Phase::Paused
     } else {
         Phase::Live
@@ -263,6 +270,7 @@ impl GameSource for LmuSource {
         self.map = None;
         self.process = None;
         self.session_key = None;
+        self.observed_et = None;
     }
 
     fn is_attached(&self) -> bool {
@@ -287,7 +295,16 @@ impl GameSource for LmuSource {
         let game_phase = map.read_u32(SCORING_FLAGS).to_le_bytes()[0];
         let in_realtime = map.read_u32(SCORING_FLAGS2).to_le_bytes()[3] != 0;
         let counter = idx.map_or(0, |i| map.read_u64(telemetry_offset(i) + TELEM_ET) as i64);
-        let phase = phase(idx.is_some(), in_realtime, game_phase);
+        let frozen = match self.observed_et {
+            Some((et, since)) if et == counter as u64 => {
+                now - since >= duration_to_qpc(FROZEN_AFTER)
+            }
+            _ => {
+                self.observed_et = Some((counter as u64, now));
+                false
+            }
+        };
+        let phase = phase(idx.is_some(), in_realtime, game_phase, frozen);
 
         if phase == Phase::Menu {
             self.session_key = None;
@@ -389,9 +406,11 @@ mod tests {
 
     #[test]
     fn phase_from_scoring() {
-        assert_eq!(phase(false, true, 5), Phase::Menu);
-        assert_eq!(phase(true, false, 5), Phase::Menu);
-        assert_eq!(phase(true, true, 5), Phase::Live);
-        assert_eq!(phase(true, true, GAME_PHASE_PAUSED), Phase::Paused);
+        assert_eq!(phase(false, true, 5, false), Phase::Menu);
+        assert_eq!(phase(true, false, 5, false), Phase::Menu);
+        assert_eq!(phase(true, false, 5, true), Phase::Menu);
+        assert_eq!(phase(true, true, 5, false), Phase::Live);
+        assert_eq!(phase(true, true, 5, true), Phase::Paused);
+        assert_eq!(phase(true, true, GAME_PHASE_PAUSED, false), Phase::Paused);
     }
 }

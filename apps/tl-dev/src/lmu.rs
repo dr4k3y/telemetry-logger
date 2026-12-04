@@ -160,7 +160,9 @@ pub fn sim(script: &str, telemetry_hz: f64, scoring_hz: f64, repeat: bool) -> Re
             let has_vehicle = !matches!(step, Step::Menu(_));
             let live = matches!(step, Step::Live(_));
             scoring.in_realtime = u8::from(has_vehicle);
-            scoring.game_phase = if matches!(step, Step::Pause(_)) { 9 } else { 5 };
+            // A single-player pause in the game keeps the phase at 5 (green
+            // flag) and just stops updating the data.
+            scoring.game_phase = 5;
             map.write(TELEMETRY_OFFSET, &[1, 0, u8::from(has_vehicle), 0]);
             let start = qpc_now();
             let mut n: u64 = 0;

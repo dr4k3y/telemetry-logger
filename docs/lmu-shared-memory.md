@@ -26,7 +26,7 @@ LMU publishes its own interface, documented by the headers in `<LMU>\Support\Sha
 - **No lock.** The game guards writes with a spinlock in a separate mapping (`LMU_SharedMemoryLockData`) that readers are expected to take. The logger never takes it: if its thread were preempted while holding the lock, the game would wait. It opens `LMU_Data` read-only and copies each record twice; a copy is accepted when both are identical, otherwise it is retried (torn copies are counted).
 - **No event waits.** `LMU_Data_HoldEvent`/`LMU_Data_DataEvent` are manual-reset events, but measured in the game `DataEvent` stays signalled all the time (100 % of polls), so waiting on it returns immediately and tells nothing about new data. Resetting it would break other tools. The logger polls instead and detects a new telemetry update by `mElapsedTime` changing.
 - **What is recorded:** the player's `TelemInfoV01` (1 888 bytes) on every update, and `ScoringInfoV01` + the player's `VehicleScoringInfoV01` (1 132 bytes) when the scoring time changes. Nothing about other cars.
-- **Phases:** no car or `mInRealtime` = 0 (garage monitor) = menu; `mGamePhase` 9 = paused; otherwise driving. A new file starts when the track, session or car changes.
+- **Phases:** no car or `mInRealtime` = 0 (garage monitor) = menu; `mGamePhase` 9, or telemetry not updated for 0.5 s, = paused (a single-player pause keeps `mGamePhase` at 5 and just freezes the data); otherwise driving. While paused the logger polls at 10 Hz instead of every millisecond. A new file starts when the track, session or car changes.
 - **Laps:** split on `mLapNumber`/`mLapStartET` from the telemetry; lap time = next lap's `mLapStartET` - this lap's. Distance along the lap comes from the scoring `mLapDist`, unwrapped across the line and interpolated to every telemetry frame. A lap is complete when it ran from the line to the line and the next lap followed directly (out laps and the lap in progress at the end are not).
 - **Map:** world x and z (left-handed, +y up), which gives a non-mirrored top view; whether +z is north depends on the track model.
 
@@ -66,12 +66,12 @@ No memory of the game process is read or written, nothing is injected, no hooks,
 
 - Events: `LMU_Data_HoldEvent` and `LMU_Data_DataEvent` are manual reset; `DataEvent` was signalled in 100 % of polls.
 - Torn telemetry copies: 0 of 5 502.
-- `mGamePhase` 5 and `mInRealtime` 1 on track; while the game was paused at the start the data froze (5 s gap) with the phase unchanged.
+- `mGamePhase` 5 and `mInRealtime` 1 on track; the game was paused (escape menu) when the probe started: the data froze (5 s gap) with `mGamePhase` still 5, so pause is detected from frozen telemetry.
 
 Default polling chosen from this: 7 ms after an update, then every 1 ms (about 4 wake-ups per update). An update can only be missed if two came within 8 ms; the shortest interval seen was 5.45 ms.
 
 ## Still to verify in the game
 
-- `mGamePhase` and `mInRealtime` in the garage, paused (escape menu), in replays,
+- `mGamePhase` and `mInRealtime` in the garage and in replays,
 - the map orientation against a real track map,
 - logger CPU use while driving.
