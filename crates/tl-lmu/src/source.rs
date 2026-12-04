@@ -193,20 +193,29 @@ impl LmuSource {
         if s.track_name[0] == 0 {
             return None;
         }
-        // FNV-1a over the identifying fields.
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        let session = s.session;
-        for b in s
-            .track_name
-            .iter()
-            .chain(&session.to_le_bytes())
-            .chain(&t.vehicle_name)
-        {
-            h ^= u64::from(*b);
-            h = h.wrapping_mul(0x0100_0000_01b3);
-        }
-        Some(h)
+        Some(session_hash(&s.track_name, s.session, &t.vehicle_name))
     }
+}
+
+/// The text of a NUL-terminated name buffer. The game leaves changing junk
+/// after the terminator (seen in `mTrackName`), so it must not be compared.
+fn name_bytes(buf: &[u8]) -> &[u8] {
+    &buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())]
+}
+
+/// FNV-1a over the fields identifying a session.
+fn session_hash(track_name: &[u8], session: i32, vehicle_name: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in name_bytes(track_name)
+        .iter()
+        .chain(&[0])
+        .chain(&session.to_le_bytes())
+        .chain(name_bytes(vehicle_name))
+    {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
 }
 
 impl Default for LmuSource {
@@ -403,6 +412,20 @@ impl GameSource for LmuSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_key_ignores_bytes_after_the_name() {
+        let mut a = [0u8; 64];
+        a[..5].copy_from_slice(b"Monza");
+        let mut b = a;
+        b[6..10].copy_from_slice(&[0x3e, 0xb6, 0x1f, 0x53]);
+        let car = *b"Car #23\0";
+        assert_eq!(session_hash(&a, 1, &car), session_hash(&b, 1, &car));
+        assert_ne!(session_hash(&a, 1, &car), session_hash(&a, 5, &car));
+        let mut c = a;
+        c[..5].copy_from_slice(b"Spa\0\0");
+        assert_ne!(session_hash(&a, 1, &car), session_hash(&c, 1, &car));
+    }
 
     #[test]
     fn phase_from_scoring() {
