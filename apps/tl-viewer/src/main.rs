@@ -30,6 +30,8 @@ const RUN_COLORS: [Color32; 6] = [
 ];
 /// Name colour of runs that did not reach the finish line.
 const UNFINISHED: Color32 = Color32::from_rgb(0xf0, 0x5a, 0x5a);
+/// Name colour of the fastest finished run of all open recordings.
+const FASTEST: Color32 = Color32::from_rgb(0xc0, 0x6c, 0xff);
 const PLOT_HEIGHT: f32 = 150.0;
 const MAP_HEIGHT: f32 = 340.0;
 const MAP_MAX_POINTS: usize = 4000;
@@ -552,6 +554,7 @@ impl Viewer {
             ui.weak("Open a recording");
         }
         let multi = self.opens.len() > 1;
+        let fastest = fastest_run(&self.opens);
         let mut remove = None;
         let mut g = 0;
         for (fi, o) in self.opens.iter_mut().enumerate() {
@@ -581,7 +584,10 @@ impl Viewer {
                         ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
                     ui.painter().rect_filled(r, 2.0, color);
                     let text = RichText::new(run_label(&run_name(noun, fi, i, multi), run));
-                    if run.finished {
+                    if fastest == Some((fi, i)) {
+                        ui.label(text.color(FASTEST).strong())
+                            .on_hover_text("Fastest complete run of all open recordings");
+                    } else if run.finished {
                         ui.label(text)
                             .on_hover_text("Complete: from the start line to the finish line");
                     } else {
@@ -900,6 +906,23 @@ fn x_axis(run: &Run, axis: XAxis) -> &[f64] {
 
 fn run_color(i: usize) -> Color32 {
     RUN_COLORS[i % RUN_COLORS.len()]
+}
+
+/// Recording and run index of the fastest finished run of all open recordings.
+fn fastest_run(opens: &[Open]) -> Option<(usize, usize)> {
+    opens
+        .iter()
+        .enumerate()
+        .flat_map(|(fi, o)| {
+            o.rec
+                .runs
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.finished)
+                .map(move |(i, r)| ((fi, i), r.stage_time))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(k, _)| k)
 }
 
 /// Index (in `runs`) of the run the time delta is measured against: the
