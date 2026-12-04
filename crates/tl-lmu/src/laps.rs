@@ -61,6 +61,11 @@ const LINE_TOLERANCE: f64 = 0.05;
 /// Lap start times of consecutive laps may differ by this much from the
 /// previous lap's end (float noise).
 const LAP_JOIN_S: f64 = 0.05;
+/// A complete lap must be recorded from its start: the first frame may come
+/// at most this long after the lap started. The first lap of a session starts
+/// when the session does (`mLapStartET` 0), while the car still sits in the
+/// garage, so an out lap from a pit box just past the line is not complete.
+const START_COVERED_S: f64 = 0.5;
 
 /// Distance along the track unwrapped across the finish line (adds the
 /// track length whenever the distance drops by more than half a lap).
@@ -121,6 +126,9 @@ pub fn split_laps(telem: &[TelemSample], scoring: &[ScoringSample]) -> Vec<Lap> 
 
     let mut laps: Vec<Lap> = starts
         .windows(2)
+        // When leaving the track the game moves the car to the garage and
+        // starts a new lap that "starts" after the frame's own time: no lap.
+        .filter(|w| telem[w[1] - 1].et > telem[w[0]].lap_start_et)
         .map(|w| {
             let frames = w[0]..w[1];
             let first = telem[frames.start];
@@ -174,6 +182,7 @@ pub fn split_laps(telem: &[TelemSample], scoring: &[ScoringSample]) -> Vec<Lap> 
         let lap = &laps[i];
         let follows = laps[i + 1].lap == lap.lap + 1 && next_start > lap.lap_start_et;
         let ended = telem[lap.frames.end - 1].et <= next_start + LAP_JOIN_S;
+        let started = telem[lap.frames.start].et - lap.lap_start_et <= START_COVERED_S;
         let from_line = track_length <= 0.0
             || (lap
                 .x_dist
@@ -183,7 +192,7 @@ pub fn split_laps(telem: &[TelemSample], scoring: &[ScoringSample]) -> Vec<Lap> 
                     .x_dist
                     .last()
                     .is_some_and(|&d| d > (1.0 - LINE_TOLERANCE) * track_length));
-        if follows && ended && from_line {
+        if follows && ended && started && from_line {
             let time = next_start - lap.lap_start_et;
             laps[i].complete = true;
             laps[i].time = time;
@@ -249,6 +258,54 @@ mod tests {
         assert!((laps[1].clock_zero - 12.0).abs() < 1e-9);
         // Last lap: the recording ends during it.
         assert!(!laps[2].complete);
+    }
+
+    #[test]
+    fn out_lap_from_a_box_past_the_line_is_not_complete() {
+        // The session (and lap 0) starts at ET 0, the car leaves the box at
+        // 10 m past the line at ET 10 and does a whole lap to the line.
+        let mut telem = Vec::new();
+        let mut scoring = Vec::new();
+        for i in 0..=300 {
+            let t = f64::from(i) * 0.1;
+            let driven = 10.0 + 50.0 * t;
+            let lap = (driven / 1000.0).floor() as i32;
+            telem.push(TelemSample {
+                t,
+                et: 10.0 + t,
+                lap,
+                lap_start_et: if lap == 0 {
+                    0.0
+                } else {
+                    10.0 + (1000.0 - 10.0) / 50.0
+                },
+            });
+            if i % 5 == 0 {
+                scoring.push(ScoringSample {
+                    t,
+                    lap_dist: driven % 1000.0,
+                    track_length: 1000.0,
+                });
+            }
+        }
+        let laps = split_laps(&telem, &scoring);
+        assert_eq!(laps.len(), 2);
+        assert!(laps[0].x_dist[0] < 50.0);
+        assert!(!laps[0].complete);
+    }
+
+    #[test]
+    fn exit_frame_with_a_later_lap_start_is_dropped() {
+        let (mut telem, scoring) = session();
+        let last = *telem.last().unwrap();
+        telem.push(TelemSample {
+            t: last.t + 5.0,
+            et: last.et + 0.1,
+            lap: last.lap + 1,
+            lap_start_et: last.et + 0.105,
+        });
+        let laps = split_laps(&telem, &scoring);
+        assert_eq!(laps.len(), 3);
     }
 
     #[test]

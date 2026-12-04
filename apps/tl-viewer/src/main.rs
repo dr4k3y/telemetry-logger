@@ -1000,8 +1000,9 @@ fn view_width_m(run: &Run, axis: XAxis, lo: f64, hi: f64) -> Option<f64> {
 }
 
 /// Close-up map that follows the plots: it shows as much road as the plots
-/// show (the visible distance), always centred on the first shown run's car
-/// at the cursor (or at the middle of the visible range).
+/// show (the visible distance), always centred on the car of the run the
+/// time delta is measured against (see [`delta_reference`]) at the cursor
+/// (or at the middle of the visible range).
 fn zoom_map_plot(
     ui: &mut egui::Ui,
     runs: &[Shown<'_>],
@@ -1009,7 +1010,7 @@ fn zoom_map_plot(
     hover_x: Option<f64>,
     view_x: Option<(f64, f64)>,
 ) {
-    let Some(reference) = runs.first() else {
+    let Some(reference) = delta_reference(runs).map(|i| &runs[i]) else {
         return;
     };
     let xs = x_axis(reference.run, axis);
