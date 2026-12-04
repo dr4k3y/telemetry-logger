@@ -66,14 +66,18 @@ idle_timeout_s = 120
 enabled = true
 poll_period_us = 250          # optional; polling while waiting for the next physics step
 poll_after_frame_us = 1500    # optional; sleep after a new step (steps are rarely closer than that)
+record_rate_hz = 107          # optional; physics frames per second to keep (0 = all ~322; default 107)
 
 [games.lmu]
 enabled = true                # polling defaults: 1000 us, 7000 us after an update (telemetry is 100 Hz)
+record_rate_hz = 0            # optional; telemetry frames per second to keep (default 0 = all ~100)
 ```
 
-Polling values left out follow the game's tuned defaults. Settings files of older versions (polling in `[capture]`) are migrated to `[games.acr]` automatically.
+Polling values left out follow the game's tuned defaults.
 
-ACR: recording starts when a stage is loaded and the physics page is live, pauses (nothing is written) while the game is paused, and stops 5 s after returning to the menu, after 2 minutes of pause, or when the game exits. LMU: recording starts when you drive (not at the garage monitor), pauses while the game is paused and stops 5 s after returning to the garage; each session (practice, qualifying, race) gets its own file, split into laps in the viewer. While recording, the logger uses about 1 % of one CPU core and ~8 MB of RAM; recordings take about 290 MB per hour of driving.
+Recording rate (Settings > Games): ACR physics is published at ~322 Hz and recorded at 107 Hz by default, which makes recordings ~60 % smaller. Measured on a 7-minute stage against the full rate (error of the skipped frames, linearly interpolated, as % of the channel's range): throttle, brake, steering, speed, rpm and suspension travel stay within 0.5 % (95th percentile); lateral, longitudinal and vertical acceleration within ~3 %, and short peaks (impacts) can be missed. Choose every frame for damper or impact analysis. LMU telemetry is published at only ~100 Hz, about the spacing of ACR at 107 Hz, so it is recorded in full by default; at 50 Hz its vertical acceleration and suspension travel errors are already 4x those of ACR at 107 Hz. Kept frames are raw game frames, so the viewer reads such recordings as usual. Settings files of older versions (polling in `[capture]`) are migrated to `[games.acr]` automatically.
+
+ACR: recording starts when a stage is loaded and the physics page is live, pauses (nothing is written) while the game is paused, and stops 5 s after returning to the menu, after 2 minutes of pause, or when the game exits. LMU: recording starts when you drive (not at the garage monitor), pauses while the game is paused and stops 5 s after returning to the garage; each session (practice, qualifying, race) gets its own file, split into laps in the viewer. While recording, the logger uses about 1 % of one CPU core and ~8 MB of RAM; recordings take about 110 MB per hour of driving in ACR (at the default 107 Hz; ~290 MB at every frame) and ~200 MB in LMU.
 
 If the output folder is unavailable (disconnected drive, no permission), recordings go to `%LOCALAPPDATA%\telemetry_logger\fallback\` and a warning is shown.
 

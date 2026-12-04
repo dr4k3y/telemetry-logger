@@ -165,8 +165,14 @@ impl SettingsWindow {
                     let section = d.games.entry(g.id.to_string()).or_default();
                     ui.checkbox(&mut section.enabled, format!("Record {}", g.name));
                     ui.end_row();
+                    if let Some(rate) = g.record_rate {
+                        ui.label(format!("{} {} rate", g.id.to_uppercase(), rate.page));
+                        rate_value(ui, g.id, &rate, &mut section.record_rate_hz);
+                        ui.end_row();
+                    }
                 }
             });
+        ui.small(RATE_HELP);
 
         egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
             egui::Grid::new("settings_advanced")
@@ -292,6 +298,41 @@ fn poll_value(ui: &mut egui::Ui, value: &mut Option<u64>, default: std::time::Du
     });
     *value = (v != default_us).then_some(v);
 }
+
+/// Pick the recording rate of a game's fastest page; `None` (the game's
+/// default) is stored again when the default is chosen.
+fn rate_value(ui: &mut egui::Ui, id: &str, rate: &tl_games::RecordRate, value: &mut Option<u32>) {
+    let current = rate.effective(*value).unwrap_or(0);
+    let label = |hz: u32| {
+        let text = if hz == 0 {
+            format!("every frame (~{} Hz)", rate.native_hz)
+        } else {
+            format!(
+                "{hz} Hz (~{:.0} % size)",
+                100.0 * f64::from(hz) / f64::from(rate.native_hz)
+            )
+        };
+        if hz == rate.default_hz {
+            format!("{text}, default")
+        } else {
+            text
+        }
+    };
+    let mut chosen = current;
+    egui::ComboBox::from_id_salt(("record_rate", id))
+        .selected_text(label(current))
+        .width(220.0)
+        .show_ui(ui, |ui| {
+            for &hz in std::iter::once(&0).chain(rate.choices) {
+                ui.selectable_value(&mut chosen, hz, label(hz));
+            }
+        });
+    if chosen != current {
+        *value = (chosen != rate.default_hz).then_some(chosen);
+    }
+}
+
+const RATE_HELP: &str = "A lower rate makes recordings proportionally smaller. Driver inputs, speed, rpm and suspension travel stay within 0.5 % of the full rate; accelerations, wheel loads and short peaks (impacts, kerbs) lose detail. Applies to new recordings.";
 
 /// Measured with `tl-dev codec-bench` on a 7-minute ACR recording
 /// (raw physics ~0.26 MB/s while driving).

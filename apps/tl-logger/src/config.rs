@@ -31,6 +31,10 @@ pub struct GameSection {
     /// Sleep after a new physics step, in microseconds (polled games only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub poll_after_frame_us: Option<u64>,
+    /// Record the game's fastest page at most this many times per second
+    /// (0 = every frame; unset = the game's default).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_rate_hz: Option<u32>,
 }
 
 impl Default for GameSection {
@@ -39,6 +43,7 @@ impl Default for GameSection {
             enabled: true,
             poll_period_us: None,
             poll_after_frame_us: None,
+            record_rate_hz: None,
         }
     }
 }
@@ -159,6 +164,14 @@ impl Config {
         })
     }
 
+    /// Pages of a game recorded at a reduced rate (page name, frames per second).
+    pub fn record_rates(&self, game: &Game) -> Vec<(&'static str, u32)> {
+        game.record_rate
+            .and_then(|r| Some((r.page, r.effective(self.game(game.id).record_rate_hz)?)))
+            .into_iter()
+            .collect()
+    }
+
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -182,6 +195,7 @@ impl Config {
         CaptureConfig {
             polling: self.polling(game).unwrap_or_default(),
             zstd_level: self.capture.zstd_level.clamp(1, 19),
+            record_rates: self.record_rates(game),
             menu_grace: Duration::from_secs(self.capture.menu_grace_s),
             idle_timeout: Duration::from_secs(self.capture.idle_timeout_s),
             output: self.output_config(),
@@ -249,6 +263,24 @@ poll"
             "{text}"
         );
         assert!(text.contains("[games.acr]"), "{text}");
+    }
+
+    #[test]
+    fn record_rates_follow_the_game_defaults() {
+        let acr = tl_games::get("acr").unwrap();
+        let mut c = Config::default();
+        assert_eq!(c.record_rates(acr), vec![("physics", 107)]);
+        c.games.entry("acr".into()).or_default().record_rate_hz = Some(0);
+        assert!(c.record_rates(acr).is_empty());
+        c.games.entry("acr".into()).or_default().record_rate_hz = Some(54);
+        assert_eq!(c.record_rates(acr), vec![("physics", 54)]);
+        let text = toml::to_string(&c).unwrap();
+        assert!(text.contains("record_rate_hz = 54"));
+        // LMU records every frame unless asked otherwise.
+        let lmu = tl_games::get("lmu").unwrap();
+        assert!(c.record_rates(lmu).is_empty());
+        c.games.entry("lmu".into()).or_default().record_rate_hz = Some(50);
+        assert_eq!(c.record_rates(lmu), vec![("telemetry", 50)]);
     }
 
     #[test]

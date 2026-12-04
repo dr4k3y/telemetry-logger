@@ -62,4 +62,10 @@ pub mod meta {
     pub const APP_VERSION: &str = "app_version";
     pub const CAR: &str = "car";
     pub const TRACK: &str = "track";
+
+    /// Key of the reduced recording rate of a page (frames per second, set
+    /// only when frames of the page were skipped on purpose).
+    pub fn record_rate(page: &str) -> String {
+        format!("record_rate_hz.{page}")
+    }
 }

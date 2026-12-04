@@ -25,6 +25,7 @@ pub(crate) struct SamplerConfig {
     pub flush_interval: Duration,
     pub tracker: TrackerConfig,
     pub app_version: String,
+    pub record_rates: Vec<(&'static str, u32)>,
 }
 
 pub(crate) struct Shared {
@@ -43,8 +44,8 @@ pub(crate) struct Sampler<S: GameSource> {
     tracker: SessionTracker,
     /// Per page: block being filled.
     open: Vec<Option<FrameBlock>>,
-    /// Per page: QPC of the last read, and minimum ticks between reads.
-    last_read: Vec<i64>,
+    /// Per page: QPC when the next read is due, and ticks between reads.
+    next_read: Vec<i64>,
     min_ticks: Vec<i64>,
     flush_ticks: i64,
     last_phase: Option<Phase>,
@@ -71,10 +72,18 @@ impl<S: GameSource> Sampler<S> {
         Self {
             tracker: SessionTracker::new(cfg.tracker),
             open: pages.iter().map(|_| None).collect(),
-            last_read: vec![0; pages.len()],
+            next_read: vec![0; pages.len()],
             min_ticks: pages
                 .iter()
-                .map(|p| duration_to_qpc(p.min_interval))
+                .map(|p| {
+                    let rate = cfg.record_rates.iter().find(|(name, _)| *name == p.name);
+                    match rate {
+                        Some(&(_, hz)) if hz > 0 => {
+                            duration_to_qpc(p.min_interval.max(Duration::from_secs(1) / hz))
+                        }
+                        _ => duration_to_qpc(p.min_interval),
+                    }
+                })
                 .collect(),
             flush_ticks: duration_to_qpc(cfg.flush_interval),
             last_phase: None,
@@ -206,7 +215,7 @@ impl<S: GameSource> Sampler<S> {
 
     fn begin(&mut self, now: i64) {
         self.source.reset_change_tracking();
-        self.last_read.fill(i64::MIN / 2);
+        self.next_read.fill(i64::MIN / 2);
         self.last_phase = None;
         self.stats = RecStats {
             started: now,
@@ -219,6 +228,9 @@ impl<S: GameSource> Sampler<S> {
             tl_format::meta::APP_VERSION.into(),
             self.cfg.app_version.clone(),
         ));
+        for (page, hz) in &self.cfg.record_rates {
+            meta.push((tl_format::meta::record_rate(page), hz.to_string()));
+        }
         let start = SessionStart {
             game: self.source.game_id(),
             pages: self
@@ -292,10 +304,18 @@ impl<S: GameSource> Sampler<S> {
             if page.live_only && !live {
                 continue;
             }
-            if now - self.last_read[i] < self.min_ticks[i] {
+            if now < self.next_read[i] {
                 continue;
             }
-            self.last_read[i] = now;
+            // Reads are due on a fixed grid, so a page limited to N reads per
+            // second gets N on average even though every read waits for the
+            // next poll; after a pause the grid restarts.
+            let next = self.next_read[i] + self.min_ticks[i];
+            self.next_read[i] = if next > now {
+                next
+            } else {
+                now + self.min_ticks[i]
+            };
 
             if self.open[i].as_ref().is_some_and(|b| !b.has_room()) {
                 flush(&mut self.open[i], &self.tx, &mut self.stats.dropped);

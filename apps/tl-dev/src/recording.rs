@@ -62,8 +62,12 @@ pub fn info(path: &Path) -> Result<()> {
                 let has_counter = h
                     .page(c.header.page)
                     .and_then(|p| page_by_name(&p.name))
-                    // Graphics is deliberately decimated, so only physics gaps are losses.
-                    .is_some_and(|p| p == Page::Physics);
+                    // Graphics is deliberately decimated, so only physics gaps are
+                    // losses (unless physics was recorded at a reduced rate too).
+                    .is_some_and(|p| {
+                        p == Page::Physics
+                            && h.meta(&tl_format::meta::record_rate("physics")).is_none()
+                    });
                 if has_counter {
                     let frames = r.read_frames(c)?;
                     // Only gaps inside continuous sampling count as missed;

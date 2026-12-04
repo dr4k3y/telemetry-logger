@@ -39,6 +39,9 @@ pub struct CaptureConfig {
     pub idle_timeout: Duration,
     /// zstd level for chunks (1 = fastest).
     pub zstd_level: i32,
+    /// Record these pages (by name) at most this many times per second
+    /// (frames in between are skipped). Stored in the recording's metadata.
+    pub record_rates: Vec<(&'static str, u32)>,
     pub output: OutputConfig,
     pub app_version: String,
 }
@@ -54,6 +57,7 @@ impl Default for CaptureConfig {
             menu_grace: Duration::from_secs(5),
             idle_timeout: Duration::from_secs(120),
             zstd_level: 1,
+            record_rates: Vec::new(),
             output: OutputConfig::default(),
             app_version: String::new(),
         }
@@ -109,6 +113,7 @@ impl Capture {
                 idle_timeout: duration_to_qpc(cfg.idle_timeout),
             },
             app_version: cfg.app_version.clone(),
+            record_rates: cfg.record_rates.clone(),
         };
         let shared = Shared {
             stop: stop.clone(),

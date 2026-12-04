@@ -29,6 +29,32 @@ pub struct Game {
     /// is not polled).
     #[cfg(windows)]
     pub polling: Option<Polling>,
+    /// The page that may be recorded at a lower rate than the game
+    /// publishes it, to make recordings smaller.
+    pub record_rate: Option<RecordRate>,
+}
+
+/// Choices for recording a game's fastest page at a reduced rate. Skipped
+/// frames are simply not stored; the kept ones stay raw game frames.
+#[derive(Debug, Clone, Copy)]
+pub struct RecordRate {
+    /// Page name (`physics`).
+    pub page: &'static str,
+    /// Rate the game publishes the page at (frames per second, measured).
+    pub native_hz: u32,
+    /// Default recording rate (0: every frame).
+    pub default_hz: u32,
+    /// Lower rates offered in the settings (the full rate is always offered).
+    pub choices: &'static [u32],
+}
+
+impl RecordRate {
+    /// Rate to record at for a configured value (`None`: the default; 0 or
+    /// the game's own rate or more: every frame). Returns `None` for every frame.
+    pub fn effective(&self, configured: Option<u32>) -> Option<u32> {
+        let hz = configured.unwrap_or(self.default_hz);
+        (hz > 0 && hz < self.native_hz).then_some(hz)
+    }
 }
 
 pub static GAMES: &[Game] = &[
@@ -40,6 +66,15 @@ pub static GAMES: &[Game] = &[
         source: acr_source,
         #[cfg(windows)]
         polling: Some(tl_acr::source::DEFAULT_POLLING),
+        // Physics runs at ~322 Hz. A third of it keeps driver inputs, speed,
+        // rpm and suspension travel within 0.5 % of the full rate and makes
+        // recordings ~60 % smaller; accelerations and wheel loads lose detail.
+        record_rate: Some(RecordRate {
+            page: "physics",
+            native_hz: 322,
+            default_hz: 107,
+            choices: &[161, 107, 80, 54],
+        }),
     },
     Game {
         id: tl_lmu::GAME_ID,
@@ -49,6 +84,15 @@ pub static GAMES: &[Game] = &[
         source: lmu_source,
         #[cfg(windows)]
         polling: Some(tl_lmu::source::DEFAULT_POLLING),
+        // Telemetry comes at only ~100 Hz, about the spacing of ACR at
+        // 107 Hz: every frame gives the accuracy ACR has by default. Already
+        // 50 Hz has 4x the error in vertical acceleration and suspension travel.
+        record_rate: Some(RecordRate {
+            page: "telemetry",
+            native_hz: 100,
+            default_hz: 0,
+            choices: &[50, 33, 25],
+        }),
     },
 ];
 
