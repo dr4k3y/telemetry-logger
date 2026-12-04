@@ -68,7 +68,7 @@ poll_period_us = 250          # optional; polling while waiting for the next phy
 poll_after_frame_us = 1500    # optional; sleep after a new step (steps are rarely closer than that)
 
 [games.lmu]
-enabled = true                # polling defaults: 1000 us, 2000 us after an update
+enabled = true                # polling defaults: 1000 us, 7000 us after an update (telemetry is 100 Hz)
 ```
 
 Polling values left out follow the game's tuned defaults. Settings files of older versions (polling in `[capture]`) are migrated to `[games.acr]` automatically.

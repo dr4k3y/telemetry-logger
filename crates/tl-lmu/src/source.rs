@@ -47,11 +47,13 @@ const PAGES: &[PageDesc] = &[
     },
 ];
 
-/// Polling while driving. The telemetry rate still has to be measured on the
-/// game (`tl-dev lmu-probe`); these values miss no update up to ~500 Hz.
+/// Polling while driving. Measured with `tl-dev lmu-probe`: telemetry comes
+/// at ~100 Hz (interval median 10 ms, min 5.4 ms). Sleeping 7 ms after an
+/// update and then polling every 1 ms takes ~4 wake-ups per update and can
+/// only miss one if two updates came within 8 ms of each other.
 pub const DEFAULT_POLLING: Polling = Polling {
     period: Duration::from_millis(1),
-    after_step: Duration::from_millis(2),
+    after_step: Duration::from_millis(7),
 };
 
 /// How often the session identity is re-read while it is known.

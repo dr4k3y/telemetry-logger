@@ -24,7 +24,7 @@ LMU publishes its own interface, documented by the headers in `<LMU>\Support\Sha
 ## How the logger reads it
 
 - **No lock.** The game guards writes with a spinlock in a separate mapping (`LMU_SharedMemoryLockData`) that readers are expected to take. The logger never takes it: if its thread were preempted while holding the lock, the game would wait. It opens `LMU_Data` read-only and copies each record twice; a copy is accepted when both are identical, otherwise it is retried (torn copies are counted).
-- **No event waits.** `LMU_Data_HoldEvent`/`LMU_Data_DataEvent` signal new data. If they are auto-reset events, every waiter takes signals away from other tools (SimHub, overlays), so the logger polls instead and detects a new telemetry update by `mElapsedTime` changing. `tl-dev lmu-probe` reports the event type without waiting on the events.
+- **No event waits.** `LMU_Data_HoldEvent`/`LMU_Data_DataEvent` are manual-reset events, but measured in the game `DataEvent` stays signalled all the time (100 % of polls), so waiting on it returns immediately and tells nothing about new data. Resetting it would break other tools. The logger polls instead and detects a new telemetry update by `mElapsedTime` changing.
 - **What is recorded:** the player's `TelemInfoV01` (1 888 bytes) on every update, and `ScoringInfoV01` + the player's `VehicleScoringInfoV01` (1 132 bytes) when the scoring time changes. Nothing about other cars.
 - **Phases:** no car or `mInRealtime` = 0 (garage monitor) = menu; `mGamePhase` 9 = paused; otherwise driving. A new file starts when the track, session or car changes.
 - **Laps:** split on `mLapNumber`/`mLapStartET` from the telemetry; lap time = next lap's `mLapStartET` - this lap's. Distance along the lap comes from the scoring `mLapDist`, unwrapped across the line and interpolated to every telemetry frame. A lap is complete when it ran from the line to the line and the next lap followed directly (out laps and the lap in progress at the end are not).
@@ -40,7 +40,7 @@ TinyPedal (checked at commit 6e8a12a, with its `pyLMUSharedMemory` library at e9
 
 So the most widely used LMU overlay polls without events and without the lock, like this logger. The logger is stricter: read-only mapping, only the player's records, and a two-copy consistency check instead of TinyPedal's vehicle-count heuristic.
 
-Using the data events instead of polling would save some wake-ups, but it is only safe if the events are manual-reset (waiting does not consume them); with auto-reset events every waiter takes signals from the others. `tl-dev lmu-probe` reports the type without waiting on them. If the game turns out to use manual-reset events, `LmuSource` can override `GameSource::wait_live` to wait on them (with polling as the fallback) without touching anything else.
+Using the data events instead of polling was considered: they are manual-reset (waiting would not take signals from other tools), but `DataEvent` is signalled permanently, so it cannot replace polling.
 
 ## Anti-cheat (Easy Anti-Cheat)
 
@@ -55,13 +55,23 @@ LMU runs under EAC, which protects the game process: it blocks or flags opening 
 
 No memory of the game process is read or written, nothing is injected, no hooks, no overlay, no input. This is the access pattern of the interface S397 publishes for external tools (TinyPedal, SimHub, CrewChief use the same mapping). EAC's rules are not public, so this cannot be guaranteed, but the logger uses strictly less access than the official example code.
 
+## Measured in the game
+
+`tl-dev lmu-probe --seconds 60` while driving (Aston Martin Vantage AMR LMGT, Monza, December 2026):
+
+| | Rate | Interval median | min | p99 |
+|---|---|---|---|---|
+| Telemetry | 91.7 /s (100 Hz while driving) | 10.00 ms | 5.45 ms | 10.73 ms |
+| Scoring | 4.6 /s (5 Hz while driving) | 200.00 ms | 196 ms | 200.8 ms |
+
+- Events: `LMU_Data_HoldEvent` and `LMU_Data_DataEvent` are manual reset; `DataEvent` was signalled in 100 % of polls.
+- Torn telemetry copies: 0 of 5 502.
+- `mGamePhase` 5 and `mInRealtime` 1 on track; while the game was paused at the start the data froze (5 s gap) with the phase unchanged.
+
+Default polling chosen from this: 7 ms after an update, then every 1 ms (about 4 wake-ups per update). An update can only be missed if two came within 8 ms; the shortest interval seen was 5.45 ms.
+
 ## Still to verify in the game
 
-Run `tl-dev lmu-probe --seconds 60` while driving (and once in the garage and paused) and record the results here:
-
-- telemetry and scoring update rates and interval distribution (the default polling, 2 ms after an update then every 1 ms, misses nothing up to ~500 Hz; tune `[games.lmu]` once the rate is known),
-- whether the data events are manual or auto reset, and whether waiting on them would be safe,
-- torn copies (how often the game writes while we copy),
-- `mGamePhase` and `mInRealtime` in the garage, on track, paused, in replays,
+- `mGamePhase` and `mInRealtime` in the garage, paused (escape menu), in replays,
 - the map orientation against a real track map,
 - logger CPU use while driving.
