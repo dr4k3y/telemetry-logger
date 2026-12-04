@@ -22,6 +22,11 @@ pub trait GameDecoder: Sync {
     /// Channels shown the first time a recording of this game is opened.
     fn default_channels(&self) -> &'static [&'static str];
 
+    /// What a run is called in this game ("Run" for a stage attempt, "Lap").
+    fn run_noun(&self) -> &'static str {
+        "Run"
+    }
+
     /// Open a recording of this game and decode the channels named in
     /// `preload` in the same pass (unknown names are skipped).
     fn open(&self, path: &Path, preload: &[String]) -> Result<(Recording, Columns)>;

@@ -8,8 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
-/// Crates with game-specific code. Add new games here (e.g. `tl-lmu`).
-const GAME_CRATES: &[&str] = &["tl-acr"];
+/// Crates with game-specific code. Add new games here.
+const GAME_CRATES: &[&str] = &["tl-acr", "tl-lmu"];
 /// Crates every game builds on; they must stay game-neutral.
 const SHARED_CRATES: &[&str] = &["tl-win", "tl-format", "tl-capture", "tl-analysis"];
 /// Apps allowed to use a game crate directly (developer tools for that game).
@@ -76,7 +76,10 @@ fn games_stay_independent() {
         } else if GAME_CRATES.contains(&name.as_str()) {
             assert!(games.is_empty(), "game crate {name} depends on {games:?}");
         } else {
-            assert_eq!(name, "tl-games", "unexpected crate {name}: classify it here");
+            assert_eq!(
+                name, "tl-games",
+                "unexpected crate {name}: classify it here"
+            );
         }
     }
     for (name, manifest) in &manifests("apps") {

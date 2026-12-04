@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 tl-win = { path = "crates/tl-win" }
 tl-acr = { path = "crates/tl-acr" }
+tl-lmu = { path = "crates/tl-lmu" }
 tl-format = { path = "crates/tl-format" }
 tl-capture = { path = "crates/tl-capture" }
 tl-analysis = { path = "crates/tl-analysis" }

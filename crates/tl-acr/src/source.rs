@@ -228,7 +228,7 @@ impl GameSource for AcrSource {
         };
         self.maps = Some(maps);
         if self.build_id.is_none() {
-            self.build_id = Some(crate::steam::find_build_id(STEAM_APP_ID));
+            self.build_id = Some(tl_capture::steam::find_build_id(STEAM_APP_ID));
         }
         self.last_ids = [None; 2];
         self.static_recorded = false;

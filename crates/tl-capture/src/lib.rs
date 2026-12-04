@@ -21,6 +21,7 @@ mod sampler;
 pub mod session;
 pub mod source;
 pub mod status;
+pub mod steam;
 mod writer;
 
 pub use capture::{Capture, CaptureConfig};

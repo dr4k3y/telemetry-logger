@@ -2152,7 +2152,9 @@ dependencies = [
  "tl-capture",
  "tl-format",
  "tl-games",
+ "tl-lmu",
  "tl-win",
+ "windows-sys 0.59.0",
  "zerocopy",
  "zstd",
 ]
@@ -2174,6 +2176,19 @@ dependencies = [
  "tl-acr",
  "tl-analysis",
  "tl-capture",
+ "tl-lmu",
+]
+
+[[package]]
+name = "tl-lmu"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "tl-analysis",
+ "tl-capture",
+ "tl-format",
+ "tl-win",
+ "zerocopy",
 ]
 
 [[package]]

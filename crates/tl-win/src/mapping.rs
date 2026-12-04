@@ -71,6 +71,46 @@ impl SharedMapping {
         unsafe { self.view.as_ptr().add(offset).cast::<i32>().read_volatile() }
     }
 
+    /// Volatile read of a `u32` at a 4-aligned `offset`.
+    ///
+    /// # Panics
+    /// If the read would go past the mapped length or `offset` is not 4-aligned.
+    pub fn read_u32(&self, offset: usize) -> u32 {
+        self.read_i32(offset) as u32
+    }
+
+    /// Volatile read of 8 bytes at a 4-aligned `offset` as two 32-bit loads
+    /// (not atomic; fine for detecting changes).
+    pub fn read_u64(&self, offset: usize) -> u64 {
+        u64::from(self.read_u32(offset)) | (u64::from(self.read_u32(offset + 4)) << 32)
+    }
+
+    /// Copy `dst.len()` bytes starting at the 4-aligned `offset` using
+    /// volatile 32-bit loads. Not atomic with respect to the game's writes.
+    ///
+    /// # Panics
+    /// If the range goes past the mapped length or `offset` is not 4-aligned.
+    pub fn copy_range_to(&self, offset: usize, dst: &mut [u8]) {
+        assert!(
+            offset.is_multiple_of(4) && offset + dst.len() <= self.len,
+            "bad range {offset}+{}",
+            dst.len()
+        );
+        // SAFETY: bounds checked above; the page-aligned base plus a 4-aligned
+        // offset keeps the u32 loads aligned.
+        let base = unsafe { self.view.as_ptr().add(offset) };
+        let words = dst.len() / 4;
+        for i in 0..words {
+            // SAFETY: `offset + i * 4 + 4 <= len`.
+            let w = unsafe { base.add(i * 4).cast::<u32>().read_volatile() };
+            dst[i * 4..i * 4 + 4].copy_from_slice(&w.to_ne_bytes());
+        }
+        for (i, byte) in dst.iter_mut().enumerate().skip(words * 4) {
+            // SAFETY: `offset + i < offset + dst.len() <= len`.
+            *byte = unsafe { base.add(i).read_volatile() };
+        }
+    }
+
     /// Copy the whole view into `dst` using volatile 32-bit loads.
     ///
     /// The copy is not atomic with respect to the game's writes.

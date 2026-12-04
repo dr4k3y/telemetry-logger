@@ -20,6 +20,6 @@ pub use time::{qpc_frequency, qpc_now};
 pub use timer::HiResTimer;
 
 /// Encode `s` as a NUL-terminated UTF-16 string for `*W` Win32 functions.
-pub(crate) fn wide(s: &str) -> Vec<u16> {
+pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }

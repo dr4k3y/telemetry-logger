@@ -138,6 +138,8 @@ struct Viewer {
     /// `settings.game_channels` when another game is opened and on exit).
     game: Option<String>,
     channels: Vec<String>,
+    /// What the game calls a run ("Run", "Lap").
+    run_noun: &'static str,
     settings_window: SettingsWindow,
 }
 
@@ -171,6 +173,7 @@ impl Viewer {
             catalog: Vec::new(),
             game: None,
             channels: Vec::new(),
+            run_noun: "Run",
             settings_window: SettingsWindow::new(),
         };
         for (i, p) in paths.into_iter().enumerate() {
@@ -237,6 +240,7 @@ impl Viewer {
             self.game = Some(game);
         }
         self.catalog = rec.channels.clone();
+        self.run_noun = tl_games::get(rec.game()).map_or("Run", |g| g.decoder.run_noun());
     }
 
     /// Remember the ticked channels of the current game in the settings.
@@ -391,7 +395,7 @@ impl Viewer {
                         open,
                         run,
                         color,
-                        name: run_name(fi, run.index, multi),
+                        name: run_name(self.run_noun, fi, run.index, multi),
                     });
                 }
             }
@@ -542,7 +546,8 @@ impl Viewer {
         }
 
         ui.separator();
-        ui.heading("Runs");
+        let noun = self.run_noun;
+        ui.heading(format!("{noun}s"));
         if self.opens.is_empty() {
             ui.weak("Open a recording");
         }
@@ -575,12 +580,14 @@ impl Viewer {
                     let (r, _) =
                         ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
                     ui.painter().rect_filled(r, 2.0, color);
-                    let text = RichText::new(run_label(&run_name(fi, i, multi), run));
+                    let text = RichText::new(run_label(&run_name(noun, fi, i, multi), run));
                     if run.finished {
-                        ui.label(text).on_hover_text("Driven to the finish line");
+                        ui.label(text)
+                            .on_hover_text("Complete: from the start line to the finish line");
                     } else {
-                        ui.label(text.color(UNFINISHED))
-                            .on_hover_text("Did not reach the finish line (restart, exit or recording started late)");
+                        ui.label(text.color(UNFINISHED)).on_hover_text(
+                            "Incomplete: restart, exit, out lap or the recording started late",
+                        );
                     }
                 });
             }
@@ -918,11 +925,11 @@ fn run_label(name: &str, run: &Run) -> String {
 }
 
 /// "Run 2" with one recording open, "B2" (recording B, run 2) when comparing.
-fn run_name(file: usize, run: usize, multi: bool) -> String {
+fn run_name(noun: &str, file: usize, run: usize, multi: bool) -> String {
     if multi {
         format!("{}{}", file_letter(file), run + 1)
     } else {
-        format!("Run {}", run + 1)
+        format!("{noun} {}", run + 1)
     }
 }
 

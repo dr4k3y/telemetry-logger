@@ -7,12 +7,10 @@ apps:            tl-logger           tl-viewer            tl-dev (ACR tools)
                      \                   /                    |
 registry:              tl-games  (list of games)              |
                      /     |      \                           |
-game crates:     tl-acr   tl-lmu*  ...   <--------------------+
+game crates:     tl-acr   tl-lmu   ...   <--------------------+
                     |      |
 shared crates:   tl-capture   tl-analysis   tl-format   tl-win
 ```
-
-(* planned)
 
 ## Rules
 
@@ -35,10 +33,12 @@ shared crates:   tl-capture   tl-analysis   tl-format   tl-win
 
 Per-game settings are stored under `[games.<id>]` in `config.toml`; the viewer remembers ticked channels per game id.
 
-## Adding a game (e.g. Le Mans Ultimate)
+## Adding a game
 
-1. Create `crates/tl-lmu` with its layout, a `GameSource` and a `GameDecoder`; depend on shared crates only.
+1. Create `crates/tl-<game>` with its layout, a `GameSource` and a `GameDecoder`; depend on shared crates only.
 2. Add one entry to `GAMES` in `crates/tl-games/src/lib.rs`.
-3. Add `tl-lmu` to `GAME_CRATES` in `crates/tl-games/tests/architecture.rs`.
+3. Add the crate to `GAME_CRATES` in `crates/tl-games/tests/architecture.rs`.
+
+Le Mans Ultimate was added this way; the only shared change was `GameDecoder::run_noun` (with a default, so ACR stayed unchanged).
 
 Nothing in `tl-capture`, `tl-analysis`, `tl-acr`, the logger or the viewer needs to change. If the new game needs something the shared crates cannot express, extend the shared interface in a game-neutral way (with a default that keeps existing games unchanged, like `GameSource::wait_live`).

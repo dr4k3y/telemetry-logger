@@ -1,6 +1,6 @@
 [package]
 name = "tl-dev"
-description = "Developer tools: probe, snapshot, dump and diff of game shared memory"
+description = "Developer tools: probing, simulating and inspecting the games' shared memory and recordings"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,9 +11,11 @@ anyhow.workspace = true
 clap.workspace = true
 tl-acr.workspace = true
 tl-games.workspace = true
+tl-lmu.workspace = true
 tl-capture.workspace = true
 tl-format.workspace = true
 tl-win.workspace = true
+windows-sys.workspace = true
 zerocopy.workspace = true
 zstd.workspace = true
 

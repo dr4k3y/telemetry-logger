@@ -1,4 +1,5 @@
-//! Developer tools for verifying the Assetto Corsa Rally shared memory interface.
+//! Developer tools for verifying the games' shared memory interfaces
+//! (Assetto Corsa Rally, Le Mans Ultimate) and inspecting recordings.
 //!
 //! ```text
 //! tl-dev probe --seconds 60          # update rates, tearing, live values
@@ -9,9 +10,12 @@
 //! tl-dev sim                         # fake ACR for testing the logger
 //! tl-dev info recording.tlr
 //! tl-dev export recording.tlr physics out.csv
+//! tl-dev lmu-probe --seconds 60      # LMU: update rates, torn copies, data events
+//! tl-dev lmu-sim                     # fake LMU for testing the logger
 //! ```
 
 mod codec_bench;
+mod lmu;
 mod pages;
 mod probe;
 mod recording;
@@ -25,7 +29,10 @@ use clap::{Parser, Subcommand, ValueEnum};
 use tl_acr::{Names, Page};
 
 #[derive(Parser)]
-#[command(version, about = "Assetto Corsa Rally shared memory diagnostics")]
+#[command(
+    version,
+    about = "Shared memory diagnostics for ACR and LMU, recording tools"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -105,11 +112,35 @@ enum Cmd {
     Info { file: PathBuf },
     /// List the runs (restarts split runs) of a .tlr recording.
     Runs { file: PathBuf },
-    /// Export all frames of one page of a .tlr recording to CSV.
+    /// Export all frames of one page of a .tlr recording to CSV (ACR recordings).
     Export {
         file: PathBuf,
         page: PageArg,
         out: PathBuf,
+    },
+    /// LMU: measure update rates, torn copies and the data events (read-only).
+    LmuProbe {
+        #[arg(long, default_value_t = 30)]
+        seconds: u64,
+        /// Polling period in microseconds.
+        #[arg(long, default_value_t = 250)]
+        poll_us: u64,
+        /// Probe `tl-dev lmu-sim` instead of the game.
+        #[arg(long)]
+        sim: bool,
+    },
+    /// LMU: simulate the shared memory (for testing the logger without the game).
+    LmuSim {
+        /// Comma-separated steps: menu:SECS, pause:SECS, live:SECS.
+        #[arg(long, default_value = lmu::DEFAULT_SIM_SCRIPT)]
+        script: String,
+        #[arg(long, default_value_t = 100.0)]
+        telemetry_hz: f64,
+        #[arg(long, default_value_t = 5.0)]
+        scoring_hz: f64,
+        /// Repeat the script forever.
+        #[arg(long)]
+        repeat: bool,
     },
 }
 
@@ -203,6 +234,17 @@ fn main() -> Result<()> {
         Cmd::Export { file, page, out } => {
             recording::export_csv(&file, Page::from(page).name(), &out)
         }
+        Cmd::LmuProbe {
+            seconds,
+            poll_us,
+            sim,
+        } => lmu::probe(seconds, poll_us, sim),
+        Cmd::LmuSim {
+            script,
+            telemetry_hz,
+            scoring_hz,
+            repeat,
+        } => lmu::sim(&script, telemetry_hz, scoring_hz, repeat),
     }
 }
 

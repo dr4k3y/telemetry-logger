@@ -1,5 +1,5 @@
-//! Reading the game's Steam build id (stored in recordings so the decoder can
-//! pick the right layout after game updates).
+//! Reading a game's Steam build id (stored in recordings so a decoder can
+//! pick the right layout after game updates). Shared by the game sources.
 
 use std::path::PathBuf;
 

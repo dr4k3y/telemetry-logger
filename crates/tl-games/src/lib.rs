@@ -31,15 +31,35 @@ pub struct Game {
     pub polling: Option<Polling>,
 }
 
-pub static GAMES: &[Game] = &[Game {
-    id: tl_acr::GAME_ID,
-    name: "Assetto Corsa Rally",
-    decoder: &tl_acr::analysis::DECODER,
-    #[cfg(windows)]
-    source: acr_source,
-    #[cfg(windows)]
-    polling: Some(tl_acr::source::DEFAULT_POLLING),
-}];
+pub static GAMES: &[Game] = &[
+    Game {
+        id: tl_acr::GAME_ID,
+        name: "Assetto Corsa Rally",
+        decoder: &tl_acr::analysis::DECODER,
+        #[cfg(windows)]
+        source: acr_source,
+        #[cfg(windows)]
+        polling: Some(tl_acr::source::DEFAULT_POLLING),
+    },
+    Game {
+        id: tl_lmu::GAME_ID,
+        name: "Le Mans Ultimate",
+        decoder: &tl_lmu::analysis::DECODER,
+        #[cfg(windows)]
+        source: lmu_source,
+        #[cfg(windows)]
+        polling: Some(tl_lmu::source::DEFAULT_POLLING),
+    },
+];
+
+#[cfg(windows)]
+fn lmu_source(sim: bool) -> Option<Box<dyn GameSource>> {
+    Some(Box::new(if sim {
+        tl_lmu::LmuSource::simulated()
+    } else {
+        tl_lmu::LmuSource::new()
+    }))
+}
 
 #[cfg(windows)]
 fn acr_source(sim: bool) -> Option<Box<dyn GameSource>> {
@@ -90,6 +110,7 @@ mod tests {
             assert!(!g.decoder.default_channels().is_empty());
         }
         assert_eq!(name("acr"), "Assetto Corsa Rally");
+        assert_eq!(name("lmu"), "Le Mans Ultimate");
         assert_eq!(name("xyz"), "xyz");
     }
 

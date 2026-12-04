@@ -1,0 +1,20 @@
+[package]
+name = "tl-lmu"
+description = "Le Mans Ultimate: shared memory layout, capture source and recording decoder"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tl-analysis.workspace = true
+tl-format.workspace = true
+zerocopy.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tl-capture.workspace = true
+tl-win.workspace = true
+
+[lints]
+workspace = true

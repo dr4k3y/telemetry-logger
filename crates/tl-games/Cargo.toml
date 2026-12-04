@@ -10,6 +10,7 @@ publish.workspace = true
 anyhow.workspace = true
 tl-acr.workspace = true
 tl-analysis.workspace = true
+tl-lmu.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 tl-capture.workspace = true

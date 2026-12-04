@@ -18,7 +18,6 @@ pub mod layout;
 pub mod runs;
 #[cfg(windows)]
 pub mod source;
-pub mod steam;
 
 pub use analysis::AcrDecoder;
 pub use channels::page_channels;

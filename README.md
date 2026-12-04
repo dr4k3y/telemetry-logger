@@ -1,6 +1,6 @@
 # telemetry_logger
 
-Lightweight telemetry logger for sim racing games, written in Rust. Assetto Corsa Rally is supported first, Le Mans Ultimate next.
+Lightweight telemetry logger for sim racing games, written in Rust. Supports Assetto Corsa Rally and Le Mans Ultimate.
 Top priority: minimal impact on the game (CPU, RAM, I/O). Recordings store raw shared-memory frames and are analysed after driving in a dedicated viewer.
 
 ## Installing
@@ -26,10 +26,11 @@ The installer is not code-signed, so SmartScreen may warn about an unknown publi
 | `crates/tl-capture` | Capture pipeline: game source → sampler thread → writer thread, session tracking, output folder handling |
 | `crates/tl-analysis` | Game-neutral recording model for the viewer: channels, runs, lazy channel decoding, time delta, min/max decimation |
 | `crates/tl-acr` | Assetto Corsa Rally: shared memory layout (ACC 1.8 compatible), capture source, recording decoder (runs split on restarts, finish detection) |
+| `crates/tl-lmu` | Le Mans Ultimate: own bindings of `LMU_Data` (checked against the game's header), lock-free capture source, recording decoder (laps, lap distance) |
 | `crates/tl-games` | Registry of supported games: the only place the apps get game sources and decoders from |
 | `apps/tl-logger` | The logger: `tl-logger` (tray icon) and `tl-logger-cli` (same capture, status in the terminal); one capture pipeline per game |
 | `apps/tl-viewer` | Viewer (egui): runs, channel plots against distance or time, run overlays (also across recordings of the same stage), time delta, track map |
-| `apps/tl-dev` | Developer tools (ACR): `probe`, `snapshot`, `dump`, `diff`, `trace`, `sim`, `info`, `runs`, `export`, `codec-bench` |
+| `apps/tl-dev` | Developer tools: ACR `probe`, `snapshot`, `dump`, `diff`, `trace`, `sim`; LMU `lmu-probe`, `lmu-sim`; recordings `info`, `runs`, `export`, `codec-bench` |
 
 Games are kept independent of each other: see [docs/architecture.md](docs/architecture.md).
 
@@ -37,7 +38,7 @@ Games are kept independent of each other: see [docs/architecture.md](docs/archit
 
 ```powershell
 cargo build --release
-.\target\release\tl-logger.exe                                    # tray icon; waits for ACR, records automatically
+.\target\release\tl-logger.exe                                    # tray icon; waits for the games, records automatically
 .\target\release\tl-logger-cli.exe                                # the same in a terminal
 .\target\release\tl-logger-cli.exe --output-dir D:\Telemetry
 ```
@@ -46,7 +47,7 @@ The tray icon shows the state: grey = waiting for the game, yellow = game runnin
 
 All settings are edited in the viewer (Settings button); on Save the running logger is notified and reloads them at once. A changed folder applies to the next recording; changed capture settings apply once the current recording ends.
 
-Recordings go to `Documents\TelemetryLogger\ACR\` by default. Settings live in `%APPDATA%\telemetry_logger\config.toml` (edited by the viewer's Settings window; every key is optional when editing by hand):
+Recordings go to `Documents\TelemetryLogger\ACR\` and `...\LMU\` by default. Settings live in `%APPDATA%\telemetry_logger\config.toml` (edited by the viewer's Settings window; every key is optional when editing by hand):
 
 ```toml
 [output]
@@ -65,11 +66,14 @@ idle_timeout_s = 120
 enabled = true
 poll_period_us = 250          # optional; polling while waiting for the next physics step
 poll_after_frame_us = 1500    # optional; sleep after a new step (steps are rarely closer than that)
+
+[games.lmu]
+enabled = true                # polling defaults: 1000 us, 2000 us after an update
 ```
 
 Polling values left out follow the game's tuned defaults. Settings files of older versions (polling in `[capture]`) are migrated to `[games.acr]` automatically.
 
-Recording starts when a stage is loaded and the physics page is live, pauses (nothing is written) while the game is paused, and stops 5 s after returning to the menu, after 2 minutes of pause, or when the game exits. While recording, the logger uses about 1 % of one CPU core and ~8 MB of RAM; recordings take about 290 MB per hour of driving.
+ACR: recording starts when a stage is loaded and the physics page is live, pauses (nothing is written) while the game is paused, and stops 5 s after returning to the menu, after 2 minutes of pause, or when the game exits. LMU: recording starts when you drive (not at the garage monitor), pauses while the game is paused and stops 5 s after returning to the garage; each session (practice, qualifying, race) gets its own file, split into laps in the viewer. While recording, the logger uses about 1 % of one CPU core and ~8 MB of RAM; recordings take about 290 MB per hour of driving.
 
 If the output folder is unavailable (disconnected drive, no permission), recordings go to `%LOCALAPPDATA%\telemetry_logger\fallback\` and a warning is shown.
 
@@ -85,12 +89,14 @@ Also available from the tray menu (Open viewer). A restart of the stage splits t
 
 ## Testing without the game
 
-The simulator publishes under its own shared memory names (`Local\tlsim_acpmf_*`), so it can run next to the real game; `--sim` makes the logger read only those names.
+The simulators publish under their own shared memory names (`Local\tlsim_*`), so they can run next to the real games; `--sim` makes the logger read only those names.
 
 ```powershell
 .\target\release\tl-dev.exe sim                                   # fake ACR: menu, stage, pause, restart, menu, second stage
+.\target\release\tl-dev.exe lmu-sim                               # fake LMU: garage, laps with an out lap, pause, garage
 .\target\release\tl-logger-cli.exe --sim --output-dir captures\test
 .\target\release\tl-dev.exe info captures\test\ACR\<file>.tlr     # rates, missed frames, compression, events
+.\target\release\tl-dev.exe runs captures\test\LMU\<file>.tlr     # runs / laps, times, complete or not
 .\target\release\tl-dev.exe export captures\test\ACR\<file>.tlr physics physics.csv
 .\target\release\tl-dev.exe codec-bench captures\test\ACR\<file>.tlr   # compare chunk encodings
 ```
@@ -108,6 +114,17 @@ Start the game and load a stage, then run:
 ```
 
 Record the findings in [docs/acr-shared-memory.md](docs/acr-shared-memory.md).
+
+## Probing LMU
+
+Start the game (with Settings > Gameplay > Enable Plugins on), drive, then run:
+
+```powershell
+.\target\release\tl-dev.exe lmu-probe --seconds 60    # update rates, torn copies, game state, data event type
+python tools\lmu-layout-check.py                       # bindings vs the game's header (needs VS Build Tools)
+```
+
+Record the findings in [docs/lmu-shared-memory.md](docs/lmu-shared-memory.md).
 
 ## Building the installer
 
