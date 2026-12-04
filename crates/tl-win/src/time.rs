@@ -68,3 +68,22 @@ pub fn local_time() -> LocalTime {
         second: st.wSecond,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn qpc_conversions() {
+        let f = qpc_frequency();
+        assert!(f > 0);
+        assert_eq!(duration_to_qpc(Duration::from_secs(1)), f);
+        assert_eq!(duration_to_qpc(Duration::ZERO), 0);
+        assert!((qpc_to_us(f) - 1_000_000.0).abs() < 1e-6);
+        let a = qpc_now();
+        assert!(qpc_now() >= a);
+        let t = local_time();
+        assert!((1..=12).contains(&t.month) && (1..=31).contains(&t.day));
+    }
+}

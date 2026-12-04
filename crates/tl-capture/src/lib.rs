@@ -17,6 +17,7 @@ pub mod block;
 mod capture;
 pub mod events;
 pub mod output;
+pub mod process;
 mod sampler;
 pub mod session;
 pub mod source;

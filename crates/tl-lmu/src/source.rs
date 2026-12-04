@@ -15,9 +15,10 @@
 use std::io;
 use std::time::Duration;
 
+use tl_capture::process::{GameProcess, fnv1a};
 use tl_capture::{GameSource, Observation, PageDesc, Phase, Polling};
+use tl_win::SharedMapping;
 use tl_win::time::duration_to_qpc;
-use tl_win::{ProcessWatch, SharedMapping, find_process};
 use zerocopy::FromBytes;
 
 use crate::layout::{
@@ -85,8 +86,8 @@ const _: () = {
 pub struct LmuSource {
     names: Names,
     map: Option<SharedMapping>,
-    process: Option<ProcessWatch>,
-    alive_checks: u32,
+    /// Producer of the mapping (the game or the simulator) while attached.
+    process: Option<GameProcess>,
     /// `mElapsedTime` / `mCurrentET` bits of the last recorded copies.
     last_telem: Option<u64>,
     last_scoring: Option<u64>,
@@ -119,7 +120,6 @@ impl LmuSource {
             names,
             map: None,
             process: None,
-            alive_checks: 0,
             last_telem: None,
             last_scoring: None,
             player_slot: None,
@@ -205,29 +205,19 @@ fn name_bytes(buf: &[u8]) -> &[u8] {
 
 /// FNV-1a over the fields identifying a session.
 fn session_hash(track_name: &[u8], session: i32, vehicle_name: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in name_bytes(track_name)
-        .iter()
-        .chain(&[0])
-        .chain(&session.to_le_bytes())
-        .chain(name_bytes(vehicle_name))
-    {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h
+    fnv1a(
+        name_bytes(track_name)
+            .iter()
+            .chain(&[0])
+            .chain(&session.to_le_bytes())
+            .chain(name_bytes(vehicle_name)),
+    )
 }
 
 impl Default for LmuSource {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// PID published by the `tl-dev lmu-sim` simulator.
-fn simulator_pid() -> Option<u32> {
-    let map = SharedMapping::open_read(crate::SIM_PID_MAPPING, 4).ok()?;
-    u32::try_from(map.read_i32(0)).ok().filter(|&pid| pid != 0)
 }
 
 /// Map the game state to a phase.
@@ -256,15 +246,13 @@ impl GameSource for LmuSource {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e),
         };
-        self.process = match self.names {
-            Names::Game => {
-                let Some(pid) = find_process(PROCESS_NAME)? else {
-                    return Ok(false);
-                };
-                ProcessWatch::open(pid).ok()
-            }
-            Names::Simulator => simulator_pid().and_then(|pid| ProcessWatch::open(pid).ok()),
-        };
+        self.process = Some(match self.names {
+            Names::Game => match GameProcess::find(PROCESS_NAME)? {
+                Some(p) => p,
+                None => return Ok(false),
+            },
+            Names::Simulator => GameProcess::simulator(crate::SIM_PID_MAPPING),
+        });
         self.map = Some(map);
         if self.build_id.is_none() && self.names == Names::Game {
             self.build_id = Some(tl_capture::steam::find_build_id(STEAM_APP_ID));
@@ -287,15 +275,7 @@ impl GameSource for LmuSource {
     }
 
     fn alive(&mut self) -> bool {
-        match &self.process {
-            Some(p) => !p.has_exited(),
-            None if self.names == Names::Game => {
-                self.alive_checks = self.alive_checks.wrapping_add(1);
-                !self.alive_checks.is_multiple_of(5)
-                    || find_process(PROCESS_NAME).is_ok_and(|p| p.is_some())
-            }
-            None => true,
-        }
+        self.process.as_mut().is_none_or(GameProcess::alive)
     }
 
     fn observe(&mut self, now: i64) -> Observation {

@@ -86,14 +86,24 @@ impl ChannelSource {
     /// Values of `channels` for every frame of the page, in one pass.
     pub fn load(&self, channels: &[Channel]) -> Result<Vec<Vec<f32>>> {
         let mut r = Reader::open_path(&self.path)?;
-        let mut out: Vec<Vec<f32>> = channels.iter().map(|_| Vec::new()).collect();
+        // Every column gets one value per frame: allocate once.
+        let frames = self.frame_count();
+        let mut out: Vec<Vec<f32>> = channels.iter().map(|_| column(frames)).collect();
         for c in self.chunks.iter() {
             let frames = r.read_frames(c)?;
             for (ch, v) in channels.iter().zip(&mut out) {
                 v.extend((0..frames.len()).map(|i| ch.value(frames.frame(i))));
             }
         }
+        for v in &mut out {
+            v.shrink_to_fit();
+        }
         Ok(out)
+    }
+
+    /// Number of frames of the page, from the chunk headers.
+    pub fn frame_count(&self) -> usize {
+        frame_count(&self.chunks)
     }
 
     /// Page id the channels are decoded from.
@@ -153,6 +163,24 @@ impl Recording {
     pub fn channel_indices(&self, names: &[String]) -> Vec<usize> {
         names.iter().filter_map(|n| self.channel_index(n)).collect()
     }
+}
+
+/// Total frames in `chunks` according to their headers. Only a capacity
+/// hint: headers come from the file, so a chunk counts at most as many
+/// frames as its payload can hold (8-byte timestamp plus at least one byte).
+pub fn frame_count(chunks: &[ChunkRef]) -> usize {
+    chunks
+        .iter()
+        .map(|c| c.header.count.min(c.header.raw_len / 9) as usize)
+        .sum()
+}
+
+/// Empty column with room for `hint` values. The hint comes from the file:
+/// if that much memory is not available the column grows as it is filled.
+pub fn column(hint: usize) -> Vec<f32> {
+    let mut v = Vec::new();
+    let _ = v.try_reserve_exact(hint);
+    v
 }
 
 /// Game and stage of a recording: runs can only be compared when both match.

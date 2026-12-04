@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use tl_analysis::series::{interpolate, running_max};
-use tl_analysis::{ChannelSource, Columns, GameDecoder, Recording, Run};
-use tl_format::Reader;
+use tl_analysis::{ChannelSource, Columns, GameDecoder, Recording, Run, column, frame_count};
+use tl_format::{ChunkKind, ChunkRef, Reader};
 
 use crate::runs::{GfxSample, parse_clock, split_runs};
 use crate::{GAME_ID, Graphics, LAYOUT, Page, page_channels};
@@ -82,11 +82,20 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
         .iter()
         .filter_map(|n| channels.iter().position(|c| &c.name == n))
         .collect();
-    let mut preloaded: Vec<Vec<f32>> = wanted.iter().map(|_| Vec::new()).collect();
 
     let scan = r.scan()?;
+    // Capacity of everything with one value per channel-page frame.
+    let page_chunks: Vec<ChunkRef> = scan
+        .chunks
+        .iter()
+        .filter(|c| c.header.kind == ChunkKind::Frames && c.header.page == phys_id)
+        .copied()
+        .collect();
+    let n_frames = frame_count(&page_chunks);
+    let mut preloaded: Vec<Vec<f32>> = wanted.iter().map(|_| column(n_frames)).collect();
     let mut phys_chunks = Vec::new();
-    let mut frame_t = Vec::new();
+    let mut frame_t: Vec<f64> = Vec::new();
+    let _ = frame_t.try_reserve_exact(n_frames);
     let mut gfx = Vec::new();
     let mut positions = Vec::new();
     let mut events = Vec::new();
@@ -109,7 +118,7 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
 
     for c in &scan.chunks {
         match c.header.kind {
-            tl_format::ChunkKind::Frames if c.header.page == phys_id => {
+            ChunkKind::Frames if c.header.page == phys_id => {
                 let frames = r.read_frames(c)?;
                 frame_t.extend(frames.timestamps.iter().map(|&ts| header.seconds(ts)));
                 for (&ci, v) in wanted.iter().zip(&mut preloaded) {
@@ -118,7 +127,7 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
                 }
                 phys_chunks.push(*c);
             }
-            tl_format::ChunkKind::Frames if c.header.page == gfx_id => {
+            ChunkKind::Frames if c.header.page == gfx_id => {
                 let frames = r.read_frames(c)?;
                 for (ts, f) in frames.iter() {
                     let units: Vec<u16> = f[clock..clock + clock_len]
@@ -135,7 +144,7 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
                     positions.push(map_position(x_ch.value(f), z_ch.value(f)));
                 }
             }
-            tl_format::ChunkKind::Events => events.extend(r.read_events(c)?),
+            ChunkKind::Events => events.extend(r.read_events(c)?),
             _ => {}
         }
     }

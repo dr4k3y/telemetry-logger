@@ -65,7 +65,9 @@ pub struct Reader<R: Read + Seek> {
     data_start: u64,
     file_len: u64,
     version: u16,
-    decompressor: zstd::bulk::Decompressor<'static>,
+    /// Created on the first compressed payload: header-only reads (folder
+    /// listings) never allocate a zstd context.
+    decompressor: Option<zstd::bulk::Decompressor<'static>>,
 }
 
 impl Reader<BufReader<File>> {
@@ -85,7 +87,7 @@ impl<R: Read + Seek> Reader<R> {
             data_start,
             file_len,
             version,
-            decompressor: zstd::bulk::Decompressor::new()?,
+            decompressor: None,
         })
     }
 
@@ -155,7 +157,13 @@ impl<R: Read + Seek> Reader<R> {
         }
         let raw = match h.codec {
             Codec::None => stored,
-            Codec::Zstd => self.decompressor.decompress(&stored, h.raw_len as usize)?,
+            Codec::Zstd => {
+                let d = match &mut self.decompressor {
+                    Some(d) => d,
+                    slot @ None => slot.insert(zstd::bulk::Decompressor::new()?),
+                };
+                d.decompress(&stored, h.raw_len as usize)?
+            }
         };
         if raw.len() != h.raw_len as usize {
             return Err(corrupt("decompressed size mismatch"));

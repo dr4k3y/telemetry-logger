@@ -50,7 +50,11 @@ pub(crate) fn decode_frames(
     first_ts: i64,
     version: u16,
 ) -> Result<(Vec<i64>, Vec<u8>)> {
-    if page_size == 0 || raw.len() != count * (8 + page_size) {
+    // `count` and `page_size` come from the file: never let them overflow.
+    let expected = page_size
+        .checked_add(8)
+        .and_then(|per_frame| count.checked_mul(per_frame));
+    if page_size == 0 || expected != Some(raw.len()) {
         return Err(corrupt("frames payload has unexpected length"));
     }
     let (ts_bytes, frame_bytes) = raw.split_at(count * 8);
@@ -169,6 +173,14 @@ mod tests {
         let (ts, frames) = decode_frames(&raw, 4, 2, 100, 1).unwrap();
         assert_eq!(ts, [100, 105]);
         assert_eq!(frames, [1, 2, 3, 4, 9, 8, 3, 4]);
+    }
+
+    #[test]
+    fn overflowing_frame_count_is_rejected() {
+        // count * (8 + page_size) == 2^64 wraps to 0 without checked arithmetic.
+        assert!(decode_frames(&[], (1 << 33) - 8, 1 << 31, 0, 2).is_err());
+        assert!(decode_frames(&[], usize::MAX, 1, 0, 2).is_err());
+        assert!(decode_frames(&[0; 8], 0, 1, 0, 2).is_err(), "page size 0");
     }
 
     #[test]

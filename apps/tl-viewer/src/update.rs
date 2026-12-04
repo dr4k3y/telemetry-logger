@@ -2,13 +2,18 @@
 //! newer one can be downloaded and installed with one click. The installer
 //! runs silently with the previous installation's folder, mode (user or all
 //! users) and tasks; settings in %APPDATA% are not touched by it.
+//!
+//! The installer is only downloaded from this repository's releases and only
+//! run if its SHA-256 matches the digest GitHub publishes for the asset.
 
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const LATEST_URL: &str = "https://api.github.com/repos/dr4k3y/telemetry-logger/releases/latest";
@@ -20,6 +25,8 @@ pub struct Release {
     pub url: String,
     pub asset: String,
     pub asset_url: String,
+    /// SHA-256 of the installer, published by GitHub with the release.
+    pub sha256: [u8; 32],
 }
 
 #[derive(Debug, Clone)]
@@ -118,7 +125,15 @@ struct GhRelease {
 struct GhAsset {
     name: String,
     browser_download_url: String,
+    /// `sha256:<hex>`, computed by GitHub when the asset was uploaded.
+    #[serde(default)]
+    digest: Option<String>,
 }
+
+/// Installers are only ever downloaded from this repository's releases.
+const DOWNLOAD_PREFIX: &str = "https://github.com/dr4k3y/telemetry-logger/releases/download/";
+/// Upper bound for the installer download (the real one is a few MB).
+const MAX_DOWNLOAD: u64 = 256 << 20;
 
 /// The latest published release with an installer, if any.
 fn latest() -> anyhow::Result<Option<Release>> {
@@ -137,15 +152,57 @@ fn parse_release(json: &str) -> anyhow::Result<Option<Release>> {
         return Ok(None);
     }
     let version = r.tag_name.trim_start_matches('v').to_owned();
-    Ok(r.assets
+    let Some(a) = r
+        .assets
         .into_iter()
         .find(|a| a.name.starts_with("TelemetryLogger-") && a.name.ends_with("-setup.exe"))
-        .map(|a| Release {
-            version,
-            url: r.html_url,
-            asset: a.name,
-            asset_url: a.browser_download_url,
-        }))
+    else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        valid_asset_name(&a.name),
+        "unexpected installer name {:?}",
+        a.name
+    );
+    anyhow::ensure!(
+        a.browser_download_url.starts_with(DOWNLOAD_PREFIX),
+        "installer is not hosted in the project's releases: {}",
+        a.browser_download_url
+    );
+    let sha256 =
+        a.digest.as_deref().and_then(parse_sha256).ok_or_else(|| {
+            anyhow::anyhow!("release {version} has no SHA-256 digest for {}", a.name)
+        })?;
+    Ok(Some(Release {
+        version,
+        url: r.html_url,
+        asset: a.name,
+        asset_url: a.browser_download_url,
+        sha256,
+    }))
+}
+
+/// `TelemetryLogger-<version>-setup.exe` with a plain file name only (no
+/// path separators, drive or stream colons, spaces, ...).
+fn valid_asset_name(name: &str) -> bool {
+    name.len() <= 100
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        && !name.contains("..")
+}
+
+/// `sha256:<64 hex digits>` to bytes.
+fn parse_sha256(digest: &str) -> Option<[u8; 32]> {
+    let hex = digest.strip_prefix("sha256:")?;
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (o, pair) in out.iter_mut().zip(hex.as_bytes().as_chunks::<2>().0) {
+        *o = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(out)
 }
 
 /// Numeric parts of a version ("0.10.2" → [0, 10, 2]); None if not numeric.
@@ -169,23 +226,68 @@ pub fn newer(candidate: &str, current: &str) -> bool {
     }
 }
 
+/// Folder for downloaded installers (per user).
+fn update_dir() -> PathBuf {
+    std::env::temp_dir().join("telemetry_logger_update")
+}
+
+/// Download the installer of `r` and verify its SHA-256 digest. Installers
+/// from earlier updates are removed first.
 fn download(r: &Release) -> anyhow::Result<PathBuf> {
     anyhow::ensure!(
-        !r.asset.contains(['/', '\\']),
+        valid_asset_name(&r.asset),
         "unexpected installer name {}",
         r.asset
     );
-    let dir = std::env::temp_dir().join("telemetry_logger_update");
+    let dir = update_dir();
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(&r.asset);
     let part = path.with_extension("part");
     let mut resp = agent().get(&r.asset_url).call()?;
     let mut file = std::fs::File::create(&part)?;
-    std::io::copy(&mut resp.body_mut().as_reader(), &mut file)?;
-    file.sync_all()?;
+    let copied = copy_verified(
+        &mut resp.body_mut().as_reader(),
+        &mut file,
+        &r.sha256,
+        MAX_DOWNLOAD,
+    );
     drop(file);
+    if let Err(e) = copied {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
     std::fs::rename(&part, &path)?;
     Ok(path)
+}
+
+/// Copy at most `limit` bytes from `src` to `dst` (synced), failing if there
+/// is more or if the SHA-256 of the data is not `expected`.
+fn copy_verified(
+    src: &mut impl Read,
+    dst: &mut std::fs::File,
+    expected: &[u8; 32],
+    limit: u64,
+) -> anyhow::Result<()> {
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = src.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        anyhow::ensure!(total <= limit, "installer larger than {} MB", limit >> 20);
+        hasher.update(&buf[..n]);
+        dst.write_all(&buf[..n])?;
+    }
+    anyhow::ensure!(
+        hasher.finalize().as_slice() == expected,
+        "installer checksum does not match the release (corrupted or tampered download)"
+    );
+    dst.sync_all()?;
+    Ok(())
 }
 
 /// Start the installer silently (progress window only). It keeps the
@@ -214,17 +316,73 @@ mod tests {
         assert!(!newer("0.3.0-beta", "0.2.0"));
     }
 
+    const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn release_json(name: &str, url: &str, digest: Option<&str>) -> String {
+        let digest = digest.map_or(String::new(), |d| format!(r#","digest":"{d}""#));
+        format!(
+            r#"{{"tag_name":"v0.3.0","html_url":"https://example/r","draft":false,
+            "prerelease":false,"assets":[{{"name":"notes.txt","browser_download_url":"x"}},
+            {{"name":"{name}","browser_download_url":"{url}"{digest}}}]}}"#
+        )
+    }
+
+    const NAME: &str = "TelemetryLogger-0.3.0-setup.exe";
+    const URL: &str = "https://github.com/dr4k3y/telemetry-logger/releases/download/v0.3.0/TelemetryLogger-0.3.0-setup.exe";
+
     #[test]
     fn parses_release() {
-        let json = r#"{"tag_name":"v0.3.0","html_url":"https://example/r","draft":false,
-            "prerelease":false,"assets":[{"name":"notes.txt","browser_download_url":"x"},
-            {"name":"TelemetryLogger-0.3.0-setup.exe","browser_download_url":"https://example/s.exe"}]}"#;
-        let r = parse_release(json).unwrap().unwrap();
+        let json = release_json(NAME, URL, Some(DIGEST));
+        let r = parse_release(&json).unwrap().unwrap();
         assert_eq!(r.version, "0.3.0");
-        assert_eq!(r.asset, "TelemetryLogger-0.3.0-setup.exe");
-        assert_eq!(r.asset_url, "https://example/s.exe");
+        assert_eq!(r.asset, NAME);
+        assert_eq!(r.asset_url, URL);
+        assert_eq!(r.sha256[..4], [0x01, 0x23, 0x45, 0x67]);
         let pre = json.replace(r#""prerelease":false"#, r#""prerelease":true"#);
         assert_eq!(parse_release(&pre).unwrap(), None);
+    }
+
+    #[test]
+    fn rejects_unverifiable_or_foreign_installers() {
+        // No digest: cannot be verified.
+        assert!(parse_release(&release_json(NAME, URL, None)).is_err());
+        assert!(parse_release(&release_json(NAME, URL, Some("sha256:abc"))).is_err());
+        assert!(parse_release(&release_json(NAME, URL, Some("md5:0123"))).is_err());
+        // Hosted anywhere but this repository's releases.
+        for url in [
+            "https://example.com/TelemetryLogger-0.3.0-setup.exe",
+            "http://github.com/dr4k3y/telemetry-logger/releases/download/v0.3.0/x.exe",
+            "https://github.com/someone/else/releases/download/v0.3.0/x.exe",
+        ] {
+            assert!(
+                parse_release(&release_json(NAME, url, Some(DIGEST))).is_err(),
+                "{url}"
+            );
+        }
+        // Names that are not a plain file name.
+        for name in [
+            "TelemetryLogger-a:b-setup.exe",
+            "TelemetryLogger-..-setup.exe",
+            "TelemetryLogger-0 3-setup.exe",
+        ] {
+            assert!(
+                parse_release(&release_json(name, URL, Some(DIGEST))).is_err(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn download_is_verified_and_bounded() {
+        let data = b"installer bytes".to_vec();
+        let good: [u8; 32] = Sha256::digest(&data).into();
+        let path = std::env::temp_dir().join(format!("tl-viewer-verify-{}", std::process::id()));
+        let mut f = std::fs::File::create(&path).unwrap();
+        assert!(copy_verified(&mut &data[..], &mut f, &good, 1 << 20).is_ok());
+        assert!(copy_verified(&mut &data[..], &mut f, &[0; 32], 1 << 20).is_err());
+        assert!(copy_verified(&mut &data[..], &mut f, &good, 4).is_err());
+        drop(f);
+        std::fs::remove_file(path).unwrap();
     }
 
     /// Asks GitHub: `cargo test -p tl-viewer -- --ignored`.

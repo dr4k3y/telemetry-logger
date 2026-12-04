@@ -21,3 +21,14 @@ pub fn free_space(dir: &Path) -> io::Result<u64> {
     }
     Ok(available)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temp_dir_has_free_space() {
+        assert!(free_space(&std::env::temp_dir()).unwrap() > 0);
+        assert!(free_space(Path::new(r"Q:\definitely\missing\dir")).is_err());
+    }
+}

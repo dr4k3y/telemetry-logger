@@ -1,0 +1,137 @@
+//! Tests of the viewer's pure helpers on small synthetic recordings.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use eframe::egui::Color32;
+use tl_analysis::{Channel, ChannelSource, Recording, Run, ValueKind};
+use tl_format::Header;
+
+use crate::labels::{
+    channel_label, fastest_run, file_letter, file_name, format_clock, run_label, run_name,
+};
+use crate::loading::Open;
+use crate::plots::{delta_reference, frame_at, run_ranges};
+use crate::{Shown, XAxis};
+
+fn run(index: usize, frames: std::ops::Range<usize>, finished: bool, stage_time: f32) -> Run {
+    let n = frames.len();
+    Run {
+        index,
+        start: 0.0,
+        clock_zero: Some(0.0),
+        dist0: 0.0,
+        stage_time,
+        length: 1234.0,
+        finished,
+        frames,
+        pos: 0..0,
+        x_time: (0..n).map(|i| i as f64).collect::<Vec<_>>().into(),
+        x_dist: Arc::from((0..n).map(|i| i as f64 * 10.0).collect::<Vec<_>>()),
+    }
+}
+
+fn recording(runs: Vec<Run>, frames: usize) -> Recording {
+    let path = PathBuf::from("rec.tlr");
+    Recording {
+        source: ChannelSource::new(path.clone(), 0, Vec::new()),
+        path,
+        header: Header {
+            qpc_frequency: 1,
+            start_qpc: 0,
+            start_unix_ms: 0,
+            pages: Vec::new(),
+            meta: Vec::new(),
+        },
+        channels: Vec::new(),
+        frame_t: (0..frames).map(|i| i as f64).collect(),
+        pos_t: Vec::new(),
+        positions: Vec::new(),
+        runs,
+        events: Vec::new(),
+        damaged_tail: None,
+    }
+}
+
+#[test]
+fn labels() {
+    assert_eq!(format_clock(0.0), "0:00.000");
+    assert_eq!(format_clock(83.25), "1:23.250");
+    assert_eq!(run_name("Lap", 0, 2, false), "Lap 3");
+    assert_eq!(run_name("Lap", 1, 0, true), "B1");
+    assert_eq!(file_letter(27), 'B');
+    assert_eq!(file_name(&PathBuf::from(r"C:\x\a.tlr")), "a.tlr");
+    let r = run(0, 0..3, true, 61.5);
+    assert_eq!(run_label("Run 1", &r), "Run 1: 1:01.500  1.23 km");
+    let mut ch = Channel {
+        page: "p",
+        group: "g",
+        name: "speed".into(),
+        offset: 0,
+        kind: ValueKind::F32,
+        unit: "km/h",
+        scale: 1.0,
+        add: 0.0,
+    };
+    assert_eq!(channel_label(&ch), "speed [km/h]");
+    ch.unit = "";
+    assert_eq!(channel_label(&ch), "speed");
+}
+
+#[test]
+fn ranges_per_run_ignore_non_finite_values() {
+    let runs = [run(0, 0..3, false, 0.0), run(1, 3..5, false, 0.0)];
+    let values = [1.0, f32::NAN, -2.0, 5.0, f32::INFINITY];
+    assert_eq!(run_ranges(&runs, &values), [(-2.0, 1.0), (5.0, 5.0)]);
+}
+
+#[test]
+fn fastest_finished_run_is_the_reference() {
+    let a = Open::new(
+        recording(vec![run(0, 0..2, true, 90.0), run(1, 2..4, false, 10.0)], 4),
+        Vec::new(),
+    );
+    let b = Open::new(recording(vec![run(0, 0..2, true, 80.0)], 2), Vec::new());
+    let opens = [a, b];
+    assert_eq!(fastest_run(&opens), Some((1, 0)));
+
+    let shown = |o: &'static Open, r: usize| Shown {
+        open: o,
+        run: &o.rec.runs[r],
+        color: Color32::RED,
+        name: String::new(),
+    };
+    let opens: &'static [Open] = Box::leak(Box::new(opens));
+    // Unfinished first, then two finished: the faster finished one.
+    let runs = [
+        shown(&opens[0], 1),
+        shown(&opens[0], 0),
+        shown(&opens[1], 0),
+    ];
+    assert_eq!(delta_reference(&runs), Some(2));
+    // No finished run: the first one.
+    assert_eq!(delta_reference(&runs[..1]), Some(0));
+    assert_eq!(delta_reference(&[]), None);
+}
+
+#[test]
+fn cursor_maps_to_absolute_frames() {
+    let r = run(1, 10..15, false, 0.0);
+    assert_eq!(frame_at(&r, XAxis::Time, 2.2), Some(12));
+    assert_eq!(frame_at(&r, XAxis::Distance, 1000.0), Some(14));
+}
+
+#[test]
+fn decoded_channels_are_validated_and_freed() {
+    let rec = recording(vec![run(0, 0..4, false, 0.0)], 4);
+    let mut open = Open::new(rec, vec![(0, vec![1.0; 4]), (1, vec![1.0; 3])]);
+    assert!(open.data.contains_key(&0));
+    assert!(!open.data.contains_key(&1), "wrong length is rejected");
+    assert!(open.failed.contains(&1));
+    assert_eq!(open.ranges[&0], [(1.0, 1.0)]);
+
+    // Unticking frees the values and forgets the failure (retried when ticked again).
+    open.retain_channels(&HashSet::new());
+    assert!(open.data.is_empty() && open.ranges.is_empty() && open.failed.is_empty());
+}

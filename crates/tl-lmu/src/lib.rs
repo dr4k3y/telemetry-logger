@@ -31,7 +31,7 @@ pub const PROCESS_NAME: &str = "Le Mans Ultimate.exe";
 pub const STEAM_APP_ID: u32 = 2_399_420;
 
 /// Mapping in which the `tl-dev lmu-sim` simulator publishes its process id.
-pub const SIM_PID_MAPPING: &str = "Local\tlsim_lmu_pid";
+pub const SIM_PID_MAPPING: &str = "Local\\tlsim_lmu_pid";
 
 /// Which mapping name to use: the game's or the simulator's (so the
 /// simulator can run next to the real game without being mixed up).
@@ -45,7 +45,7 @@ impl Names {
     pub const fn mapping(self) -> &'static str {
         match self {
             Names::Game => "LMU_Data",
-            Names::Simulator => "Local\tlsim_LMU_Data",
+            Names::Simulator => "Local\\tlsim_LMU_Data",
         }
     }
 }
@@ -70,5 +70,18 @@ pub fn session_name(session: i32) -> &'static str {
         9 => "warm-up",
         10..=13 => "race",
         _ => "session",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simulator_names_are_in_the_local_namespace() {
+        for name in [SIM_PID_MAPPING, Names::Simulator.mapping()] {
+            assert!(name.starts_with("Local\\tlsim_"), "{name:?}");
+            assert!(!name.contains(['\t', '\n']), "{name:?}");
+        }
     }
 }

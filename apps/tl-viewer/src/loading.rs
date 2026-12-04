@@ -1,0 +1,229 @@
+//! Opening recordings and decoding channels on background threads.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use eframe::egui;
+use tl_analysis::{Channel, Columns, Recording};
+
+use crate::Viewer;
+use crate::labels::file_name;
+use crate::plots::run_ranges;
+
+pub(crate) enum Msg {
+    Opened(PathBuf, Box<Result<(Recording, Columns), String>>),
+    /// Channels (indices) requested from a recording and their values.
+    Loaded(PathBuf, Vec<usize>, Result<Vec<Vec<f32>>, String>),
+}
+
+pub(crate) struct Open {
+    pub(crate) rec: Recording,
+    /// Decoded physics channels by index into `rec.channels`.
+    pub(crate) data: HashMap<usize, Vec<f32>>,
+    /// Per channel: value range of every run, for a fixed y axis.
+    pub(crate) ranges: HashMap<usize, Vec<(f32, f32)>>,
+    pub(crate) pending: HashSet<usize>,
+    /// Channels that could not be decoded: not requested again (while ticked).
+    pub(crate) failed: HashSet<usize>,
+    /// Runs shown in the plots.
+    pub(crate) shown: Vec<bool>,
+}
+
+impl Open {
+    pub(crate) fn new(rec: Recording, cols: Columns) -> Self {
+        let mut open = Self {
+            shown: vec![true; rec.runs.len()],
+            rec,
+            data: HashMap::new(),
+            ranges: HashMap::new(),
+            pending: HashSet::new(),
+            failed: HashSet::new(),
+        };
+        for (i, v) in cols {
+            open.insert(i, v);
+        }
+        open
+    }
+
+    /// Store decoded values of channel `i`. Values that do not cover every
+    /// frame (the file changed on disk) are rejected: plots index them by frame.
+    fn insert(&mut self, i: usize, values: Vec<f32>) -> bool {
+        self.pending.remove(&i);
+        if values.len() != self.rec.frame_t.len() {
+            self.failed.insert(i);
+            return false;
+        }
+        self.ranges.insert(i, run_ranges(&self.rec.runs, &values));
+        self.data.insert(i, values);
+        true
+    }
+
+    /// Free the values of channels that are no longer ticked (`keep`); they
+    /// are decoded again when ticked again.
+    pub(crate) fn retain_channels(&mut self, keep: &HashSet<usize>) {
+        self.data.retain(|i, _| keep.contains(i));
+        self.ranges.retain(|i, _| keep.contains(i));
+        self.failed.retain(|i| keep.contains(i));
+    }
+}
+
+impl Viewer {
+    /// Open `path` alone, or with `add` next to the open recordings (same stage only).
+    pub(crate) fn open_file(&mut self, ctx: &egui::Context, path: PathBuf, add: bool) {
+        if add && self.opens.iter().any(|o| o.rec.path == path) {
+            return;
+        }
+        // Decode the channels this game shows while opening (one pass).
+        let preload = match tl_analysis::read_game(&path) {
+            Ok(game) => self.channels_of(&game),
+            Err(_) => Vec::new(), // opening reports the error
+        };
+        if !add {
+            // A file opened alone supersedes everything pending.
+            self.loading.clear();
+            self.queued.clear();
+        } else if self.loading.iter().any(|(_, a)| !a) {
+            if !self.queued.contains(&path) {
+                self.queued.push(path);
+            }
+            return;
+        }
+        self.loading.push((path.clone(), add));
+        self.error = None;
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let res = tl_games::open_recording(&path, &preload).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::Opened(path, Box::new(res)));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Start decoding ticked channels that are not loaded yet, and free the
+    /// ones that are no longer ticked.
+    pub(crate) fn request_missing(&mut self, ctx: &egui::Context) {
+        for i in 0..self.opens.len() {
+            let open = &mut self.opens[i];
+            let ticked: HashSet<usize> = open
+                .rec
+                .channel_indices(&self.channels)
+                .into_iter()
+                .collect();
+            open.retain_channels(&ticked);
+            self.request_missing_in(ctx, i);
+        }
+    }
+
+    pub(crate) fn request_missing_in(&mut self, ctx: &egui::Context, index: usize) {
+        let open = &mut self.opens[index];
+        let missing: Vec<usize> = self
+            .channels
+            .iter()
+            .filter_map(|n| open.rec.channel_index(n))
+            .filter(|i| {
+                !open.data.contains_key(i) && !open.pending.contains(i) && !open.failed.contains(i)
+            })
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        open.pending.extend(&missing);
+        let chans: Vec<Channel> = missing
+            .iter()
+            .map(|&i| open.rec.channels[i].clone())
+            .collect();
+        let (src, path, tx, ctx) = (
+            open.rec.source.clone(),
+            open.rec.path.clone(),
+            self.tx.clone(),
+            ctx.clone(),
+        );
+        std::thread::spawn(move || {
+            let res = src.load(&chans).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::Loaded(path, missing, res));
+            ctx.request_repaint();
+        });
+    }
+
+    pub(crate) fn receive(&mut self, ctx: &egui::Context) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                Msg::Opened(path, res) => {
+                    let Some(pos) = self.loading.iter().position(|(p, _)| *p == path) else {
+                        continue; // superseded by another file
+                    };
+                    let (_, add) = self.loading.remove(pos);
+                    if !add {
+                        for p in std::mem::take(&mut self.queued) {
+                            self.open_file(ctx, p, true);
+                        }
+                    }
+                    match *res {
+                        Ok((rec, cols)) => {
+                            if add {
+                                if let Err(e) = self.can_add(&rec) {
+                                    self.error = Some(e);
+                                    continue;
+                                }
+                            } else {
+                                self.opens.clear();
+                                self.set_game(&rec);
+                            }
+                            if !add {
+                                self.reset_view = true;
+                                self.view_x = None;
+                            }
+                            self.opens.push(Open::new(rec, cols));
+                        }
+                        Err(e) => self.error = Some(e),
+                    }
+                }
+                Msg::Loaded(path, channels, res) => {
+                    let Some(open) = self.opens.iter_mut().find(|o| o.rec.path == path) else {
+                        continue;
+                    };
+                    match res {
+                        Ok(cols) => {
+                            let all_ok = channels
+                                .into_iter()
+                                .zip(cols)
+                                .fold(true, |ok, (i, v)| open.insert(i, v) && ok);
+                            if !all_ok {
+                                self.error = Some(format!(
+                                    "{} changed on disk; open it again",
+                                    file_name(&path)
+                                ));
+                            }
+                        }
+                        Err(e) => {
+                            // Not requested again until unticked and ticked again.
+                            for i in channels {
+                                open.pending.remove(&i);
+                                open.failed.insert(i);
+                            }
+                            self.error = Some(e);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether `rec` can be compared with the open recordings.
+    pub(crate) fn can_add(&self, rec: &Recording) -> Result<(), String> {
+        if self.opens.iter().any(|o| o.rec.path == rec.path) {
+            return Err(format!("{} is already open", file_name(&rec.path)));
+        }
+        let Some(first) = self.opens.first() else {
+            return Ok(());
+        };
+        match (first.rec.stage(), rec.stage()) {
+            (Some(a), Some(b)) if a == b => Ok(()),
+            (a, b) => Err(format!(
+                "Only runs of the same stage can be compared: {} is {}, the open recording is {}",
+                file_name(&rec.path),
+                b.as_deref().unwrap_or("an unknown stage"),
+                a.as_deref().unwrap_or("an unknown stage"),
+            )),
+        }
+    }
+}

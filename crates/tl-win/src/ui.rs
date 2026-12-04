@@ -8,7 +8,9 @@ use std::ptr::null_mut;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, HANDLE,
+};
 use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, GetCurrentThreadId, INFINITE, OpenEventW,
     SetEvent, WaitForSingleObject,
@@ -195,7 +197,7 @@ impl NamedEvent {
         let h = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
         if h.is_null() {
             let e = io::Error::last_os_error();
-            return if e.raw_os_error() == Some(2) {
+            return if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) {
                 Ok(false)
             } else {
                 Err(e)

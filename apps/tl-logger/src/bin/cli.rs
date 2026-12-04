@@ -15,10 +15,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use clap::Parser;
+use tl_capture::CaptureState;
 use tl_capture::status::Notify;
-use tl_capture::{CaptureState, StatusSnapshot};
-use tl_games::Game;
 use tl_logger::captures::Captures;
+use tl_logger::report::Statuses;
 use tl_logger::{Config, report};
 
 #[derive(Parser)]
@@ -120,20 +120,13 @@ fn main() -> Result<()> {
 
 /// Print what changed in each game's status; with several games watched,
 /// lines are prefixed with the game id.
-fn print_changes(old: &[(&Game, StatusSnapshot)], new: &[(&Game, StatusSnapshot)]) {
+fn print_changes(old: &Statuses, new: &Statuses) {
     let several = new.len() > 1;
-    for (game, s) in new {
-        let before = old
-            .iter()
-            .find(|(g, _)| g.id == game.id)
-            .map(|(_, s)| s.clone())
-            .unwrap_or_default();
-        for line in report::changes(&before, s) {
-            if several {
-                println!("{}: {line}", game.id);
-            } else {
-                println!("{line}");
-            }
+    for (game, line) in report::changes_by_game(old, new) {
+        if several {
+            println!("{}: {line}", game.id);
+        } else {
+            println!("{line}");
         }
     }
 }

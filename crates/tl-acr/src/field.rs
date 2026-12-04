@@ -146,3 +146,51 @@ macro_rules! shm_struct {
 }
 
 pub(crate) use shm_struct;
+
+#[cfg(test)]
+mod tests {
+    use zerocopy::{FromZeros, IntoBytes};
+
+    use super::*;
+    use crate::{Physics, Static};
+
+    fn field(fields: &[FieldDesc], name: &str) -> FieldDesc {
+        *fields.iter().find(|f| f.name == name).unwrap()
+    }
+
+    #[test]
+    fn formats_scalars_arrays_and_strings() {
+        let mut p = Physics::new_zeroed();
+        p.gear = 3;
+        p.gas = 0.5;
+        p.wheel_load = [1.0, 2.0, 3.0, 4.5];
+        let raw = p.as_bytes();
+        assert_eq!(field(Physics::FIELDS, "gear").format(raw), "3");
+        assert_eq!(field(Physics::FIELDS, "gas").format(raw), "0.5");
+        let load = field(Physics::FIELDS, "wheel_load");
+        assert_eq!((load.count, load.byte_len()), (4, 16));
+        assert_eq!(load.bytes(raw).len(), 16);
+        assert_eq!(load.format(raw), "[1, 2, 3, 4.5]");
+
+        let mut s = Static::new_zeroed();
+        for (d, c) in s.track.iter_mut().zip("Sanremo".encode_utf16()) {
+            *d = c;
+        }
+        let track = field(Static::FIELDS, "track");
+        assert_eq!(track.kind, FieldKind::WChar);
+        assert_eq!(track.format(s.as_bytes()), "\"Sanremo\"");
+    }
+
+    #[test]
+    fn fields_tile_the_page_without_gaps() {
+        for page in crate::Page::ALL {
+            let fields = page.fields();
+            let mut end = 0;
+            for f in fields {
+                assert_eq!(f.offset, end, "{} in {}", f.name, page.name());
+                end = f.offset + f.byte_len();
+            }
+            assert_eq!(end, page.size(), "{}", page.name());
+        }
+    }
+}

@@ -177,7 +177,15 @@ impl Config {
             std::fs::create_dir_all(dir)?;
         }
         let text = toml::to_string_pretty(self)?;
-        std::fs::write(path, text).with_context(|| format!("cannot write {}", path.display()))
+        // Write a temporary file and rename it over the old one: the logger
+        // and the viewer never read a half-written file, and a crash keeps
+        // the previous settings.
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, text).with_context(|| format!("cannot write {}", tmp.display()))?;
+        std::fs::rename(&tmp, path).with_context(|| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("cannot replace {}", path.display())
+        })
     }
 
     pub fn output_config(&self) -> OutputConfig {
@@ -226,6 +234,11 @@ mod tests {
         c.capture.zstd_level = 3;
         c.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), c);
+        // Saving again replaces the file and leaves no temporary file behind.
+        c.capture.zstd_level = 4;
+        c.save(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), c);
+        assert!(!path.with_extension("toml.tmp").exists());
         let _ = std::fs::remove_file(path);
     }
 

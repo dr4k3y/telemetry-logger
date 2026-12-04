@@ -90,3 +90,31 @@ pub fn most_relevant<'a>(
     };
     statuses.iter().max_by_key(|(_, s)| rank(s))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(state: CaptureState) -> StatusSnapshot {
+        StatusSnapshot {
+            state,
+            ..StatusSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn recording_beats_running_beats_waiting() {
+        let (acr, lmu) = (tl_games::get("acr").unwrap(), tl_games::get("lmu").unwrap());
+        assert!(most_relevant(&[]).is_none());
+        let all = [
+            (acr, status(CaptureState::Waiting)),
+            (lmu, status(CaptureState::Attached)),
+        ];
+        assert_eq!(most_relevant(&all).unwrap().0.id, "lmu");
+        let all = [
+            (acr, status(CaptureState::Recording)),
+            (lmu, status(CaptureState::Attached)),
+        ];
+        assert_eq!(most_relevant(&all).unwrap().0.id, "acr");
+    }
+}

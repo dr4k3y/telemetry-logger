@@ -31,6 +31,8 @@ shared crates:   tl-capture   tl-analysis   tl-format   tl-win
 | `tl_analysis::GameDecoder` | game | viewer | which page has the channels, channel names/units/conversions, timeline, map position (`[east, north]`), splitting into runs (rally stage attempts, circuit laps), finish detection, default channels |
 | entry in `tl_games::GAMES` | registry | both | id, name, source constructor, default polling |
 
+Game-neutral helpers for sources live in `tl_capture::process`: `GameProcess` (watch the game or simulator process to notice when it exits), `simulator_pid` and `fnv1a` (session keys).
+
 Per-game settings are stored under `[games.<id>]` in `config.toml`; the viewer remembers ticked channels per game id.
 
 ## Adding a game

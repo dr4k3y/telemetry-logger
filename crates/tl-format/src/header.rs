@@ -46,7 +46,8 @@ impl Header {
 
     /// Convert a QPC timestamp to seconds since the start of the recording.
     pub fn seconds(&self, ts: i64) -> f64 {
-        (ts - self.start_qpc) as f64 / self.qpc_frequency as f64
+        // Wrapping: timestamps come from the file and must not overflow.
+        ts.wrapping_sub(self.start_qpc) as f64 / self.qpc_frequency as f64
     }
 
     pub(crate) fn write_to(&self, out: &mut impl Write) -> Result<u64> {

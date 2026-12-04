@@ -64,7 +64,7 @@ impl SharedMapping {
     /// If the read would go past the mapped length or `offset` is not 4-aligned.
     pub fn read_i32(&self, offset: usize) -> i32 {
         assert!(
-            offset.is_multiple_of(4) && offset + 4 <= self.len,
+            offset.is_multiple_of(4) && in_bounds(offset, 4, self.len),
             "bad i32 offset {offset}"
         );
         // SAFETY: bounds and alignment checked above (the view base is page-aligned).
@@ -92,7 +92,7 @@ impl SharedMapping {
     /// If the range goes past the mapped length or `offset` is not 4-aligned.
     pub fn copy_range_to(&self, offset: usize, dst: &mut [u8]) {
         assert!(
-            offset.is_multiple_of(4) && offset + dst.len() <= self.len,
+            offset.is_multiple_of(4) && in_bounds(offset, dst.len(), self.len),
             "bad range {offset}+{}",
             dst.len()
         );
@@ -154,6 +154,11 @@ impl SharedMapping {
             }
         }
     }
+}
+
+/// `offset..offset + len` lies within `0..total` (without overflowing).
+fn in_bounds(offset: usize, len: usize, total: usize) -> bool {
+    offset.checked_add(len).is_some_and(|end| end <= total)
 }
 
 /// Result of [`SharedMapping::copy_consistent`].
@@ -236,7 +241,10 @@ impl OwnedMapping {
     /// # Panics
     /// If the write would go past the end of the mapping.
     pub fn write(&mut self, offset: usize, src: &[u8]) {
-        assert!(offset + src.len() <= self.len, "write out of bounds");
+        assert!(
+            in_bounds(offset, src.len(), self.len),
+            "write out of bounds"
+        );
         // SAFETY: bounds checked; `src` cannot overlap our private view.
         unsafe {
             std::ptr::copy_nonoverlapping(src.as_ptr(), self.view.as_ptr().add(offset), src.len())
@@ -249,7 +257,7 @@ impl OwnedMapping {
     /// If out of bounds or not 4-aligned.
     pub fn write_i32(&mut self, offset: usize, v: i32) {
         assert!(
-            offset.is_multiple_of(4) && offset + 4 <= self.len,
+            offset.is_multiple_of(4) && in_bounds(offset, 4, self.len),
             "bad i32 offset {offset}"
         );
         // SAFETY: bounds and alignment checked (page-aligned base).
@@ -272,5 +280,90 @@ impl Drop for OwnedMapping {
             });
             CloseHandle(self.handle);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair(tag: &str, len: usize) -> (OwnedMapping, SharedMapping) {
+        let name = format!("Local\tl_win_test_{tag}_{}", std::process::id());
+        let owned = OwnedMapping::create(&name, len).unwrap();
+        let shared = SharedMapping::open_read(&name, len).unwrap();
+        (owned, shared)
+    }
+
+    #[test]
+    fn reads_what_the_owner_writes() {
+        let (mut w, r) = pair("rw", 64);
+        assert_eq!(r.len(), 64);
+        w.write(8, &[1, 2, 3, 4, 5, 6, 7]);
+        w.write_i32(0, -5);
+        w.write_i32(60, 0x0102_0304);
+        assert_eq!(r.read_i32(0), -5);
+        assert_eq!(r.read_u32(60), 0x0102_0304);
+        assert_eq!(r.read_u64(8), u64::from_le_bytes([1, 2, 3, 4, 5, 6, 7, 0]));
+
+        let mut part = [0u8; 7];
+        r.copy_range_to(8, &mut part);
+        assert_eq!(part, [1, 2, 3, 4, 5, 6, 7]);
+
+        let mut all = vec![0u8; 64];
+        let outcome = r.copy_consistent(0, &mut all, 2);
+        assert_eq!(
+            outcome,
+            CopyOutcome {
+                torn: 0,
+                clean: true
+            }
+        );
+        assert_eq!(&all[8..15], &part);
+    }
+
+    #[test]
+    fn second_owner_and_missing_mapping_are_errors() {
+        let (_w, _r) = pair("dup", 16);
+        let name = format!("Local\tl_win_test_dup_{}", std::process::id());
+        let e = OwnedMapping::create(&name, 16).err().unwrap();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        let missing = format!("Local\tl_win_test_missing_{}", std::process::id());
+        let e = SharedMapping::open_read(&missing, 16).err().unwrap();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    #[should_panic(expected = "bad i32 offset")]
+    fn read_past_the_end_panics() {
+        let (_w, r) = pair("end", 16);
+        r.read_i32(16);
+    }
+
+    #[test]
+    #[should_panic(expected = "bad i32 offset")]
+    fn overflowing_offset_panics() {
+        let (_w, r) = pair("overflow", 16);
+        r.read_i32(usize::MAX - 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "bad range")]
+    fn overflowing_range_panics() {
+        let (_w, r) = pair("range", 16);
+        r.copy_range_to(usize::MAX - 3, &mut [0u8; 8]);
+    }
+
+    #[test]
+    #[should_panic(expected = "write out of bounds")]
+    fn overflowing_write_panics() {
+        let (mut w, _r) = pair("write", 16);
+        w.write(usize::MAX, &[1, 2]);
+    }
+
+    #[test]
+    fn bounds() {
+        assert!(in_bounds(0, 16, 16));
+        assert!(!in_bounds(1, 16, 16));
+        assert!(!in_bounds(usize::MAX, 1, usize::MAX));
     }
 }

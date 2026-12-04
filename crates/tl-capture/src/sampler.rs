@@ -373,3 +373,52 @@ fn flush(slot: &mut Option<FrameBlock>, tx: &SyncSender<Msg>, dropped: &mut u64)
         Err(_) => {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::sync_channel;
+
+    use super::*;
+
+    fn block_with(frames: usize) -> FrameBlock {
+        let mut b = FrameBlock::new();
+        b.reset(3, 8);
+        for i in 0..frames {
+            b.push_with(i as i64, |_| true);
+        }
+        b
+    }
+
+    #[test]
+    fn flush_hands_full_blocks_to_the_writer() {
+        let (tx, rx) = sync_channel(1);
+        let mut slot = Some(block_with(5));
+        let mut dropped = 0;
+        flush(&mut slot, &tx, &mut dropped);
+        assert!(slot.is_none());
+        assert_eq!(dropped, 0);
+        assert!(matches!(rx.try_recv(), Ok(Msg::Frames(b)) if b.len() == 5));
+    }
+
+    #[test]
+    fn flush_with_a_full_queue_drops_frames_and_keeps_the_block() {
+        let (tx, _rx) = sync_channel(1);
+        tx.send(Msg::Shutdown).unwrap();
+        let mut slot = Some(block_with(5));
+        let mut dropped = 0;
+        flush(&mut slot, &tx, &mut dropped);
+        assert_eq!(dropped, 5);
+        let b = slot.expect("block kept for reuse");
+        assert!(b.is_empty());
+        assert_eq!((b.page, b.page_size), (3, 8));
+    }
+
+    #[test]
+    fn empty_blocks_are_not_sent() {
+        let (tx, rx) = sync_channel(1);
+        let mut slot = Some(block_with(0));
+        flush(&mut slot, &tx, &mut 0);
+        assert!(slot.is_some());
+        assert!(rx.try_recv().is_err());
+    }
+}

@@ -276,9 +276,15 @@ impl App {
             if let Some(c) = &self.captures {
                 c.set_auto_record(on);
             }
-            // Persist it, so the viewer's settings show the same state.
+            // Persist it, so the viewer's settings show the same state. Start
+            // from the file, not our copy: the viewer may have saved other
+            // settings we have not reloaded yet.
             self.config.capture.auto_record = on;
-            if let Err(e) = self.config.save(&self.config_path) {
+            let saved = Config::load(&self.config_path).and_then(|mut c| {
+                c.capture.auto_record = on;
+                c.save(&self.config_path)
+            });
+            if let Err(e) = saved {
                 self.log.line(&format!("cannot save settings: {e:#}"));
             }
         } else if id == it.open_log.id() {
@@ -342,17 +348,9 @@ impl App {
 
     /// Log what changed in each game's status (lines prefixed with the game id).
     fn log_changes(&mut self, all: &[(&'static Game, StatusSnapshot)]) {
-        for (game, new) in all {
-            let old = self
-                .last
-                .iter()
-                .find(|(g, _)| g.id == game.id)
-                .map(|(_, s)| s.clone())
-                .unwrap_or_default();
-            for line in report::changes(&old, new) {
-                self.log
-                    .line(&format!("{}: {}", game.id, line.trim_start()));
-            }
+        for (game, line) in report::changes_by_game(&self.last, all) {
+            self.log
+                .line(&format!("{}: {}", game.id, line.trim_start()));
         }
         self.last = all.to_vec();
     }
@@ -504,4 +502,59 @@ fn viewer_exe() -> Option<PathBuf> {
         .ok()?
         .with_file_name("tl-viewer.exe");
     exe.is_file().then_some(exe)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncates_on_characters() {
+        assert_eq!(truncate("short", 10), "short");
+        assert_eq!(truncate("ąęśćżźółń-abc", 8), "ąęśćż...");
+        assert_eq!(
+            truncate(&"x".repeat(200), TOOLTIP_MAX).chars().count(),
+            TOOLTIP_MAX
+        );
+    }
+
+    #[test]
+    fn status_lines() {
+        let acr = tl_games::get("acr");
+        let mut s = StatusSnapshot {
+            state: CaptureState::Waiting,
+            auto_record: true,
+            ..StatusSnapshot::default()
+        };
+        assert_eq!(
+            status_text(None, &s, &[]),
+            "No game enabled in the settings"
+        );
+        assert_eq!(status_text(None, &s, &["A", "B"]), "Waiting for A, B");
+        s.state = CaptureState::Recording;
+        s.phase = Some(Phase::Paused);
+        s.bytes_written = 1_500_000;
+        s.dropped_frames = 3;
+        assert_eq!(
+            status_text(acr, &s, &[]),
+            "Recording Assetto Corsa Rally (paused, nothing written): 1.5 MB, 3 frames dropped"
+        );
+        s.state = CaptureState::Attached;
+        s.auto_record = false;
+        assert_eq!(
+            status_text(acr, &s, &[]),
+            "Assetto Corsa Rally running, automatic recording off"
+        );
+    }
+
+    #[test]
+    fn auto_record_and_output_do_not_restart_capture() {
+        let a = Config::default();
+        let mut b = a.clone();
+        b.capture.auto_record = !a.capture.auto_record;
+        b.output.dir = "elsewhere".into();
+        assert!(capture_params(&a) == capture_params(&b));
+        b.capture.zstd_level = 5;
+        assert!(capture_params(&a) != capture_params(&b));
+    }
 }

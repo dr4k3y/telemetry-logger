@@ -3,9 +3,10 @@
 use std::io;
 use std::time::Duration;
 
+use tl_capture::process::{GameProcess, fnv1a};
 use tl_capture::{GameSource, Observation, PageDesc, Phase, Polling};
+use tl_win::SharedMapping;
 use tl_win::time::duration_to_qpc;
-use tl_win::{ProcessWatch, SharedMapping, find_process};
 use zerocopy::{FromZeros, IntoBytes};
 
 use crate::{
@@ -83,9 +84,9 @@ impl Maps {
 
 pub struct AcrSource {
     names: Names,
-    alive_checks: u32,
     maps: Option<Maps>,
-    process: Option<ProcessWatch>,
+    /// Producer of the mappings (the game or the simulator) while attached.
+    process: Option<GameProcess>,
     /// Last copied packet id of physics and graphics.
     last_ids: [Option<i32>; 2],
     static_page: Static,
@@ -112,7 +113,6 @@ impl AcrSource {
     fn with_names(names: Names) -> Self {
         Self {
             names,
-            alive_checks: 0,
             maps: None,
             process: None,
             last_ids: [None; 2],
@@ -148,30 +148,18 @@ impl Default for AcrSource {
     }
 }
 
-/// PID published by the `tl-dev sim` simulator.
-fn simulator_pid() -> Option<u32> {
-    let map = SharedMapping::open_read(crate::SIM_PID_MAPPING, 4).ok()?;
-    u32::try_from(map.read_i32(0)).ok().filter(|&pid| pid != 0)
-}
-
 /// Identity of the loaded car and stage; `None` while the page is empty (menu).
 fn session_key(s: &Static) -> Option<u64> {
     if s.car_model[0] == 0 && s.track[0] == 0 {
         return None;
     }
-    // FNV-1a over the identifying fields.
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in s
-        .car_model
-        .as_bytes()
-        .iter()
-        .chain(s.track.as_bytes())
-        .chain(s.track_configuration.as_bytes())
-    {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    Some(h)
+    Some(fnv1a(
+        s.car_model
+            .as_bytes()
+            .iter()
+            .chain(s.track.as_bytes())
+            .chain(s.track_configuration.as_bytes()),
+    ))
 }
 
 /// Map the game state to a phase.
@@ -214,18 +202,14 @@ impl GameSource for AcrSource {
         };
         // Watch the producer process so we notice when it exits: our open
         // handles keep the mappings alive after that, frozen.
-        self.process = match self.names {
-            Names::Game => {
-                // The same names are used by AC1/ACC: require acr.exe.
-                let Some(pid) = find_process(PROCESS_NAME)? else {
-                    return Ok(false);
-                };
-                // May fail, e.g. if the game runs elevated; `alive` then
-                // falls back to an occasional process-list scan.
-                ProcessWatch::open(pid).ok()
-            }
-            Names::Simulator => simulator_pid().and_then(|pid| ProcessWatch::open(pid).ok()),
-        };
+        self.process = Some(match self.names {
+            // The same names are used by AC1/ACC: require acr.exe.
+            Names::Game => match GameProcess::find(PROCESS_NAME)? {
+                Some(p) => p,
+                None => return Ok(false),
+            },
+            Names::Simulator => GameProcess::simulator(crate::SIM_PID_MAPPING),
+        });
         self.maps = Some(maps);
         if self.build_id.is_none() {
             self.build_id = Some(tl_capture::steam::find_build_id(STEAM_APP_ID));
@@ -249,17 +233,7 @@ impl GameSource for AcrSource {
     fn alive(&mut self) -> bool {
         // Our handle keeps the mapping alive after the game exits, so the
         // process is the only reliable signal.
-        match &self.process {
-            Some(p) => !p.has_exited(),
-            None if self.names == Names::Game => {
-                // No SYNCHRONIZE handle: scan the process list, but only
-                // every 5th call (~5 s), since a scan costs real CPU time.
-                self.alive_checks = self.alive_checks.wrapping_add(1);
-                !self.alive_checks.is_multiple_of(5)
-                    || find_process(PROCESS_NAME).is_ok_and(|p| p.is_some())
-            }
-            None => true,
-        }
+        self.process.as_mut().is_none_or(GameProcess::alive)
     }
 
     fn observe(&mut self, now: i64) -> Observation {

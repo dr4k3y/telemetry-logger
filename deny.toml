@@ -1,0 +1,11 @@
+# cargo-deny configuration. CI runs `cargo deny check advisories`: a
+# dependency with a known security advisory (RustSec) fails the build.
+
+[graph]
+# The programs only ship for Windows.
+targets = ["x86_64-pc-windows-msvc"]
+
+[advisories]
+# Advisories accepted on purpose, each with a reason:
+# { id = "RUSTSEC-YYYY-NNNN", reason = "..." }
+ignore = []

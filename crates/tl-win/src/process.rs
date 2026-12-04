@@ -78,3 +78,38 @@ impl Drop for ProcessWatch {
         unsafe { CloseHandle(self.handle) };
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn own_exe_name() -> String {
+        std::env::current_exe()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[test]
+    fn finds_the_current_process() {
+        let pid = find_process(&own_exe_name().to_uppercase()).unwrap();
+        assert!(pid.is_some(), "case-insensitive lookup of our own exe");
+        assert_eq!(find_process("no-such-process-tl.exe").unwrap(), None);
+    }
+
+    #[test]
+    fn watch_sees_a_running_and_an_exited_process() {
+        let me = ProcessWatch::open(std::process::id()).unwrap();
+        assert!(!me.has_exited());
+
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/C", "exit 0"])
+            .spawn()
+            .unwrap();
+        let watch = ProcessWatch::open(child.id()).unwrap();
+        child.wait().unwrap();
+        assert!(watch.has_exited());
+    }
+}

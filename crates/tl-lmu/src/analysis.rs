@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use core::mem::{offset_of, size_of};
-use tl_analysis::{ChannelSource, Columns, GameDecoder, Recording, Run};
-use tl_format::{ChunkKind, Reader};
+use tl_analysis::{ChannelSource, Columns, GameDecoder, Recording, Run, column, frame_count};
+use tl_format::{ChunkKind, ChunkRef, Reader};
 
 use crate::channels::telemetry_channels;
 use crate::laps::{ScoringSample, TelemSample, split_laps};
@@ -96,7 +96,6 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
         .iter()
         .filter_map(|n| channels.iter().position(|c| &c.name == n))
         .collect();
-    let mut preloaded: Vec<Vec<f32>> = wanted.iter().map(|_| Vec::new()).collect();
 
     let (et_o, lap_o, start_o, pos_o) = (
         offset_of!(Telemetry, elapsed_time),
@@ -108,8 +107,18 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
     let track_len_o = offset_of!(Scoring, lap_dist);
 
     let scan = r.scan()?;
+    // Capacity of everything with one value per channel-page frame.
+    let page_chunks: Vec<ChunkRef> = scan
+        .chunks
+        .iter()
+        .filter(|c| c.header.kind == ChunkKind::Frames && c.header.page == telem_id)
+        .copied()
+        .collect();
+    let n_frames = frame_count(&page_chunks);
+    let mut preloaded: Vec<Vec<f32>> = wanted.iter().map(|_| column(n_frames)).collect();
     let mut chunks = Vec::new();
-    let mut frame_t = Vec::new();
+    let mut frame_t: Vec<f64> = Vec::new();
+    let _ = frame_t.try_reserve_exact(n_frames);
     let mut telem = Vec::new();
     let mut positions = Vec::new();
     let mut scoring = Vec::new();

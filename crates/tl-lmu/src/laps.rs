@@ -180,7 +180,8 @@ pub fn split_laps(telem: &[TelemSample], scoring: &[ScoringSample]) -> Vec<Lap> 
     for i in 0..laps.len().saturating_sub(1) {
         let next_start = laps[i + 1].lap_start_et;
         let lap = &laps[i];
-        let follows = laps[i + 1].lap == lap.lap + 1 && next_start > lap.lap_start_et;
+        let follows =
+            lap.lap.checked_add(1) == Some(laps[i + 1].lap) && next_start > lap.lap_start_et;
         let ended = telem[lap.frames.end - 1].et <= next_start + LAP_JOIN_S;
         let started = telem[lap.frames.start].et - lap.lap_start_et <= START_COVERED_S;
         let from_line = track_length <= 0.0

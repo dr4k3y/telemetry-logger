@@ -61,8 +61,10 @@ impl HiResTimer {
 
     /// Block the current thread for `dur`.
     pub fn sleep(&self, dur: Duration) -> io::Result<()> {
-        // Negative due time = relative, in 100 ns units.
-        let due: i64 = -((dur.as_nanos() / 100).max(1) as i64);
+        // Negative due time = relative, in 100 ns units (at least one unit;
+        // clamped so a huge duration cannot wrap into an absolute time).
+        let units = (dur.as_nanos() / 100).clamp(1, i64::MAX as u128) as i64;
+        let due = -units;
         // SAFETY: `self.handle` is a valid timer handle; no completion routine.
         let ok = unsafe { SetWaitableTimer(self.handle, &due, 0, None, std::ptr::null(), 0) };
         if ok == 0 {
@@ -81,5 +83,31 @@ impl Drop for HiResTimer {
     fn drop(&mut self) {
         // SAFETY: handle created in `new` and released exactly once.
         unsafe { CloseHandle(self.handle) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn sleeps_at_least_the_requested_time() {
+        let t = HiResTimer::new().unwrap();
+        for d in [
+            Duration::ZERO,
+            Duration::from_micros(500),
+            Duration::from_millis(5),
+        ] {
+            let start = Instant::now();
+            t.sleep(d).unwrap();
+            // Waitable timers may fire up to one timer tick early on old systems.
+            let slack = if t.is_high_resolution() {
+                Duration::from_micros(100)
+            } else {
+                Duration::from_millis(16)
+            };
+            assert!(start.elapsed() + slack >= d, "{d:?}");
+        }
     }
 }
