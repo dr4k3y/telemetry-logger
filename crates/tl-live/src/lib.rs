@@ -1,0 +1,16 @@
+//! Game-neutral live timing for the in-game overlay.
+//!
+//! Each game crate implements [`LiveSource`]: it reads a few values from the
+//! game's shared memory and tells where the current run (stage attempt, lap)
+//! is: its time and its distance on the same axis as
+//! [`tl_analysis::Run::x_dist`]. [`DeltaTracker`] turns that into the time
+//! delta against the fastest known run ([`RefLap`]): the best run of the
+//! session or one from a saved recording, whichever is faster.
+
+pub mod delta;
+pub mod reference;
+pub mod source;
+
+pub use delta::{DeltaTracker, DeltaView, RefSource, SavedRef};
+pub use reference::{RefLap, best_finished_run};
+pub use source::{Completed, LiveSource, LiveState, RunProgress};

@@ -1,14 +1,26 @@
 //! Settings window: edits the logger configuration (the same file the tray
-//! logger reads) and tells a running logger to reload it.
+//! logger and the overlay read) and tells them to reload it. Two tabs:
+//! General (recording) and Overlays (in-game overlays).
 
 use std::path::PathBuf;
+use std::process::Command;
 
 use eframe::egui::{self, Color32, RichText};
 use tl_capture::output::check_writable;
 use tl_logger::Config;
+use tl_logger::overlay_process::overlay_exe;
+use tl_win::ui::NamedEvent;
+
+use crate::overlays_tab::{self, Action, OverlaysTab};
 
 /// Width of the label column, the same in every section.
-const LABEL_WIDTH: f32 = 170.0;
+pub(crate) const LABEL_WIDTH: f32 = 170.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    General,
+    Overlays,
+}
 
 pub struct SettingsWindow {
     open: bool,
@@ -16,6 +28,8 @@ pub struct SettingsWindow {
     draft: Config,
     dir_text: String,
     message: Option<(bool, String)>,
+    tab: Tab,
+    overlays: OverlaysTab,
 }
 
 /// What the window did this frame.
@@ -36,6 +50,8 @@ impl SettingsWindow {
             draft: Config::default(),
             dir_text: String::new(),
             message: None,
+            tab: Tab::General,
+            overlays: OverlaysTab::new(),
         }
     }
 
@@ -49,7 +65,19 @@ impl SettingsWindow {
                 self.message = Some((true, format!("{e:#}\nShowing the defaults.")));
             }
         }
+        self.overlays.refresh();
         self.open = true;
+    }
+
+    /// Open the Overlays tab with `path` chosen as the reference recording
+    /// (saved only with Save).
+    pub fn open_overlay_reference(&mut self, path: PathBuf) {
+        self.open();
+        self.tab = Tab::Overlays;
+        let d = &mut self.draft.overlays.delta;
+        d.reference = tl_logger::overlay_config::ReferenceMode::File;
+        d.reference_file = Some(path);
+        self.message = Some((false, "Reference chosen; Save to use it.".into()));
     }
 
     fn set_draft(&mut self, c: Config) {
@@ -74,6 +102,131 @@ impl SettingsWindow {
     }
 
     fn contents(&mut self, ui: &mut egui::Ui, close: &mut bool) -> Outcome {
+        ui.horizontal(|ui| {
+            ui.selectable_value(
+                &mut self.tab,
+                Tab::General,
+                RichText::new("General").strong(),
+            );
+            ui.selectable_value(
+                &mut self.tab,
+                Tab::Overlays,
+                RichText::new("Overlays").strong(),
+            );
+        });
+        ui.separator();
+        let mut outcome = Outcome::None;
+        match self.tab {
+            Tab::General => self.general(ui),
+            Tab::Overlays => {
+                let dir = self.recordings_dir();
+                let action = egui::ScrollArea::vertical()
+                    .max_height(640.0)
+                    .show(ui, |ui| {
+                        self.overlays
+                            .show(ui, &mut self.draft.overlays.delta, &self.path, &dir)
+                    })
+                    .inner;
+                match action {
+                    Action::None => {}
+                    Action::SaveAndPreview => {
+                        outcome = self.save();
+                        if matches!(outcome, Outcome::Saved { .. }) {
+                            self.show_overlay(tl_logger::OVERLAY_PREVIEW_EVENT, "--preview");
+                        }
+                    }
+                    Action::ToggleEdit => self.toggle_edit(),
+                }
+            }
+        }
+
+        ui.separator();
+        ui.horizontal(|ui| {
+            // The window stays open after saving so the confirmation is visible.
+            if ui.button(RichText::new("Save").strong()).clicked() {
+                outcome = self.save();
+            }
+            if ui.button("Close").clicked() {
+                *close = true;
+            }
+            if ui
+                .button("Defaults")
+                .on_hover_text("Fill in the default values of this tab (not saved yet)")
+                .clicked()
+            {
+                match self.tab {
+                    Tab::General => {
+                        let keep_dir = self.dir_text.clone();
+                        let overlays = self.draft.overlays.clone();
+                        self.set_draft(Config::default());
+                        self.dir_text = keep_dir;
+                        self.draft.overlays = overlays;
+                    }
+                    Tab::Overlays => overlays_tab::defaults(&mut self.draft),
+                }
+                self.message = None;
+            }
+        });
+        if let Some((error, text)) = &self.message {
+            let color = if *error {
+                Color32::LIGHT_RED
+            } else {
+                Color32::LIGHT_GREEN
+            };
+            ui.colored_label(color, text);
+        }
+        ui.small(format!("Settings file: {}", self.path.display()));
+        outcome
+    }
+
+    /// Folder with the recordings (as typed, or the saved one).
+    fn recordings_dir(&self) -> PathBuf {
+        let typed = PathBuf::from(self.dir_text.trim());
+        if typed.as_os_str().is_empty() {
+            self.draft.output.dir.clone()
+        } else {
+            typed
+        }
+    }
+
+    /// Ask a running overlay to do something (`event`), or start one for it
+    /// (`arg`) if none is running.
+    fn show_overlay(&mut self, event: &str, arg: &str) {
+        match NamedEvent::signal(event) {
+            Ok(true) => {}
+            _ => match overlay_exe() {
+                Some(exe) => {
+                    if let Err(e) = Command::new(exe)
+                        .arg(arg)
+                        .arg("--config")
+                        .arg(&self.path)
+                        .spawn()
+                    {
+                        self.message = Some((true, format!("Cannot start the overlay: {e}")));
+                    }
+                }
+                None => {
+                    self.message = Some((true, "tl-overlay.exe is not installed.".into()));
+                }
+            },
+        }
+    }
+
+    fn toggle_edit(&mut self) {
+        if self.overlays.is_editing() {
+            let _ = NamedEvent::signal(tl_logger::OVERLAY_EDIT_END_EVENT);
+            self.overlays.set_editing(false);
+        } else {
+            self.show_overlay(tl_logger::OVERLAY_EDIT_EVENT, "--edit");
+            self.overlays.set_editing(true);
+            self.message = Some((
+                false,
+                "Drag the overlay with the mouse; Ctrl + wheel changes its size.".into(),
+            ));
+        }
+    }
+
+    fn general(&mut self, ui: &mut egui::Ui) {
         let d = &mut self.draft;
         ui.heading("Recordings");
         egui::Grid::new("settings_output")
@@ -211,38 +364,6 @@ impl SettingsWindow {
                     });
             }
         });
-
-        ui.separator();
-        let mut outcome = Outcome::None;
-        ui.horizontal(|ui| {
-            // The window stays open after saving so the confirmation is visible.
-            if ui.button(RichText::new("Save").strong()).clicked() {
-                outcome = self.save();
-            }
-            if ui.button("Close").clicked() {
-                *close = true;
-            }
-            if ui
-                .button("Defaults")
-                .on_hover_text("Fill in the default values (not saved yet)")
-                .clicked()
-            {
-                let keep_dir = self.dir_text.clone();
-                self.set_draft(Config::default());
-                self.dir_text = keep_dir;
-                self.message = None;
-            }
-        });
-        if let Some((error, text)) = &self.message {
-            let color = if *error {
-                Color32::LIGHT_RED
-            } else {
-                Color32::LIGHT_GREEN
-            };
-            ui.colored_label(color, text);
-        }
-        ui.small(format!("Settings file: {}", self.path.display()));
-        outcome
     }
 
     fn save(&mut self) -> Outcome {
@@ -257,6 +378,11 @@ impl SettingsWindow {
         }
         if self.draft.output.file_name_template.trim().is_empty() {
             self.message = Some((true, "The file name must not be empty.".into()));
+            return Outcome::None;
+        }
+        if let Err(e) = overlays_tab::validate(&self.draft.overlays.delta) {
+            self.tab = Tab::Overlays;
+            self.message = Some((true, e));
             return Outcome::None;
         }
         let old = Config::load(&self.path)

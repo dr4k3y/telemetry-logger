@@ -53,26 +53,26 @@ const PAGES: &[PageDesc] = &[
 ];
 
 /// How often the static page is re-read to detect a new car or stage.
-const STATIC_CHECK: Duration = Duration::from_secs(1);
+pub(crate) const STATIC_CHECK: Duration = Duration::from_secs(1);
 /// Retries of a torn copy before accepting it.
 const MAX_RETRIES: u32 = 2;
 
 /// Physics fields that are never zero while driving (Kelvin temperatures).
 /// ACR zeroes the whole physics page while the game is paused.
-const LIVENESS_OFFSETS: [usize; 3] = [
+pub(crate) const LIVENESS_OFFSETS: [usize; 3] = [
     core::mem::offset_of!(Physics, air_temp),
     core::mem::offset_of!(Physics, water_temp),
     core::mem::offset_of!(Physics, tyre_core_temperature),
 ];
 
-struct Maps {
-    physics: SharedMapping,
-    graphics: SharedMapping,
-    statics: SharedMapping,
+pub(crate) struct Maps {
+    pub(crate) physics: SharedMapping,
+    pub(crate) graphics: SharedMapping,
+    pub(crate) statics: SharedMapping,
 }
 
 impl Maps {
-    fn open(names: Names) -> io::Result<Self> {
+    pub(crate) fn open(names: Names) -> io::Result<Self> {
         let open = |p: Page| SharedMapping::open_read(p.mapping_name_for(names), p.size());
         Ok(Self {
             physics: open(Page::Physics)?,
@@ -149,7 +149,7 @@ impl Default for AcrSource {
 }
 
 /// Identity of the loaded car and stage; `None` while the page is empty (menu).
-fn session_key(s: &Static) -> Option<u64> {
+pub(crate) fn session_key(s: &Static) -> Option<u64> {
     if s.car_model[0] == 0 && s.track[0] == 0 {
         return None;
     }
@@ -172,7 +172,7 @@ fn session_key(s: &Static) -> Option<u64> {
 /// - driving: stage loaded and physics filled with real values.
 ///
 /// Real ACC-style status values are still honoured in case a future build sets them.
-fn phase(status: i32, stage_loaded: bool, physics_zeroed: bool) -> Phase {
+pub(crate) fn phase(status: i32, stage_loaded: bool, physics_zeroed: bool) -> Phase {
     match Status::from(status) {
         Status::Live => Phase::Live,
         Status::Pause => Phase::Paused,

@@ -12,9 +12,13 @@ pub mod channels;
 pub mod laps;
 pub mod layout;
 #[cfg(windows)]
+pub mod live;
+#[cfg(windows)]
 pub mod source;
 
 pub use analysis::LmuDecoder;
+#[cfg(windows)]
+pub use live::LmuLive;
 #[cfg(windows)]
 pub use source::LmuSource;
 

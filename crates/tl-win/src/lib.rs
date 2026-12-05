@@ -7,6 +7,7 @@
 
 pub mod disk;
 pub mod mapping;
+pub mod overlay;
 pub mod process;
 pub mod registry;
 pub mod thread;

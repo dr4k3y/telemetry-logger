@@ -82,10 +82,12 @@ impl Car {
         (PIT_EXIT + self.driven) % TRACK_LENGTH
     }
 
-    /// Speed (m/s) varies around the lap: three slow corners.
+    /// Speed (m/s) varies around the lap: three slow corners. Laps differ in
+    /// pace by up to 1.5 %, so lap times (and the overlay's delta) change.
     fn speed(&self) -> f64 {
         let a = self.lap_dist() / TRACK_LENGTH * TAU;
-        60.0 + 25.0 * (3.0 * a).cos()
+        let pace = 1.0 + 0.01 * (f64::from(self.lap.rem_euclid(4)) - 1.5);
+        (60.0 + 25.0 * (3.0 * a).cos()) * pace
     }
 
     fn advance(&mut self, dt: f64) {

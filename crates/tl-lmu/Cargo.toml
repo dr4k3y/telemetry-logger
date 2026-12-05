@@ -10,6 +10,7 @@ publish.workspace = true
 anyhow.workspace = true
 tl-analysis.workspace = true
 tl-format.workspace = true
+tl-live.workspace = true
 zerocopy.workspace = true
 
 [target.'cfg(windows)'.dependencies]

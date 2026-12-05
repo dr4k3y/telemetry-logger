@@ -15,6 +15,8 @@ pub mod analysis;
 pub mod channels;
 pub mod field;
 pub mod layout;
+#[cfg(windows)]
+pub mod live;
 pub mod runs;
 #[cfg(windows)]
 pub mod source;
@@ -23,6 +25,8 @@ pub use analysis::AcrDecoder;
 pub use channels::page_channels;
 pub use field::{FieldDesc, FieldKind};
 pub use layout::{Graphics, Physics, Static};
+#[cfg(windows)]
+pub use live::AcrLive;
 #[cfg(windows)]
 pub use source::AcrSource;
 

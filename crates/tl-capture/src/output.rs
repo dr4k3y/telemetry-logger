@@ -65,6 +65,12 @@ impl OutputConfig {
         }
     }
 
+    /// Folder the recordings of `game` are written to (not checked; a
+    /// recording may have gone to the fallback folder instead).
+    pub fn recordings_dir(&self, game: &str) -> PathBuf {
+        self.game_dir(&self.dir, game)
+    }
+
     /// Pick and validate the folder for a new recording of `game`.
     pub fn resolve_dir(&self, game: &str) -> io::Result<ResolvedDir> {
         let primary = self.game_dir(&self.dir, game);

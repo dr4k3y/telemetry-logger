@@ -14,7 +14,7 @@ impl Viewer {
             if ui
                 .button("Settings")
                 .on_hover_text(
-                    "Logger settings: recordings folder, file names, automatic recording",
+                    "Logger settings: recordings folder, file names, automatic recording, in-game overlay",
                 )
                 .clicked()
             {
@@ -161,6 +161,7 @@ Click to check again."
         self.game_selector(ui);
         let filter = self.settings.game_filter.clone();
         let mut clicked = None;
+        let mut reference = None;
         let stage = self.stage();
         egui::ScrollArea::vertical()
             .id_salt("files")
@@ -205,18 +206,24 @@ Click to check again."
                             f.stage.as_deref().unwrap_or("unknown stage"),
                             f.path.display()
                         );
-                        if ui
-                            .selectable_label(current, text)
-                            .on_hover_text(hover)
-                            .clicked()
-                        {
+                        let label = ui.selectable_label(current, text).on_hover_text(hover);
+                        if label.clicked() {
                             clicked = Some((f.path.clone(), false));
                         }
+                        label.context_menu(|ui| {
+                            if ui.button("Use as overlay reference").clicked() {
+                                reference = Some(f.path.clone());
+                                ui.close();
+                            }
+                        });
                     });
                 }
             });
         if let Some((p, add)) = clicked {
             self.open_file(ui.ctx(), p, add);
+        }
+        if let Some(p) = reference {
+            self.settings_window.open_overlay_reference(p);
         }
 
         ui.separator();

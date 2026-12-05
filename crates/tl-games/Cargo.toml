@@ -14,6 +14,7 @@ tl-lmu.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 tl-capture.workspace = true
+tl-live.workspace = true
 
 [lints]
 workspace = true

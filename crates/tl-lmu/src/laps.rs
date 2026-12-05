@@ -67,26 +67,77 @@ const LAP_JOIN_S: f64 = 0.05;
 /// garage, so an out lap from a pit box just past the line is not complete.
 const START_COVERED_S: f64 = 0.5;
 
-/// Distance along the track unwrapped across the finish line (adds the
-/// track length whenever the distance drops by more than half a lap).
-fn unwrapped_distance(scoring: &[ScoringSample]) -> Vec<f64> {
-    let mut out = Vec::with_capacity(scoring.len());
-    let mut offset = 0.0;
-    let mut prev: Option<f64> = None;
-    for s in scoring {
-        if let Some(p) = prev
-            && s.track_length > 0.0
+/// Unwraps the distance along the track across the finish line, one scoring
+/// sample at a time (adds the track length whenever the distance drops by
+/// more than half a lap).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Unwrapper {
+    offset: f64,
+    prev: Option<f64>,
+}
+
+impl Unwrapper {
+    pub fn push(&mut self, lap_dist: f64, track_length: f64) -> f64 {
+        if let Some(p) = self.prev
+            && track_length > 0.0
         {
-            if s.lap_dist < p - s.track_length / 2.0 {
-                offset += s.track_length;
-            } else if s.lap_dist > p + s.track_length / 2.0 {
-                offset -= s.track_length; // backwards across the line
+            if lap_dist < p - track_length / 2.0 {
+                self.offset += track_length;
+            } else if lap_dist > p + track_length / 2.0 {
+                self.offset -= track_length; // backwards across the line
             }
         }
-        prev = Some(s.lap_dist);
-        out.push(s.lap_dist + offset);
+        self.prev = Some(lap_dist);
+        lap_dist + self.offset
     }
-    out
+}
+
+/// Distance along the track unwrapped across the finish line.
+fn unwrapped_distance(scoring: &[ScoringSample]) -> Vec<f64> {
+    let mut u = Unwrapper::default();
+    scoring
+        .iter()
+        .map(|s| u.push(s.lap_dist, s.track_length))
+        .collect()
+}
+
+/// Whole laps before a lap that starts at unwrapped distance `d0`. A lap
+/// that starts at the line may begin a little before it (scoring is only
+/// ~5 Hz); an out lap starts anywhere and keeps its distance from the line.
+fn lap_base(d0: f64, track_length: f64) -> f64 {
+    if track_length > 0.0 && d0.is_finite() {
+        let laps = d0 / track_length;
+        if laps.fract() > 1.0 - LINE_TOLERANCE {
+            laps.ceil() * track_length
+        } else {
+            laps.floor() * track_length
+        }
+    } else {
+        d0
+    }
+}
+
+/// Whether a lap counts as complete: the next lap follows it directly, it
+/// was recorded from its start, started at the line and reached it again.
+#[allow(clippy::too_many_arguments)]
+fn is_complete(
+    lap: i32,
+    lap_start_et: f64,
+    first_et: f64,
+    last_et: f64,
+    first_dist: Option<f64>,
+    last_dist: Option<f64>,
+    next_lap: i32,
+    next_start: f64,
+    track_length: f64,
+) -> bool {
+    let follows = lap.checked_add(1) == Some(next_lap) && next_start > lap_start_et;
+    let ended = last_et <= next_start + LAP_JOIN_S;
+    let started = first_et - lap_start_et <= START_COVERED_S;
+    let from_line = track_length <= 0.0
+        || (first_dist.is_some_and(|d| d < LINE_TOLERANCE * track_length)
+            && last_dist.is_some_and(|d| d > (1.0 - LINE_TOLERANCE) * track_length));
+    follows && ended && started && from_line
 }
 
 /// Split telemetry into laps and compute their distance and time axes.
@@ -138,20 +189,7 @@ pub fn split_laps(telem: &[TelemSample], scoring: &[ScoringSample]) -> Vec<Lap> 
                 .map(|s| s.et - first.lap_start_et)
                 .collect();
             // Distance from the line: subtract the whole laps before the start.
-            let d0 = dist[frames.start];
-            let base = if track_length > 0.0 && d0.is_finite() {
-                // Whole laps before the start. A lap that starts at the line
-                // may begin a little before it (scoring is only ~5 Hz); an
-                // out lap starts anywhere and keeps its distance from the line.
-                let laps = d0 / track_length;
-                if laps.fract() > 1.0 - LINE_TOLERANCE {
-                    laps.ceil() * track_length
-                } else {
-                    laps.floor() * track_length
-                }
-            } else {
-                d0
-            };
+            let base = lap_base(dist[frames.start], track_length);
             let mut max = 0.0f64;
             let x_dist: Vec<f64> = dist[frames.clone()]
                 .iter()
@@ -180,20 +218,17 @@ pub fn split_laps(telem: &[TelemSample], scoring: &[ScoringSample]) -> Vec<Lap> 
     for i in 0..laps.len().saturating_sub(1) {
         let next_start = laps[i + 1].lap_start_et;
         let lap = &laps[i];
-        let follows =
-            lap.lap.checked_add(1) == Some(laps[i + 1].lap) && next_start > lap.lap_start_et;
-        let ended = telem[lap.frames.end - 1].et <= next_start + LAP_JOIN_S;
-        let started = telem[lap.frames.start].et - lap.lap_start_et <= START_COVERED_S;
-        let from_line = track_length <= 0.0
-            || (lap
-                .x_dist
-                .first()
-                .is_some_and(|&d| d < LINE_TOLERANCE * track_length)
-                && lap
-                    .x_dist
-                    .last()
-                    .is_some_and(|&d| d > (1.0 - LINE_TOLERANCE) * track_length));
-        if follows && ended && started && from_line {
+        if is_complete(
+            lap.lap,
+            lap.lap_start_et,
+            telem[lap.frames.start].et,
+            telem[lap.frames.end - 1].et,
+            lap.x_dist.first().copied(),
+            lap.x_dist.last().copied(),
+            laps[i + 1].lap,
+            next_start,
+            track_length,
+        ) {
             let time = next_start - lap.lap_start_et;
             laps[i].complete = true;
             laps[i].time = time;
@@ -202,9 +237,124 @@ pub fn split_laps(telem: &[TelemSample], scoring: &[ScoringSample]) -> Vec<Lap> 
     laps
 }
 
+/// Where the current lap is, after one more telemetry sample.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LapStep {
+    /// Changes with every new lap.
+    pub id: u64,
+    /// Time since the lap started (s).
+    pub time: f64,
+    /// Distance from the line (m, never decreasing): the decoder's `x_dist`.
+    pub dist: f64,
+    /// Lap time of the previous lap, reported once when the next one starts
+    /// right after it and the previous one counts as complete.
+    pub completed: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LiveLap {
+    lap: i32,
+    lap_start_et: f64,
+    first_et: f64,
+    last_et: f64,
+    base: f64,
+    first_dist: Option<f64>,
+    max_dist: f64,
+}
+
+/// [`split_laps`] one telemetry sample at a time, for live timing: the same
+/// lap boundaries, distance axis and rules for complete laps.
+#[derive(Debug, Default)]
+pub struct LapTracker {
+    id: u64,
+    lap: Option<LiveLap>,
+}
+
+impl LapTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Add a telemetry sample; `dist` is the unwrapped distance along the
+    /// track at that moment ([`Unwrapper`], NaN if unknown).
+    pub fn push(&mut self, s: TelemSample, dist: f64, track_length: f64) -> LapStep {
+        let mut completed = None;
+        let new_lap = self.lap.is_none_or(|l| {
+            s.lap != l.lap || s.lap_start_et != l.lap_start_et || s.et < l.last_et - ET_RESET_S
+        });
+        if new_lap {
+            if let Some(l) = self.lap
+                && is_complete(
+                    l.lap,
+                    l.lap_start_et,
+                    l.first_et,
+                    l.last_et,
+                    l.first_dist,
+                    Some(l.max_dist),
+                    s.lap,
+                    s.lap_start_et,
+                    track_length,
+                )
+            {
+                completed = Some(s.lap_start_et - l.lap_start_et);
+            }
+            if self.lap.is_some() {
+                self.id += 1;
+            }
+            self.lap = Some(LiveLap {
+                lap: s.lap,
+                lap_start_et: s.lap_start_et,
+                first_et: s.et,
+                last_et: s.et,
+                base: lap_base(dist, track_length),
+                first_dist: None,
+                max_dist: 0.0,
+            });
+        }
+        let l = self.lap.as_mut().expect("set above");
+        l.last_et = s.et;
+        if dist.is_finite() && l.base.is_finite() {
+            l.max_dist = l.max_dist.max(dist - l.base);
+        }
+        l.first_dist.get_or_insert(l.max_dist);
+        LapStep {
+            id: self.id,
+            time: s.et - l.lap_start_et,
+            dist: l.max_dist,
+            completed,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_tracker_matches_split_laps() {
+        let (telem, scoring) = session();
+        let laps = split_laps(&telem, &scoring);
+        let mut t = LapTracker::new();
+        let steps: Vec<LapStep> = telem
+            .iter()
+            .map(|&s| t.push(s, 400.0 + 50.0 * s.t, 1000.0))
+            .collect();
+        for (i, lap) in laps.iter().enumerate() {
+            let ids: Vec<u64> = steps[lap.frames.clone()].iter().map(|x| x.id).collect();
+            assert!(ids.iter().all(|&id| id == i as u64));
+            let x = &steps[lap.frames.clone()];
+            assert!((x[0].dist - lap.x_dist[0]).abs() < 1.0);
+            assert!((x.last().unwrap().dist - lap.x_dist.last().unwrap()).abs() < 1.0);
+        }
+        let done: Vec<(u64, f64)> = steps
+            .iter()
+            .filter_map(|x| x.completed.map(|c| (x.id, c)))
+            .collect();
+        // Only the full lap: reported when the next one starts.
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].0, 2);
+        assert!((done[0].1 - laps[1].time).abs() < 1e-9);
+    }
 
     /// Three laps of a 1000 m track at 50 m/s (20 s each), telemetry at
     /// 10 Hz, scoring at 2 Hz; the first lap starts from the pits at 400 m.

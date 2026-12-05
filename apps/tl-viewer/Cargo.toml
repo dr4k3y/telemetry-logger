@@ -17,7 +17,9 @@ sha2 = "0.10"
 tl-analysis.workspace = true
 tl-capture.workspace = true
 tl-games.workspace = true
+tl-live.workspace = true
 tl-logger = { path = "../tl-logger" }
+tl-win.workspace = true
 ureq = { version = "3.5.2", default-features = false, features = ["native-tls", "json"] }
 
 [dev-dependencies]

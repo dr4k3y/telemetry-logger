@@ -14,6 +14,7 @@ use tl_games::Game;
 use tl_logger::applog::AppLog;
 use tl_logger::captures::{Captures, most_relevant};
 use tl_logger::config::{CaptureSection, GameSection};
+use tl_logger::overlay_process::OverlayProcess;
 use tl_logger::{Config, INSTANCE_MUTEX, QUIT_EVENT, SETTINGS_CHANGED_EVENT, report};
 use tl_win::ui::{
     LoopEvent, MessageKind, NamedEvent, SingleInstance, ThreadTimer, Waker, message_box,
@@ -80,6 +81,8 @@ struct App {
     settings_changed: Arc<AtomicBool>,
     /// Set when `tl-logger --quit` (the installer) asked to exit.
     quit: Arc<AtomicBool>,
+    /// The overlay program, while an overlay is switched on.
+    overlay: Option<OverlayProcess>,
 }
 
 /// `--quit`: signal the running logger and wait until it released its
@@ -101,20 +104,9 @@ fn quit_running() -> Result<()> {
     )
 }
 
-/// Thread blocked on a named event (costs nothing): sets `flag` and wakes the
-/// message loop every time the event is signalled. Ends with the process.
+/// Sets `flag` and wakes the message loop every time the event is signalled.
 fn watch_event(name: &str, flag: Arc<AtomicBool>, waker: Waker) -> Result<()> {
-    let event = NamedEvent::create(name).with_context(|| format!("cannot create event {name}"))?;
-    std::thread::Builder::new()
-        .name("tl-event-watch".into())
-        .spawn(move || {
-            loop {
-                event.wait();
-                flag.store(true, Ordering::Release);
-                waker.wake();
-            }
-        })?;
-    Ok(())
+    NamedEvent::watch(name, flag, waker).with_context(|| format!("cannot create event {name}"))
 }
 
 pub fn run(args: Args) -> Result<()> {
@@ -205,13 +197,18 @@ pub fn run(args: Args) -> Result<()> {
         restart_pending: false,
         settings_changed,
         quit,
+        overlay: None,
     };
     app.start_capture()?;
+    app.update_overlay();
     app.refresh();
 
     run_message_loop(&waker, |event| app.handle(event));
 
     app.log.line("exiting");
+    if let Some(o) = app.overlay.take() {
+        o.stop();
+    }
     if let Some(c) = app.captures.take() {
         let s = c.shutdown();
         app.log_changes(&s);
@@ -402,6 +399,8 @@ impl App {
         if let Some(c) = &self.captures {
             c.set_output(&self.config, None);
         }
+        // The overlay reloads its own settings; only start or stop it here.
+        self.update_overlay();
         if self.config.capture.auto_record != old.capture.auto_record {
             self.items
                 .auto_record
@@ -420,6 +419,28 @@ impl App {
             } else {
                 self.restart_capture();
             }
+        }
+    }
+
+    /// Run the overlay program exactly while an overlay is switched on.
+    fn update_overlay(&mut self) {
+        let wanted = self.config.overlays.any_enabled();
+        if !wanted {
+            if let Some(o) = self.overlay.take() {
+                self.log.line("overlay stopped");
+                o.stop();
+            }
+            return;
+        }
+        if self.overlay.as_mut().is_some_and(OverlayProcess::running) {
+            return;
+        }
+        match OverlayProcess::start(&self.config_path, self.sim) {
+            Ok(o) => {
+                self.log.line("overlay started");
+                self.overlay = Some(o);
+            }
+            Err(e) => self.log.line(&format!("cannot start the overlay: {e:#}")),
         }
     }
 
@@ -554,6 +575,9 @@ mod tests {
         b.capture.auto_record = !a.capture.auto_record;
         b.output.dir = "elsewhere".into();
         assert!(capture_params(&a) == capture_params(&b));
+        b.overlays.delta.enabled = true;
+        b.overlays.delta.scale = 2.0;
+        assert!(capture_params(&a) == capture_params(&b), "overlays");
         b.capture.zstd_level = 5;
         assert!(capture_params(&a) != capture_params(&b));
     }

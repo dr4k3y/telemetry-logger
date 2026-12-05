@@ -185,12 +185,17 @@ pub fn column(hint: usize) -> Vec<f32> {
 
 /// Game and stage of a recording: runs can only be compared when both match.
 fn stage_key(header: &Header) -> Option<String> {
-    let track = header.meta(tl_format::meta::TRACK)?.trim();
-    if track.is_empty() {
-        return None;
-    }
-    let game = header.meta(tl_format::meta::GAME).unwrap_or("");
-    Some(format!("{game}: {track}"))
+    stage_key_of(
+        header.meta(tl_format::meta::GAME).unwrap_or(""),
+        header.meta(tl_format::meta::TRACK)?,
+    )
+}
+
+/// Stage identity of game `game` on track `track` (`None` without a track
+/// name), the same as [`Recording::stage`] of its recordings.
+pub fn stage_key_of(game: &str, track: &str) -> Option<String> {
+    let track = track.trim();
+    (!track.is_empty()).then(|| format!("{game}: {track}"))
 }
 
 /// Game id and stage of a recording, read from its header only.

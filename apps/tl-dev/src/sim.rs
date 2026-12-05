@@ -7,7 +7,9 @@
 //!   only the `current_time` string is filled (not `i_current_time`),
 //! - pause: the physics counter keeps running but the page is zeroed, graphics stops,
 //! - menu: the static page is cleared and nothing updates,
-//! - restart: packet counters and stage time/distance start over.
+//! - restart: packet counters and stage time/distance start over,
+//! - finish: the stage clock stops while the car rolls on and graphics keep
+//!   coming (how the decoder and the overlay recognise the finish line).
 
 use std::time::Duration;
 
@@ -26,17 +28,31 @@ enum Step {
     /// Pause for the given time, then restart the stage.
     Restart(f64),
     Replay(f64),
+    /// Drive for `secs`; `pace` scales the speed (1.05 = 5 % faster).
     Live {
         stage: String,
         secs: f64,
+        pace: f64,
+    },
+    /// Drive `length` metres of the stage at `pace`, cross the finish line
+    /// and roll on for a few seconds with the clock stopped.
+    Run {
+        stage: String,
+        length: f64,
+        pace: f64,
     },
 }
+
+/// Rolling on after the finish line (more than the decoder's 2 s).
+const FINISH_ROLL_S: f64 = 3.0;
 
 impl Step {
     fn secs(&self) -> f64 {
         match self {
             Step::Menu(s) | Step::Pause(s) | Step::Restart(s) | Step::Replay(s) => *s,
             Step::Live { secs, .. } => *secs,
+            // Ends at the finish line, see `run`.
+            Step::Run { .. } => f64::INFINITY,
         }
     }
 }
@@ -58,9 +74,25 @@ fn parse_script(script: &str) -> Result<Vec<Step>> {
                 ["live", stage, s] => Step::Live {
                     stage: stage.to_string(),
                     secs: secs(s)?,
+                    pace: 1.0,
+                },
+                ["live", stage, s, pace] => Step::Live {
+                    stage: stage.to_string(),
+                    secs: secs(s)?,
+                    pace: secs(pace)?,
+                },
+                ["run", stage, len] => Step::Run {
+                    stage: stage.to_string(),
+                    length: secs(len)?,
+                    pace: 1.0,
+                },
+                ["run", stage, len, pace] => Step::Run {
+                    stage: stage.to_string(),
+                    length: secs(len)?,
+                    pace: secs(pace)?,
                 },
                 _ => bail!(
-                    "bad script step {item:?} (menu:S, pause:S, restart:S, replay:S, live:STAGE:S)"
+                    "bad script step {item:?} (menu:S, pause:S, restart:S, replay:S, live:STAGE:S[:PACE], run:STAGE:METRES[:PACE])"
                 ),
             })
         })
@@ -86,8 +118,12 @@ struct Game {
     statics: Static,
     /// Fill `status`/`i_current_time` like ACC instead of leaving them at 0.
     acc_status: bool,
-    /// Seconds driven on the current stage.
+    /// Stage clock (s); stops at the finish line.
     stage_time: f64,
+    /// Seconds driven on the current stage (drives the speed profile).
+    drive_time: f64,
+    clock_running: bool,
+    pace: f64,
     distance: f64,
 }
 
@@ -116,6 +152,9 @@ impl Game {
             statics: Static::new_zeroed(),
             acc_status,
             stage_time: 0.0,
+            drive_time: 0.0,
+            clock_running: true,
+            pace: 1.0,
             distance: 0.0,
         })
     }
@@ -140,6 +179,8 @@ impl Game {
 
     fn restart_stage(&mut self) {
         self.stage_time = 0.0;
+        self.drive_time = 0.0;
+        self.clock_running = true;
         self.distance = 0.0;
         self.physics.packet_id = 0;
         self.graphics.packet_id = 0;
@@ -154,9 +195,12 @@ impl Game {
 
     /// One physics step of `dt` seconds while driving.
     fn step_physics(&mut self, dt: f64) {
-        self.stage_time += dt;
-        let t = self.stage_time;
-        let speed = 80.0 + 40.0 * (t / 5.0).sin();
+        if self.clock_running {
+            self.stage_time += dt;
+        }
+        self.drive_time += dt;
+        let t = self.drive_time;
+        let speed = (80.0 + 40.0 * (t / 5.0).sin()) * self.pace;
         self.distance += speed / 3.6 * dt;
 
         let p = &mut self.physics;
@@ -240,16 +284,32 @@ pub fn run(
                     game.load_stage(None);
                     game.step_paused();
                 }
-                Step::Live { stage, .. } if game.loaded_stage() != *stage => {
-                    game.load_stage(Some(stage));
+                Step::Live { stage, pace, .. } | Step::Run { stage, pace, .. } => {
+                    if game.loaded_stage() != *stage {
+                        game.load_stage(Some(stage));
+                    }
+                    game.pace = *pace;
                 }
                 _ => {}
             }
-            let end = qpc_now() + (step.secs() * freq as f64) as i64;
+            let mut finish_at: Option<i64> = None;
+            let end = qpc_now().saturating_add((step.secs() * freq as f64) as i64);
             let mut next = qpc_now();
             let mut n: u64 = 0;
-            while qpc_now() < end {
+            while qpc_now() < end && finish_at.is_none_or(|t| qpc_now() < t) {
                 match step {
+                    Step::Run { length, .. } => {
+                        game.step_physics(dt);
+                        if finish_at.is_none() && game.distance >= *length {
+                            // Finish line: the clock stops, the car rolls on.
+                            game.clock_running = false;
+                            finish_at = Some(qpc_now() + (FINISH_ROLL_S * freq as f64) as i64);
+                            println!("    finished in {:.3} s", game.stage_time);
+                        }
+                        if n.is_multiple_of(graphics_every) {
+                            game.write_graphics(2);
+                        }
+                    }
                     Step::Live { .. } => {
                         game.step_physics(dt);
                         if n.is_multiple_of(graphics_every) {
@@ -295,10 +355,19 @@ mod tests {
             steps[1],
             Step::Live {
                 stage: "Stage A".into(),
-                secs: 20.0
+                secs: 20.0,
+                pace: 1.0
             }
         );
         assert_eq!(steps[4], Step::Restart(2.0));
         assert!(parse_script("drive:5").is_err());
+        assert_eq!(
+            parse_script("run:Stage A:800:1.05").unwrap(),
+            vec![Step::Run {
+                stage: "Stage A".into(),
+                length: 800.0,
+                pace: 1.05
+            }]
+        );
     }
 }

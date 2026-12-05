@@ -42,7 +42,8 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 ; The logger is closed with "tl-logger --quit" (it finishes its recording
-; first); Restart Manager only closes an open viewer.
+; first, and closes the overlay it started); Restart Manager only closes an
+; open viewer or an overlay the viewer started for placing it.
 CloseApplications=yes
 RestartApplications=no
 
@@ -68,6 +69,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#BinDir}\{#LoggerExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\{#ViewerExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\tl-logger-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinDir}\tl-overlay.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

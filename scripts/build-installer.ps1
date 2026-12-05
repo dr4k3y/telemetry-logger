@@ -40,10 +40,10 @@ $iscc = Find-Iscc
 
 if (-not $SkipBuild) {
     Write-Host "Building release $version..."
-    cargo build --release --locked -p tl-logger -p tl-viewer
+    cargo build --release --locked -p tl-logger -p tl-viewer -p tl-overlay
     if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 }
-foreach ($exe in 'tl-logger.exe', 'tl-logger-cli.exe', 'tl-viewer.exe') {
+foreach ($exe in 'tl-logger.exe', 'tl-logger-cli.exe', 'tl-viewer.exe', 'tl-overlay.exe') {
     if (-not (Test-Path (Join-Path $root "target\release\$exe"))) { throw "target\release\$exe missing" }
 }
 

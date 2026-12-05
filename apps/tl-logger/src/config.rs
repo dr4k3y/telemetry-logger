@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use tl_capture::{CaptureConfig, OutputConfig, Polling};
 use tl_games::Game;
 
+use crate::overlay_config::OverlaysSection;
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -16,6 +18,8 @@ pub struct Config {
     pub capture: CaptureSection,
     /// Per-game settings by game id (`[games.acr]`); missing games use defaults.
     pub games: BTreeMap<String, GameSection>,
+    /// In-game overlays (`[overlays.delta]`).
+    pub overlays: OverlaysSection,
 }
 
 /// Settings of one game. Unset values use the game's own defaults, so

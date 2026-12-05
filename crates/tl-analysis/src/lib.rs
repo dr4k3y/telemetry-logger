@@ -10,5 +10,5 @@ pub mod series;
 pub use channel::{Channel, ValueKind};
 pub use recording::{
     ChannelSource, Columns, FileInfo, GameDecoder, Recording, Run, column, frame_count, read_game,
-    read_info, read_stage,
+    read_info, read_stage, stage_key_of,
 };

@@ -79,7 +79,9 @@ enum Cmd {
     },
     /// Simulate ACR shared memory (for testing the logger without the game).
     Sim {
-        /// Comma-separated steps: menu:SECS, pause:SECS, replay:SECS, live:STAGE:SECS.
+        /// Comma-separated steps: menu:SECS, pause:SECS, restart:SECS, replay:SECS,
+        /// live:STAGE:SECS[:PACE], run:STAGE:METRES[:PACE] (to the finish line; PACE
+        /// scales the speed, 1.05 = 5 % faster).
         #[arg(long, default_value = sim::DEFAULT_SCRIPT)]
         script: String,
         #[arg(long, default_value_t = 333.0)]

@@ -7,6 +7,7 @@ mod files;
 mod labels;
 mod loading;
 mod map;
+mod overlays_tab;
 mod panels;
 mod plots;
 mod settings;

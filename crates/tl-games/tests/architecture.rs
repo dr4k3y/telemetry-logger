@@ -11,7 +11,13 @@ use std::path::{Path, PathBuf};
 /// Crates with game-specific code. Add new games here.
 const GAME_CRATES: &[&str] = &["tl-acr", "tl-lmu"];
 /// Crates every game builds on; they must stay game-neutral.
-const SHARED_CRATES: &[&str] = &["tl-win", "tl-format", "tl-capture", "tl-analysis"];
+const SHARED_CRATES: &[&str] = &[
+    "tl-win",
+    "tl-format",
+    "tl-capture",
+    "tl-analysis",
+    "tl-live",
+];
 /// Apps allowed to use a game crate directly (developer tools for that game).
 const GAME_TOOLS: &[&str] = &["tl-dev"];
 

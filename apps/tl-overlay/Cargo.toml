@@ -1,0 +1,23 @@
+[package]
+name = "tl-overlay"
+description = "In-game overlay: live time delta against the fastest known run"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+tl-analysis.workspace = true
+tl-capture.workspace = true
+tl-games.workspace = true
+tl-live.workspace = true
+tl-logger = { path = "../tl-logger" }
+tl-win.workspace = true
+
+[build-dependencies]
+winresource.workspace = true
+
+[lints]
+workspace = true

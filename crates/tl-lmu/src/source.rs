@@ -70,11 +70,11 @@ const GAME_PHASE_PAUSED: u8 = 9;
 const FROZEN_AFTER: Duration = Duration::from_millis(500);
 
 // Offsets of the few values read on every poll.
-const SCORING_ET: usize = SCORING_OFFSET + core::mem::offset_of!(Scoring, current_et);
+pub(crate) const SCORING_ET: usize = SCORING_OFFSET + core::mem::offset_of!(Scoring, current_et);
 const SCORING_FLAGS: usize = SCORING_OFFSET + 108; // game phase, yellow, sector flags 0-1
 const SCORING_FLAGS2: usize = SCORING_OFFSET + 112; // sector flag 2, start light, red lights, in realtime
-const TELEM_ET: usize = core::mem::offset_of!(Telemetry, elapsed_time);
-const TELEM_ID: usize = core::mem::offset_of!(Telemetry, id);
+pub(crate) const TELEM_ET: usize = core::mem::offset_of!(Telemetry, elapsed_time);
+pub(crate) const TELEM_ID: usize = core::mem::offset_of!(Telemetry, id);
 const VS_IS_PLAYER: usize = core::mem::offset_of!(VehicleScoring, is_player);
 const VS_ID: usize = core::mem::offset_of!(VehicleScoring, id);
 
@@ -137,18 +137,18 @@ impl LmuSource {
         self.torn_copies
     }
 
-    fn map(&self) -> &SharedMapping {
+    pub(crate) fn map(&self) -> &SharedMapping {
         self.map.as_ref().expect("source not attached")
     }
 
     /// Player's telemetry slot, if the player is in a car.
-    fn player_index(&self) -> Option<usize> {
+    pub(crate) fn player_index(&self) -> Option<usize> {
         let [_active, idx, has_vehicle, _] = self.map().read_u32(TELEMETRY_OFFSET).to_le_bytes();
         (has_vehicle != 0 && usize::from(idx) < MAX_VEHICLES).then_some(usize::from(idx))
     }
 
     /// Copy `dst.len()` bytes at `offset` until two copies in a row are equal.
-    fn copy_stable(&mut self, offset: usize, dst: &mut [u8]) {
+    pub(crate) fn copy_stable(&mut self, offset: usize, dst: &mut [u8]) {
         let map = self.map.as_ref().expect("source not attached");
         let scratch = &mut self.scratch[..dst.len()];
         map.copy_range_to(offset, dst);
@@ -163,7 +163,7 @@ impl LmuSource {
     }
 
     /// Scoring slot of the player's vehicle (cached while it stays valid).
-    fn find_player_slot(&mut self, telem_id: u32) -> Option<usize> {
+    pub(crate) fn find_player_slot(&mut self, telem_id: u32) -> Option<usize> {
         let map = self.map();
         let is_player = |slot: usize| {
             let o = vehicle_scoring_offset(slot);

@@ -12,6 +12,8 @@ use anyhow::{Context, Result};
 use tl_analysis::{Columns, GameDecoder, Recording};
 #[cfg(windows)]
 use tl_capture::{GameSource, Polling};
+#[cfg(windows)]
+use tl_live::LiveSource;
 
 /// A supported game.
 pub struct Game {
@@ -25,6 +27,10 @@ pub struct Game {
     /// when the game has no simulator.
     #[cfg(windows)]
     pub source: fn(sim: bool) -> Option<Box<dyn GameSource>>,
+    /// Live timing for the overlay, from the game or its simulator (`sim`);
+    /// `None` when the game has none.
+    #[cfg(windows)]
+    pub live: fn(sim: bool) -> Option<Box<dyn LiveSource>>,
     /// Default polling while driving (`None`: the game signals new data and
     /// is not polled).
     #[cfg(windows)]
@@ -65,6 +71,8 @@ pub static GAMES: &[Game] = &[
         #[cfg(windows)]
         source: acr_source,
         #[cfg(windows)]
+        live: acr_live,
+        #[cfg(windows)]
         polling: Some(tl_acr::source::DEFAULT_POLLING),
         // Physics runs at ~322 Hz. A third of it keeps driver inputs, speed,
         // rpm and suspension travel within 0.5 % of the full rate and makes
@@ -82,6 +90,8 @@ pub static GAMES: &[Game] = &[
         decoder: &tl_lmu::analysis::DECODER,
         #[cfg(windows)]
         source: lmu_source,
+        #[cfg(windows)]
+        live: lmu_live,
         #[cfg(windows)]
         polling: Some(tl_lmu::source::DEFAULT_POLLING),
         // Telemetry comes at only ~100 Hz, about the spacing of ACR at
@@ -111,6 +121,24 @@ fn acr_source(sim: bool) -> Option<Box<dyn GameSource>> {
         tl_acr::AcrSource::simulated()
     } else {
         tl_acr::AcrSource::new()
+    }))
+}
+
+#[cfg(windows)]
+fn acr_live(sim: bool) -> Option<Box<dyn LiveSource>> {
+    Some(Box::new(if sim {
+        tl_acr::AcrLive::simulated()
+    } else {
+        tl_acr::AcrLive::new()
+    }))
+}
+
+#[cfg(windows)]
+fn lmu_live(sim: bool) -> Option<Box<dyn LiveSource>> {
+    Some(Box::new(if sim {
+        tl_lmu::LmuLive::simulated()
+    } else {
+        tl_lmu::LmuLive::new()
     }))
 }
 
@@ -163,6 +191,16 @@ mod tests {
     fn sources_report_their_game() {
         for g in GAMES {
             if let Some(s) = (g.source)(true) {
+                assert_eq!(s.game_id(), g.id);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn live_sources_report_their_game() {
+        for g in GAMES {
+            if let Some(s) = (g.live)(true) {
                 assert_eq!(s.game_id(), g.id);
             }
         }

@@ -27,8 +27,10 @@ The installer is not code-signed, so SmartScreen may warn about an unknown publi
 | `crates/tl-analysis` | Game-neutral recording model for the viewer: channels, runs, lazy channel decoding, time delta, min/max decimation |
 | `crates/tl-acr` | Assetto Corsa Rally: shared memory layout (ACC 1.8 compatible), capture source, recording decoder (runs split on restarts, finish detection) |
 | `crates/tl-lmu` | Le Mans Ultimate: own bindings of `LMU_Data` (checked against the game's header), lock-free capture source, recording decoder (laps, lap distance) |
-| `crates/tl-games` | Registry of supported games: the only place the apps get game sources and decoders from |
-| `apps/tl-logger` | The logger: `tl-logger` (tray icon) and `tl-logger-cli` (same capture, status in the terminal); one capture pipeline per game |
+| `crates/tl-live` | Game-neutral live timing for the overlay: the `LiveSource` interface, reference runs and the delta against the fastest known run |
+| `crates/tl-games` | Registry of supported games: the only place the apps get game sources, live sources and decoders from |
+| `apps/tl-logger` | The logger: `tl-logger` (tray icon) and `tl-logger-cli` (same capture, status in the terminal); one capture pipeline per game; starts the overlay |
+| `apps/tl-overlay` | In-game overlay: live time delta in a click-through window over the game (separate program, started by the logger) |
 | `apps/tl-viewer` | Viewer (egui): runs, channel plots against distance or time, run overlays (also across recordings of the same stage), time delta, track map |
 | `apps/tl-dev` | Developer tools: ACR `probe`, `snapshot`, `dump`, `diff`, `trace`, `sim`; LMU `lmu-probe`, `lmu-sim`; recordings `info`, `runs`, `export`, `codec-bench` |
 
@@ -71,6 +73,21 @@ record_rate_hz = 107          # optional; physics frames per second to keep (0 =
 [games.lmu]
 enabled = true                # polling defaults: 1000 us, 7000 us after an update (telemetry is 100 Hz)
 record_rate_hz = 0            # optional; telemetry frames per second to keep (default 0 = all ~100)
+
+[overlays.delta]              # in-game time delta, see "Overlay" below
+enabled = false
+reference = "session"         # session | file | folder
+reference_file = 'D:\Telemetry\ACR\best.tlr'   # for reference = "file"
+show_bar = true
+bar_range_s = 2.0
+show_reference = true
+show_predicted = true
+show_final = true
+monitor = 0                   # 0 = primary, then from left to right
+x = 0.5                       # 0 = left edge, 0.5 = centred, 1 = right edge
+y = 0.08                      # 0 = top edge, 1 = bottom edge
+scale = 1.0
+opacity = 0.85
 ```
 
 Polling values left out follow the game's tuned defaults.
@@ -93,6 +110,28 @@ Also available from the tray menu (Open viewer). The list shows the recordings o
 
 The button in the top right corner shows the installed version. On start the viewer checks the latest GitHub release; if it is newer, the button reads "Update to <version>" and a click downloads the installer, checks it against the SHA-256 digest GitHub publishes for the release asset (only installers from this repository's releases are accepted) and runs it silently (same folder, install mode and options as before; the logger finishes its recording, both programs are closed and started again). Settings and recordings are kept.
 
+## Overlay (time delta)
+
+Switched on in the viewer (Settings > Overlays > Show the time delta in the game). The logger then starts `tl-overlay.exe`, a separate program, so a problem in the overlay can never stop a recording; it exits with the logger. While you drive it shows how much time you lose (+, red) or gain (-, green) at the current spot against the reference, with an optional bar, the reference time and its source, the predicted time (reference + delta) and, after the finish line or a lap, the result (purple when it is your new best). It is hidden in menus and while paused.
+
+The reference is the fastest known run of the stage (ACR) or lap (LMU):
+
+- **Best run of the current session** (default): your fastest finished run since the car and stage (LMU: track, session and car) were loaded; the first run has no reference.
+- **Best run of a saved recording**: the fastest finished run of the chosen recording, used only on its own stage or track (otherwise the session's best). Right-click a recording in the viewer's list and choose "Use as overlay reference" to pick it.
+- **Fastest run of the stage in the folder**: the fastest finished run of the stage among all recordings in the recordings folder (looked up when the stage is loaded, on a low-priority thread).
+
+Whichever is chosen, a faster run of the current session replaces the reference from the next run on.
+
+Position: "Position on screen..." shows the overlay with a yellow frame; drag it anywhere on any monitor, Ctrl + mouse wheel changes its size, Enter (or "Done positioning") ends; the position is saved at once. The tab also offers the monitor, X/Y in percent, quick positions and a thumbnail to drag. The position is stored relative to the monitor, so it survives a change of resolution, and the overlay always stays fully on screen. "Save and show test overlay" shows sample values for 10 s.
+
+The overlay reads the games' shared memory read-only, like the logger, and draws a topmost click-through window that never takes the focus. Nothing is injected into the game, so it is visible in windowed and borderless (fullscreen windowed) mode, not in exclusive fullscreen. It wakes up every 2 s while no game runs, every 250 ms in menus and 20 times per second while driving, and redraws only when the shown values change, at most 10 times per second (GDI, no GPU): about 0.4 % of one CPU core while the delta changes and ~3 MB of private memory (measured on the simulator). Its log is `%LOCALAPPDATA%\telemetry_logger\overlay.log`.
+
+```powershell
+.\target\release\tl-overlay.exe --sim        # follow the simulators (see below)
+.\target\release\tl-overlay.exe --edit       # place it (Enter when done)
+.\target\release\tl-overlay.exe --preview    # sample values for 10 s
+```
+
 ## Testing without the game
 
 The simulators publish under their own shared memory names (`Local\tlsim_*`), so they can run next to the real games; `--sim` makes the logger read only those names.
@@ -105,6 +144,13 @@ The simulators publish under their own shared memory names (`Local\tlsim_*`), so
 .\target\release\tl-dev.exe runs captures\test\LMU\<file>.tlr     # runs / laps, times, complete or not
 .\target\release\tl-dev.exe export captures\test\ACR\<file>.tlr physics physics.csv
 .\target\release\tl-dev.exe codec-bench captures\test\ACR\<file>.tlr   # compare chunk encodings
+```
+
+For the overlay, `run:STAGE:METRES[:PACE]` drives a stage to the finish line (the clock stops, the car rolls on) at a pace (1.1 = 10 % faster), so runs have different times; `lmu-sim` varies the pace from lap to lap:
+
+```powershell
+.\target\release\tl-dev.exe sim --script "menu:2,run:Stage A:400,restart:1,run:Stage A:400:0.9,restart:1,run:Stage A:400:1.1,menu:3"
+.\target\release\tl-overlay.exe --sim                             # with the overlay switched on in config.toml
 ```
 
 ## Probing ACR (stage 1)

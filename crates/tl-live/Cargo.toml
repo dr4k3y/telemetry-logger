@@ -1,0 +1,13 @@
+[package]
+name = "tl-live"
+description = "Game-neutral live timing: live sources, reference runs and the time delta shown by the overlay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tl-analysis.workspace = true
+
+[lints]
+workspace = true

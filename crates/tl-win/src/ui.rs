@@ -78,6 +78,9 @@ pub fn run_message_loop(waker: &Waker, mut f: impl FnMut(LoopEvent) -> ControlFl
             waker.pending.store(false, Ordering::Release);
             LoopEvent::Wake
         } else if msg.hwnd.is_null() && msg.message == WM_TIMER {
+            // A wake posted during a modal loop (e.g. dragging a window) is
+            // lost; allow the next one to be posted. Timer ticks still run.
+            waker.pending.store(false, Ordering::Release);
             LoopEvent::Timer
         } else {
             // SAFETY: `msg` was filled by GetMessageW.
@@ -218,6 +221,23 @@ impl NamedEvent {
     pub fn wait(&self) {
         // SAFETY: valid event handle owned by `self`.
         unsafe { WaitForSingleObject(self.0, INFINITE) };
+    }
+
+    /// Create the event and a thread blocked on it (costs nothing): every
+    /// time it is signalled, `flag` is set and `waker` wakes the message
+    /// loop. The thread ends with the process.
+    pub fn watch(name: &str, flag: Arc<AtomicBool>, waker: Waker) -> io::Result<()> {
+        let event = Self::create(name)?;
+        std::thread::Builder::new()
+            .name("tl-event-watch".into())
+            .spawn(move || {
+                loop {
+                    event.wait();
+                    flag.store(true, Ordering::Release);
+                    waker.wake();
+                }
+            })?;
+        Ok(())
     }
 }
 
