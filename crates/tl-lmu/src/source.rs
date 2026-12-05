@@ -25,7 +25,11 @@ use crate::layout::{
     LAYOUT_SIZE, MAX_VEHICLES, SCORING_OFFSET, Scoring, ScoringFrame, TELEMETRY_OFFSET, Telemetry,
     VehicleScoring, telemetry_offset, vehicle_scoring_offset,
 };
-use crate::{GAME_ID, LAYOUT, Names, PROCESS_NAME, STEAM_APP_ID, cstr, session_name};
+use crate::layout::{PLAYER_HAS_VEHICLE_OFFSET, PLAYER_INDEX_OFFSET};
+use crate::{
+    GAME_ID, LAYOUT, Names, PROCESS_NAME, SCORING_PAGE, STEAM_APP_ID, TELEMETRY_PAGE, cstr,
+    session_name,
+};
 
 pub const PAGE_TELEMETRY: u16 = 0;
 pub const PAGE_SCORING: u16 = 1;
@@ -33,14 +37,14 @@ pub const PAGE_SCORING: u16 = 1;
 const PAGES: &[PageDesc] = &[
     PageDesc {
         id: PAGE_TELEMETRY,
-        name: "telemetry",
+        name: TELEMETRY_PAGE,
         size: size_of::<Telemetry>(),
         min_interval: Duration::ZERO,
         live_only: true,
     },
     PageDesc {
         id: PAGE_SCORING,
-        name: "scoring",
+        name: SCORING_PAGE,
         size: size_of::<ScoringFrame>(),
         // Scoring is published at ~5 Hz: no need to look at every poll.
         min_interval: Duration::from_millis(20),
@@ -71,16 +75,20 @@ const FROZEN_AFTER: Duration = Duration::from_millis(500);
 
 // Offsets of the few values read on every poll.
 pub(crate) const SCORING_ET: usize = SCORING_OFFSET + core::mem::offset_of!(Scoring, current_et);
-const SCORING_FLAGS: usize = SCORING_OFFSET + 108; // game phase, yellow, sector flags 0-1
-const SCORING_FLAGS2: usize = SCORING_OFFSET + 112; // sector flag 2, start light, red lights, in realtime
+const SCORING_FLAGS: usize = SCORING_OFFSET + core::mem::offset_of!(Scoring, game_phase); // game phase, yellow, sector flags 0-1
+const SCORING_FLAGS2: usize = SCORING_OFFSET + core::mem::offset_of!(Scoring, sector_flag) + 2; // sector flag 2, start light, red lights, in realtime
 pub(crate) const TELEM_ET: usize = core::mem::offset_of!(Telemetry, elapsed_time);
 pub(crate) const TELEM_ID: usize = core::mem::offset_of!(Telemetry, id);
 const VS_IS_PLAYER: usize = core::mem::offset_of!(VehicleScoring, is_player);
 const VS_ID: usize = core::mem::offset_of!(VehicleScoring, id);
 
 const _: () = {
+    assert!(core::mem::offset_of!(Scoring, num_vehicles) == 104);
     assert!(core::mem::offset_of!(Scoring, game_phase) == 108);
+    assert!(core::mem::offset_of!(Scoring, sector_flag) == 110);
     assert!(core::mem::offset_of!(Scoring, in_realtime) == 115);
+    assert!(PLAYER_INDEX_OFFSET - TELEMETRY_OFFSET == 1);
+    assert!(PLAYER_HAS_VEHICLE_OFFSET - TELEMETRY_OFFSET == 2);
 };
 
 pub struct LmuSource {
@@ -143,8 +151,12 @@ impl LmuSource {
 
     /// Player's telemetry slot, if the player is in a car.
     pub(crate) fn player_index(&self) -> Option<usize> {
-        let [_active, idx, has_vehicle, _] = self.map().read_u32(TELEMETRY_OFFSET).to_le_bytes();
-        (has_vehicle != 0 && usize::from(idx) < MAX_VEHICLES).then_some(usize::from(idx))
+        // The first four bytes at the telemetry offset: active vehicles, player index,
+        // player has vehicle, padding.
+        let bytes = self.map().read_u32(TELEMETRY_OFFSET).to_le_bytes();
+        let idx = usize::from(bytes[PLAYER_INDEX_OFFSET - TELEMETRY_OFFSET]);
+        let has_vehicle = bytes[PLAYER_HAS_VEHICLE_OFFSET - TELEMETRY_OFFSET];
+        (has_vehicle != 0 && idx < MAX_VEHICLES).then_some(idx)
     }
 
     /// Copy `dst.len()` bytes at `offset` until two copies in a row are equal.
@@ -174,22 +186,32 @@ impl LmuSource {
         if let Some(s) = self.player_slot.filter(|&s| is_player(s)) {
             return Some(s);
         }
-        let n = usize::try_from(map.read_i32(SCORING_OFFSET + 104))
-            .unwrap_or(0)
-            .min(MAX_VEHICLES);
+        let n = usize::try_from(
+            map.read_i32(SCORING_OFFSET + core::mem::offset_of!(Scoring, num_vehicles)),
+        )
+        .unwrap_or(0)
+        .min(MAX_VEHICLES);
         self.player_slot = (0..n).find(|&s| is_player(s));
         self.player_slot
     }
 
-    /// Identity of the session: track, session number and the player's car.
-    fn read_session_key(&mut self) -> Option<u64> {
+    /// Session scoring and the player's telemetry, each copied until stable.
+    /// `None` when the player is not in a car or a record does not parse.
+    fn player_records(&mut self) -> Option<(Scoring, Telemetry)> {
         let idx = self.player_index()?;
         let mut scoring = [0u8; size_of::<Scoring>()];
         self.copy_stable(SCORING_OFFSET, &mut scoring);
         let mut telem = [0u8; size_of::<Telemetry>()];
         self.copy_stable(telemetry_offset(idx), &mut telem);
-        let s = Scoring::read_from_bytes(&scoring).ok()?;
-        let t = Telemetry::read_from_bytes(&telem).ok()?;
+        Some((
+            Scoring::read_from_bytes(&scoring).ok()?,
+            Telemetry::read_from_bytes(&telem).ok()?,
+        ))
+    }
+
+    /// Identity of the session: track, session number and the player's car.
+    fn read_session_key(&mut self) -> Option<u64> {
+        let (s, t) = self.player_records()?;
         if s.track_name[0] == 0 {
             return None;
         }
@@ -355,30 +377,21 @@ impl GameSource for LmuSource {
             (meta::GAME.to_string(), GAME_ID.to_string()),
             (meta::LAYOUT.to_string(), LAYOUT.to_string()),
         ];
-        if let Some(idx) = self.player_index() {
-            let mut scoring = [0u8; size_of::<Scoring>()];
-            self.copy_stable(SCORING_OFFSET, &mut scoring);
-            let mut telem = [0u8; size_of::<Telemetry>()];
-            self.copy_stable(telemetry_offset(idx), &mut telem);
-            if let (Ok(s), Ok(t)) = (
-                Scoring::read_from_bytes(&scoring),
-                Telemetry::read_from_bytes(&telem),
-            ) {
-                let model = cstr(&t.vehicle_model);
-                let car = if model.is_empty() {
-                    cstr(&t.vehicle_name)
-                } else {
-                    model
-                };
-                m.push((meta::CAR.to_string(), car));
-                m.push((meta::TRACK.to_string(), cstr(&s.track_name)));
-                m.push(("session".to_string(), session_name(s.session).to_string()));
-                m.push(("vehicle_name".to_string(), cstr(&t.vehicle_name)));
-                m.push((
-                    "track_length_m".to_string(),
-                    format!("{:.1}", { s.lap_dist }),
-                ));
-            }
+        if let Some((s, t)) = self.player_records() {
+            let model = cstr(&t.vehicle_model);
+            let car = if model.is_empty() {
+                cstr(&t.vehicle_name)
+            } else {
+                model
+            };
+            m.push((meta::CAR.to_string(), car));
+            m.push((meta::TRACK.to_string(), cstr(&s.track_name)));
+            m.push(("session".to_string(), session_name(s.session).to_string()));
+            m.push(("vehicle_name".to_string(), cstr(&t.vehicle_name)));
+            m.push((
+                "track_length_m".to_string(),
+                format!("{:.1}", { s.lap_dist }),
+            ));
         }
         let version = self.map().read_i32(crate::layout::GAME_VERSION_OFFSET);
         m.push(("game_version".to_string(), version.to_string()));

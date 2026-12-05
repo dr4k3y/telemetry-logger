@@ -15,7 +15,8 @@ use zerocopy::FromBytes;
 
 use crate::laps::{LapTracker, TelemSample, Unwrapper};
 use crate::layout::{
-    SCORING_OFFSET, Scoring, Telemetry, VehicleScoring, telemetry_offset, vehicle_scoring_offset,
+    SCORING_OFFSET, Scoring, Telemetry, Vec3, VehicleScoring, telemetry_offset,
+    vehicle_scoring_offset,
 };
 use crate::source::{LmuSource, SCORING_ET, TELEM_ET, TELEM_ID};
 use crate::{GAME_ID, cstr};
@@ -83,10 +84,15 @@ impl LmuLive {
         let et = f64::from_bits(et_bits);
         let lap = map.read_i32(off + TELEM_LAP);
         let lap_start_et = f64_at(off + TELEM_LAP_START);
-        let speed = (0..3)
-            .map(|i| f64_at(off + TELEM_VEL + 8 * i).powi(2))
-            .sum::<f64>()
-            .sqrt();
+        let speed = [
+            offset_of!(Vec3, x),
+            offset_of!(Vec3, y),
+            offset_of!(Vec3, z),
+        ]
+        .into_iter()
+        .map(|part| f64_at(off + TELEM_VEL + part).powi(2))
+        .sum::<f64>()
+        .sqrt();
         let track_length = f64_at(TRACK_LENGTH);
         let scoring_et = f64_at(SCORING_ET);
         let telem_id = map.read_u32(off + TELEM_ID);

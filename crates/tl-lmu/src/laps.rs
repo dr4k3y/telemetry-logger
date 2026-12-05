@@ -117,6 +117,13 @@ fn lap_base(d0: f64, track_length: f64) -> f64 {
     }
 }
 
+/// Whether telemetry sample `s` starts a new lap (or a new session) after the
+/// previous sample, which had lap `lap`, lap start `lap_start_et` and session
+/// time `et`.
+fn is_new_lap(lap: i32, lap_start_et: f64, et: f64, s: TelemSample) -> bool {
+    s.lap != lap || s.lap_start_et != lap_start_et || s.et < et - ET_RESET_S
+}
+
 /// Whether a lap counts as complete: the next lap follows it directly, it
 /// was recorded from its start, started at the line and reached it again.
 #[allow(clippy::too_many_arguments)]
@@ -169,7 +176,7 @@ pub fn split_laps(telem: &[TelemSample], scoring: &[ScoringSample]) -> Vec<Lap> 
     let mut starts = vec![0];
     for i in 1..telem.len() {
         let (a, b) = (telem[i - 1], telem[i]);
-        if b.lap != a.lap || b.lap_start_et != a.lap_start_et || b.et < a.et - ET_RESET_S {
+        if is_new_lap(a.lap, a.lap_start_et, a.et, b) {
             starts.push(i);
         }
     }
@@ -279,9 +286,9 @@ impl LapTracker {
     /// track at that moment ([`Unwrapper`], NaN if unknown).
     pub fn push(&mut self, s: TelemSample, dist: f64, track_length: f64) -> LapStep {
         let mut completed = None;
-        let new_lap = self.lap.is_none_or(|l| {
-            s.lap != l.lap || s.lap_start_et != l.lap_start_et || s.et < l.last_et - ET_RESET_S
-        });
+        let new_lap = self
+            .lap
+            .is_none_or(|l| is_new_lap(l.lap, l.lap_start_et, l.last_et, s));
         if new_lap {
             if let Some(l) = self.lap
                 && is_complete(
@@ -468,6 +475,15 @@ mod tests {
         };
         let u = unwrapped_distance(&[s(0.0, 900.0), s(1.0, 990.0), s(2.0, 30.0), s(3.0, 120.0)]);
         assert_eq!(u, vec![900.0, 990.0, 1030.0, 1120.0]);
+    }
+
+    #[test]
+    fn unwraps_backwards_across_the_line() {
+        let mut u = Unwrapper::default();
+        assert_eq!(u.push(10.0, 1000.0), 10.0);
+        // Driving back over the line: the distance continues below zero.
+        assert_eq!(u.push(990.0, 1000.0), -10.0);
+        assert_eq!(u.push(980.0, 1000.0), -20.0);
     }
 
     #[test]

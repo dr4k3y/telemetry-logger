@@ -11,8 +11,8 @@ use tl_format::{ChunkKind, ChunkRef, Reader};
 
 use crate::channels::telemetry_channels;
 use crate::laps::{ScoringSample, TelemSample, split_laps};
-use crate::layout::{Scoring, ScoringFrame, Telemetry, VehicleScoring};
-use crate::{GAME_ID, LAYOUT};
+use crate::layout::{Scoring, ScoringFrame, Telemetry, Vec3, VehicleScoring};
+use crate::{GAME_ID, LAYOUT, SCORING_PAGE, TELEMETRY_PAGE};
 
 /// Channels shown the first time an LMU recording is opened.
 const DEFAULT_CHANNELS: &[&str] = &[
@@ -88,8 +88,8 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
         }
         Ok(info.id)
     };
-    let telem_id = page_id("telemetry", size_of::<Telemetry>())?;
-    let scoring_id = page_id("scoring", size_of::<ScoringFrame>())?;
+    let telem_id = page_id(TELEMETRY_PAGE, size_of::<Telemetry>())?;
+    let scoring_id = page_id(SCORING_PAGE, size_of::<ScoringFrame>())?;
 
     let channels = telemetry_channels();
     let wanted: Vec<usize> = preload
@@ -135,7 +135,10 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
                         lap: read_i32(f, lap_o),
                         lap_start_et: read_f64(f, start_o),
                     });
-                    positions.push(map_position(read_f64(f, pos_o), read_f64(f, pos_o + 16)));
+                    positions.push(map_position(
+                        read_f64(f, pos_o),
+                        read_f64(f, pos_o + offset_of!(Vec3, z)),
+                    ));
                 }
                 for (&ci, v) in wanted.iter().zip(&mut preloaded) {
                     let ch = &channels[ci];

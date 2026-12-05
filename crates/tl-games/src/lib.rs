@@ -90,7 +90,7 @@ pub static GAMES: &[Game] = &[
         // rpm and suspension travel within 0.5 % of the full rate and makes
         // recordings ~60 % smaller; accelerations and wheel loads lose detail.
         record_rate: Some(RecordRate {
-            page: "physics",
+            page: tl_acr::Page::Physics.name(),
             native_hz: 322,
             default_hz: 107,
             choices: &[161, 107, 80, 54],
@@ -122,7 +122,7 @@ pub static GAMES: &[Game] = &[
         // 107 Hz: every frame gives the accuracy ACR has by default. Already
         // 50 Hz has 4x the error in vertical acceleration and suspension travel.
         record_rate: Some(RecordRate {
-            page: "telemetry",
+            page: tl_lmu::TELEMETRY_PAGE,
             native_hz: 100,
             default_hz: 0,
             choices: &[50, 33, 25],

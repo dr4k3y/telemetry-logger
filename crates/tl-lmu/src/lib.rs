@@ -28,6 +28,12 @@ pub const GAME_ID: &str = "lmu";
 /// Layout identifier stored in recordings (decoder selection).
 pub const LAYOUT: &str = "lmu-sm-1";
 
+/// Page name of the player's telemetry record in recordings.
+pub const TELEMETRY_PAGE: &str = "telemetry";
+
+/// Page name of the session scoring and player scoring in recordings.
+pub const SCORING_PAGE: &str = "scoring";
+
 /// Executable name of Le Mans Ultimate.
 pub const PROCESS_NAME: &str = "Le Mans Ultimate.exe";
 
@@ -80,6 +86,29 @@ pub fn session_name(session: i32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cstr_stops_at_nul_and_trims() {
+        assert_eq!(cstr(b"Monza\0junk"), "Monza");
+        assert_eq!(cstr(b"  Car #23 \0"), "Car #23");
+        assert_eq!(cstr(b"no terminator"), "no terminator");
+        assert_eq!(cstr(b"\0"), "");
+        // Latin-1 bytes become the matching characters.
+        assert_eq!(cstr(b"Caf\xe9\0"), "Café");
+    }
+
+    #[test]
+    fn session_names() {
+        assert_eq!(session_name(0), "test day");
+        assert_eq!(session_name(1), "practice");
+        assert_eq!(session_name(4), "practice");
+        assert_eq!(session_name(5), "qualifying");
+        assert_eq!(session_name(9), "warm-up");
+        assert_eq!(session_name(10), "race");
+        assert_eq!(session_name(13), "race");
+        assert_eq!(session_name(14), "session");
+        assert_eq!(session_name(-1), "session");
+    }
 
     #[test]
     fn simulator_names_are_in_the_local_namespace() {
