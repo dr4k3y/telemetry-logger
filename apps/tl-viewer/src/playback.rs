@@ -3,6 +3,8 @@
 //! maps follow it. It works at any zoom: the playhead stays at a fixed place
 //! in the view, and the view scrolls under it, keeping its width.
 
+use std::time::Duration;
+
 use eframe::egui;
 use tl_analysis::Run;
 use tl_analysis::series::time_at_distance;
@@ -17,6 +19,10 @@ const SPEEDS: [f64; 5] = [0.25, 0.5, 1.0, 2.0, 4.0];
 pub(crate) const PLAYHEAD_AT: f64 = 0.5;
 /// Longest frame step (s): a stalled frame does not make the playhead jump.
 const MAX_STEP_S: f64 = 0.1;
+/// Repaint interval while playing. 12 ms is shorter than a 60 Hz frame
+/// (16.7 ms) on purpose, so a 60 Hz monitor still gets every frame. Faster
+/// monitors get about 60 to 80 frames per second instead of their full rate.
+const PLAYBACK_FRAME: Duration = Duration::from_millis(12);
 
 /// Playback state.
 pub(crate) struct Playback {
@@ -24,6 +30,9 @@ pub(crate) struct Playback {
     /// Playhead on the time axis (s); kept while paused.
     pub(crate) x: Option<f64>,
     pub(crate) speed: f64,
+    /// Time of the frame the playhead last moved, from egui's input time (s).
+    /// `None` until the first playing frame.
+    pub(crate) last_time: Option<f64>,
 }
 
 impl Default for Playback {
@@ -32,6 +41,7 @@ impl Default for Playback {
             playing: false,
             x: None,
             speed: 1.0,
+            last_time: None,
         }
     }
 }
@@ -104,6 +114,7 @@ impl Viewer {
             _ => lo.max(start),
         };
         self.playback.x = Some(x);
+        self.playback.last_time = None;
         self.playback.playing = true;
     }
 
@@ -122,7 +133,11 @@ impl Viewer {
             self.playback.playing = false;
             return;
         };
-        let dt = f64::from(ctx.input(|i| i.stable_dt)).min(MAX_STEP_S);
+        // `stable_dt` is not used: with `request_repaint_after` it becomes the
+        // monitor's frame time, which would make playback too slow.
+        let now = ctx.input(|i| i.time);
+        let dt = step_dt(self.playback.last_time, now);
+        self.playback.last_time = Some(now);
         let x = (x + dt * self.playback.speed).min(end);
         self.playback.x = Some(x);
         if x >= end {
@@ -135,7 +150,7 @@ impl Viewer {
         {
             self.zoom_to = Some(next);
         }
-        ctx.request_repaint();
+        ctx.request_repaint_after(PLAYBACK_FRAME);
     }
 
     /// Time axis range covering every shown run.
@@ -161,6 +176,15 @@ fn speed_label(s: f64) -> String {
     format!("{s}×")
 }
 
+/// Real time (s) since the last playing frame, clamped to [`MAX_STEP_S`].
+/// Zero on the first frame, and for a time that goes backwards.
+fn step_dt(last: Option<f64>, now: f64) -> f64 {
+    match last {
+        None => 0.0,
+        Some(last) => (now - last).clamp(0.0, MAX_STEP_S),
+    }
+}
+
 /// View of the same width as `view` with playhead `x` at [`PLAYHEAD_AT`].
 /// Scrolling a little every frame keeps the animation smooth (a page turn
 /// made the close-up map jump). `None` for an empty view.
@@ -180,4 +204,30 @@ pub(crate) fn distance_view_to_time(view: (f64, f64), reference: &Run) -> Option
     let at = |d: f64| time_at_distance(&reference.x_dist, &reference.x_time, d.clamp(first, last));
     let (a, b) = (at(view.0)?, at(view.1)?);
     (b > a).then_some((a, b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn step_dt_is_zero_without_last_time() {
+        assert_eq!(step_dt(None, 5.0), 0.0);
+    }
+
+    #[test]
+    fn step_dt_is_the_frame_time_for_a_normal_frame() {
+        let step = step_dt(Some(1.0), 1.0 + 1.0 / 60.0);
+        assert!((step - 1.0 / 60.0).abs() < 1e-9, "step {step}");
+    }
+
+    #[test]
+    fn step_dt_is_capped_after_a_stall() {
+        assert_eq!(step_dt(Some(0.0), 2.0), MAX_STEP_S);
+    }
+
+    #[test]
+    fn step_dt_is_zero_when_time_goes_backwards() {
+        assert_eq!(step_dt(Some(2.0), 1.0), 0.0);
+    }
 }
