@@ -42,7 +42,7 @@ All must pass. Note the number of tests: it must not go down unless the card rem
 
 ## 4. Decide
 
-- **Small problems** (a missed comment, one file out of scope, a formatting issue): fix them yourself on the branch.
+- **Small problems** (a missed comment, one file out of scope, a formatting issue): fix them yourself on the branch, then run the three checks on the branch again before merging. Search the tests too for anything you remove.
 - **Wrong approach or broken behaviour:** send the agent concrete findings (file, function, what is wrong, what the card asks), or redo the step yourself. Do not merge.
 - **Good:** merge.
 
