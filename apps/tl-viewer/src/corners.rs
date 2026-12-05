@@ -160,11 +160,7 @@ pub(crate) fn step_corner(selected: Option<usize>, len: usize, forward: bool) ->
 
 /// Label of a corner in the selector, e.g. `T3  L 85°`.
 pub(crate) fn corner_label(c: &Corner) -> String {
-    let turn = match c.turn {
-        Turn::Left => 'L',
-        Turn::Right => 'R',
-    };
-    format!("T{}  {turn} {:.0}°", c.number, c.angle_deg)
+    format!("T{}  {}", c.number, turn_angle(c))
 }
 
 /// Colour of a corner time that is slower than the reference.
@@ -278,8 +274,7 @@ fn time_cell(ui: &mut egui::Ui, time: Option<f64>, reference: Option<f64>, is_re
     .on_hover_text(format!("{t:.2} s"));
 }
 
-/// Turn and angle of a corner, e.g. `L 85°` (the part of [`corner_label`]
-/// after the number).
+/// Turn and angle of a corner, e.g. `L 85°`.
 fn turn_angle(c: &Corner) -> String {
     let turn = match c.turn {
         Turn::Left => 'L',
