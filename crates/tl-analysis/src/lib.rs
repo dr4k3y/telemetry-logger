@@ -4,6 +4,7 @@
 //! [`GameDecoder`]; nothing here knows any game.
 
 pub mod channel;
+pub mod corners;
 pub mod decode;
 pub mod recording;
 pub mod series;
@@ -11,6 +12,7 @@ pub mod trim;
 pub mod units;
 
 pub use channel::{Channel, ValueKind};
+pub use corners::{Corner, Turn, find_corners, run_corners, run_path, segment_time};
 pub use decode::{Preloader, check_game, page_id};
 pub use recording::{
     ChannelSource, Columns, FileInfo, GameDecoder, Recording, Run, column, fastest_finished,
