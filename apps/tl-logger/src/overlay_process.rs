@@ -12,8 +12,7 @@ use anyhow::{Context, Result};
 use tl_win::ProcessWatch;
 use tl_win::ui::NamedEvent;
 
-use crate::{OVERLAY_EXIT_ALREADY_RUNNING, OVERLAY_QUIT_EVENT};
-pub use tl_settings::overlay_exe;
+use tl_settings::{OVERLAY_EXIT_ALREADY_RUNNING, OVERLAY_QUIT_EVENT};
 
 /// How long the overlay gets to exit after being asked.
 const QUIT_WAIT: Duration = Duration::from_secs(2);
@@ -33,7 +32,8 @@ impl OverlayProcess {
         sim: bool,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> Result<Self> {
-        let exe = overlay_exe().context("tl-overlay.exe is not installed next to the logger")?;
+        let exe = tl_settings::overlay_exe()
+            .context("tl-overlay.exe is not installed next to the logger")?;
         let mut cmd = Command::new(&exe);
         cmd.arg("--config")
             .arg(config)

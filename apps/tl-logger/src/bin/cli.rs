@@ -18,8 +18,9 @@ use clap::Parser;
 use tl_capture::CaptureState;
 use tl_capture::status::Notify;
 use tl_logger::captures::Captures;
+use tl_logger::report;
 use tl_logger::report::{Statuses, format_mb};
-use tl_logger::{Config, report};
+use tl_settings::Config;
 
 #[derive(Parser)]
 #[command(version, about = "Low-overhead sim racing telemetry logger (console)")]

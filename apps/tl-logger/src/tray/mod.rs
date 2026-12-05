@@ -17,11 +17,12 @@ use anyhow::{Context, Result};
 use tl_capture::status::Notify;
 use tl_capture::{CaptureState, StatusSnapshot};
 use tl_games::Game;
-use tl_logger::applog::AppLog;
 use tl_logger::captures::{Captures, most_relevant};
 use tl_logger::overlay_process::{OverlayProcess, RestartPolicy};
-use tl_logger::{
-    Config, INSTANCE_MUTEX, QUIT_EVENT, SETTINGS_CHANGED_EVENT, VIEWER_EXE, report, sibling_exe,
+use tl_logger::report;
+use tl_settings::applog::AppLog;
+use tl_settings::{
+    Config, INSTANCE_MUTEX, QUIT_EVENT, SETTINGS_CHANGED_EVENT, VIEWER_EXE, sibling_exe,
 };
 use tl_win::ui::{
     LoopEvent, MessageKind, NamedEvent, SingleInstance, ThreadTimer, Waker, message_box,
