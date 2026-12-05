@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-use tl_logger::{INSTANCE_MUTEX, QUIT_EVENT};
+use tl_settings::{INSTANCE_MUTEX, QUIT_EVENT};
 use tl_win::ui::{NamedEvent, SingleInstance};
 
 #[derive(Parser)]

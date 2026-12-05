@@ -20,7 +20,7 @@ mod tray;
 #[cfg(windows)]
 fn main() {
     use clap::Parser;
-    use tl_logger::applog::{AppLog, log_panics};
+    use tl_settings::applog::{AppLog, log_panics};
     use tl_win::ui::{MessageKind, message_box};
 
     log_panics(AppLog::default_path());

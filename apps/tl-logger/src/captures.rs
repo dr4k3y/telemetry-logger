@@ -9,8 +9,7 @@ use anyhow::{Context, Result};
 use tl_capture::status::Notify;
 use tl_capture::{Capture, CaptureConfig, CaptureState, StatusSnapshot};
 use tl_games::{GAMES, Game};
-
-use crate::Config;
+use tl_settings::Config;
 
 pub struct Captures {
     list: Vec<(&'static Game, Capture)>,
