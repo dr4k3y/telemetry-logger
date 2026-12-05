@@ -2,17 +2,16 @@
 //! the physics and graphics pages with a readable name, unit and the
 //! conversion from the raw value (e.g. Kelvin to °C).
 
+use tl_analysis::units::{RAD_TO_DEG, WHEELS, ZERO_CELSIUS_K};
 use tl_analysis::{Channel, ValueKind};
 
 use crate::field::FieldKind;
 use crate::{FieldDesc, Page};
 
-const WHEELS: [&str; 4] = ["FL", "FR", "RL", "RR"];
 const AXES: [&str; 3] = ["x", "y", "z"];
 
 /// Unit and conversion `(unit, scale, add)` of a field.
 fn conversion(page: Page, field: &str) -> (&'static str, f32, f32) {
-    const RAD_TO_DEG: f32 = 180.0 / std::f32::consts::PI;
     match (page, field) {
         (_, "speed_kmh") => ("km/h", 1.0, 0.0),
         (_, "rpms" | "current_max_rpm") => ("rpm", 1.0, 0.0),
@@ -30,7 +29,7 @@ fn conversion(page: Page, field: &str) -> (&'static str, f32, f32) {
         (_, "fuel") => ("l", 1.0, 0.0),
         (_, "distance_traveled" | "car_coordinates") => ("m", 1.0, 0.0),
         // ACR reports physics temperatures in Kelvin.
-        (Page::Physics, f) if f.contains("temp") => ("°C", 1.0, -273.15),
+        (Page::Physics, f) if f.contains("temp") => ("°C", 1.0, -(ZERO_CELSIUS_K as f32)),
         _ => ("", 1.0, 0.0),
     }
 }
