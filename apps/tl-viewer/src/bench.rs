@@ -171,9 +171,13 @@ struct Scenario {
     playing: bool,
     /// Plot range set before the warm-up.
     zoom: Option<(f64, f64)>,
-    /// The pointer moves 4 px per frame along y = 200, from x = 400.
+    /// The pointer moves 4 px per frame along [`HOVER_Y`], from x = 400.
     hover: bool,
 }
+
+/// Height of the pointer in the hover scenario: inside the first channel
+/// plot (the time delta plot above it ends at about y = 193).
+const HOVER_Y: f32 = 280.0;
 
 const SCENARIOS: [Scenario; 3] = [
     Scenario {
@@ -264,7 +268,7 @@ fn run_scenario(scenario: Scenario, size: &Size) -> (Stats, Viewer) {
     for i in 0..size.warm_up + size.measured {
         let pointer = scenario
             .hover
-            .then(|| Pos2::new(400.0 + 4.0 * i as f32, 200.0));
+            .then(|| Pos2::new(400.0 + 4.0 * i as f32, HOVER_Y));
         let took = frame(&ctx, &mut viewer, t, pointer);
         if i >= size.warm_up {
             times.push(took.as_secs_f64() * 1000.0);
@@ -293,6 +297,10 @@ fn frame_bench_smoke() {
         assert_eq!(s.frames, SMOKE.measured, "{}", scenario.name);
         // The plots were drawn: they set the visible range.
         assert!(viewer.view_x.is_some(), "{}", scenario.name);
+        if scenario.hover {
+            // The pointer is over a plot, so the cursor follows it.
+            assert!(viewer.hover_x.is_some(), "{}", scenario.name);
+        }
     }
 }
 
