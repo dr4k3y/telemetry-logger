@@ -20,8 +20,9 @@ pub const PAGE_STATIC: u16 = 2;
 
 /// Polling tuned for ACR physics: about 320 Hz (see `native_hz` in tl-games)
 /// but irregular (median 3 ms, ~2 % of steps less than 1 ms apart).
-/// Sleeping 1.5 ms after a step, then polling every 0.25 ms, halved the missed steps on a 30 s trace and cut wake-ups by
-/// ~20 % compared to a fixed 0.5 ms (docs/acr-shared-memory.md).
+/// Sleeping 1.5 ms after a step, then polling every 0.25 ms, halved the
+/// missed steps on a 30 s trace and cut wake-ups by ~20 % compared to a
+/// fixed 0.5 ms (docs/acr-shared-memory.md).
 pub const DEFAULT_POLLING: Polling = Polling {
     period: Duration::from_micros(250),
     after_step: Duration::from_micros(1500),
