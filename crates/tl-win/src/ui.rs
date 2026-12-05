@@ -4,12 +4,13 @@
 
 use std::io;
 use std::ops::ControlFlow;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null_mut;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, HANDLE,
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, GetCurrentThreadId, INFINITE, OpenEventW,
@@ -145,7 +146,10 @@ pub fn message_box(title: &str, text: &str, kind: MessageKind) {
 
 /// Named mutex held for the lifetime of the process; a second instance sees
 /// that it already exists.
-pub struct SingleInstance(HANDLE);
+pub struct SingleInstance {
+    // Kept only so the mutex stays open until the guard is dropped.
+    _handle: OwnedHandle,
+}
 
 impl SingleInstance {
     /// `Ok(None)` if another instance holds `name`.
@@ -156,29 +160,20 @@ impl SingleInstance {
         if h.is_null() {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: `h` was just created and checked, and nothing else owns it.
+        let owned = unsafe { OwnedHandle::from_raw_handle(h) };
         // SAFETY: no preconditions; read right after CreateMutexW.
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            // SAFETY: `h` is a valid handle we own.
-            unsafe { CloseHandle(h) };
+            // `owned` is dropped here, which closes the handle.
             return Ok(None);
         }
-        Ok(Some(Self(h)))
+        Ok(Some(Self { _handle: owned }))
     }
 }
-
-impl Drop for SingleInstance {
-    fn drop(&mut self) {
-        // SAFETY: valid handle owned by this guard.
-        unsafe { CloseHandle(self.0) };
-    }
-}
-
-// SAFETY: a mutex handle may be used and closed from any thread.
-unsafe impl Send for SingleInstance {}
 
 /// Named auto-reset event: one process waits, others signal it (e.g. "settings
 /// changed"). Lets another program notify the logger without polling.
-pub struct NamedEvent(HANDLE);
+pub struct NamedEvent(OwnedHandle);
 
 impl NamedEvent {
     /// Create (or open, if it exists) the event for waiting.
@@ -189,7 +184,8 @@ impl NamedEvent {
         if h.is_null() {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self(h))
+        // SAFETY: `h` was just created and checked, and nothing else owns it.
+        Ok(Self(unsafe { OwnedHandle::from_raw_handle(h) }))
     }
 
     /// Signal an existing event. `Ok(false)` if nobody created it (the
@@ -217,7 +213,7 @@ impl NamedEvent {
     /// Block until the event is signalled.
     pub fn wait(&self) {
         // SAFETY: valid event handle owned by `self`.
-        unsafe { WaitForSingleObject(self.0, INFINITE) };
+        unsafe { WaitForSingleObject(self.0.as_raw_handle(), INFINITE) };
     }
 
     /// Create the event and a thread blocked on it (costs nothing): every
@@ -238,21 +234,26 @@ impl NamedEvent {
     }
 }
 
-impl Drop for NamedEvent {
-    fn drop(&mut self) {
-        // SAFETY: valid handle owned by this value.
-        unsafe { CloseHandle(self.0) };
-    }
-}
-
-// SAFETY: event handles may be waited on and closed from any thread.
-unsafe impl Send for NamedEvent {}
-// SAFETY: waiting on the same event from several threads is allowed by Win32.
-unsafe impl Sync for NamedEvent {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instance_guard_releases_its_mutex_on_drop() {
+        let name = format!("Local\\tl_win_test_instance_{}", std::process::id());
+        let first = SingleInstance::acquire(&name)
+            .unwrap()
+            .expect("first instance");
+        assert!(
+            SingleInstance::acquire(&name).unwrap().is_none(),
+            "second is refused"
+        );
+        drop(first);
+        assert!(
+            SingleInstance::acquire(&name).unwrap().is_some(),
+            "free after drop"
+        );
+    }
 
     #[test]
     fn named_event_wakes_the_waiter() {

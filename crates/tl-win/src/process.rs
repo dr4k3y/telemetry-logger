@@ -1,6 +1,7 @@
 use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -45,11 +46,8 @@ pub fn find_process(exe_name: &str) -> io::Result<Option<u32>> {
 /// Handle to another process opened with `SYNCHRONIZE` access only: it can
 /// wait for the process to exit, nothing else (no memory or query access).
 pub struct ProcessWatch {
-    handle: HANDLE,
+    handle: OwnedHandle,
 }
-
-// SAFETY: a process handle may be used from any thread.
-unsafe impl Send for ProcessWatch {}
 
 impl ProcessWatch {
     pub fn open(pid: u32) -> io::Result<Self> {
@@ -58,26 +56,21 @@ impl ProcessWatch {
         if handle.is_null() {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: `handle` was just opened and checked, and nothing else owns it.
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
         Ok(Self { handle })
     }
 
     /// Whether the process has exited (non-blocking, costs one system call).
     pub fn has_exited(&self) -> bool {
         // SAFETY: valid handle with SYNCHRONIZE access.
-        unsafe { WaitForSingleObject(self.handle, 0) == WAIT_OBJECT_0 }
+        unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_OBJECT_0 }
     }
 
     /// Block until the process has exited.
     pub fn wait(&self) {
         // SAFETY: valid handle with SYNCHRONIZE access.
-        unsafe { WaitForSingleObject(self.handle, INFINITE) };
-    }
-}
-
-impl Drop for ProcessWatch {
-    fn drop(&mut self) {
-        // SAFETY: handle opened in `open`, closed exactly once.
-        unsafe { CloseHandle(self.handle) };
+        unsafe { WaitForSingleObject(self.handle.as_raw_handle(), INFINITE) };
     }
 }
 
