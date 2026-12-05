@@ -1,5 +1,7 @@
 //! Track maps: the whole stage and a close-up that follows the plots.
 
+use std::ops::Range;
+
 use eframe::egui::{self, Color32};
 use egui_plot::{Line, Plot, PlotBounds, PlotPoint, PlotPoints, PlotUi, Points, Text};
 use tl_analysis::series::nearest_index;
@@ -10,9 +12,9 @@ use crate::plots::delta_reference;
 use crate::{Shown, XAxis, x_axis};
 
 const MAP_HEIGHT: f32 = 340.0;
-const MAP_MAX_POINTS: usize = 4000;
+pub(crate) const MAP_MAX_POINTS: usize = 4000;
 /// The close-up map draws the whole run in more detail (~1 m between points on a 12 km stage).
-const ZOOM_MAP_MAX_POINTS: usize = 20_000;
+pub(crate) const ZOOM_MAP_MAX_POINTS: usize = 20_000;
 /// Smallest area around the car shown by the close-up map.
 const ZOOM_MAP_MIN_HALF_M: f64 = 25.0;
 
@@ -21,15 +23,36 @@ pub(crate) fn map_point(p: [f32; 2]) -> [f64; 2] {
     [f64::from(p[0]), f64::from(p[1])]
 }
 
-/// Map positions of a shown run, thinned to at most ~`max_points`.
-fn track_points(s: &Shown<'_>, max_points: usize) -> Vec<[f64; 2]> {
-    let positions = &s.open.rec.positions[s.run.pos.clone()];
-    let step = positions.len().div_ceil(max_points).max(1);
+/// Map positions thinned to at most ~`max_points`: every `step`-th sample,
+/// starting with the first one.
+pub(crate) fn thin(positions: &[[f32; 2]], max_points: usize) -> Vec<PlotPoint> {
+    let step = positions.len().div_ceil(max_points.max(1)).max(1);
     positions
         .iter()
         .step_by(step)
-        .map(|&p| map_point(p))
+        .map(|&p| {
+            let [x, y] = map_point(p);
+            PlotPoint::new(x, y)
+        })
         .collect()
+}
+
+/// The thinned tracks of one run, made once when the recording is opened.
+pub(crate) struct Tracks {
+    /// Thinned to [`MAP_MAX_POINTS`], for the stage map.
+    pub(crate) whole: Vec<PlotPoint>,
+    /// Thinned to [`ZOOM_MAP_MAX_POINTS`], for the close-up map.
+    pub(crate) close: Vec<PlotPoint>,
+}
+
+/// Tracks of the run whose position samples are `pos` in `positions`. A bad
+/// range gives empty tracks.
+pub(crate) fn run_tracks(positions: &[[f32; 2]], pos: Range<usize>) -> Tracks {
+    let samples = positions.get(pos).unwrap_or_default();
+    Tracks {
+        whole: thin(samples, MAP_MAX_POINTS),
+        close: thin(samples, ZOOM_MAP_MAX_POINTS),
+    }
 }
 
 /// Track seen from above, one line per run, with the cursor position. The
@@ -49,8 +72,11 @@ pub(crate) fn map_plot(
         .allow_scroll(false)
         .show(ui, |pu| {
             for s in runs {
-                let pts = track_points(s, MAP_MAX_POINTS);
-                pu.line(Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color));
+                if let Some(t) = s.open.tracks.get(s.run.index) {
+                    pu.line(
+                        Line::new(s.name.as_str(), PlotPoints::Borrowed(&t.whole)).color(s.color),
+                    );
+                }
                 if let Some(p) = x.and_then(|x| car_position(s, axis, x)) {
                     pu.points(Points::new("", vec![p]).radius(5.0).color(s.color));
                 }
@@ -64,15 +90,21 @@ pub(crate) fn map_plot(
         });
 }
 
+/// Indices of the samples of a path with sorted distances `dist` that lie in
+/// `start..=end`. Same as filtering with `(start..=end).contains(d)`, but
+/// found by binary search. An empty range if `start > end`.
+pub(crate) fn corner_span(dist: &[f64], start: f64, end: f64) -> Range<usize> {
+    let from = dist.partition_point(|&d| d < start);
+    let to = dist.partition_point(|&d| d <= end);
+    from..to.max(from)
+}
+
 /// The stretch of the reference path that belongs to corner `c`, in white.
 fn highlight_corner(pu: &mut PlotUi<'_>, set: &CornerSet, c: &Corner) {
     let (dist, pos) = &*set.path;
-    let pts: Vec<[f64; 2]> = dist
-        .iter()
-        .zip(pos)
-        .filter(|(d, _)| (c.start..=c.end).contains(*d))
-        .map(|(_, &p)| map_point(p))
-        .collect();
+    let n = dist.len().min(pos.len());
+    let span = corner_span(&dist[..n], c.start, c.end);
+    let pts: Vec<[f64; 2]> = pos[span].iter().map(|&p| map_point(p)).collect();
     pu.line(
         Line::new("", PlotPoints::new(pts))
             .color(Color32::WHITE)
@@ -84,6 +116,12 @@ fn highlight_corner(pu: &mut PlotUi<'_>, set: &CornerSet, c: &Corner) {
 fn corner_text(c: &Corner) -> Text {
     let at = PlotPoint::new(c.apex_pos[0], c.apex_pos[1]);
     Text::new("", at, format!("T{}", c.number))
+}
+
+/// True if `p` lies in the square of half-width `half` around `center`
+/// (edges included), on both axes.
+pub(crate) fn in_box(p: [f64; 2], center: [f64; 2], half: f64) -> bool {
+    (p[0] - center[0]).abs() <= half && (p[1] - center[1]).abs() <= half
 }
 
 /// Map position of `run`'s car at plot x `x`, interpolated between samples
@@ -196,23 +234,99 @@ pub(crate) fn zoom_map_plot(
                 ));
             }
             for s in runs {
-                let pts = track_points(s, ZOOM_MAP_MAX_POINTS);
-                pu.line(
-                    Line::new(s.name.as_str(), PlotPoints::new(pts))
-                        .color(s.color)
-                        .width(2.0),
-                );
+                if let Some(t) = s.open.tracks.get(s.run.index) {
+                    pu.line(
+                        Line::new(s.name.as_str(), PlotPoints::Borrowed(&t.close))
+                            .color(s.color)
+                            .width(2.0),
+                    );
+                }
                 if let Some(p) = car_position(s, axis, x) {
                     pu.points(Points::new("", vec![p]).radius(6.0).color(s.color));
                 }
             }
             if let Some(set) = corners {
                 for c in set.list.iter() {
-                    pu.text(corner_text(c));
+                    // Labels far outside the box are not drawn. Without a
+                    // centre every label is drawn, as before.
+                    if center.is_none_or(|ce| in_box(c.apex_pos, ce, half)) {
+                        pu.text(corner_text(c));
+                    }
                 }
                 if let Some(c) = selected.and_then(|i| set.list.get(i)) {
                     highlight_corner(pu, set, c);
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(n: usize) -> Vec<[f32; 2]> {
+        (0..n).map(|i| [i as f32, 2.0 * i as f32]).collect()
+    }
+
+    #[test]
+    fn thin_keeps_first_point_and_limit() {
+        let positions = line(1000);
+        for max in [1, 7, 30, 999] {
+            let thinned = thin(&positions, max);
+            assert!(thinned.len() <= max, "max {max}: {}", thinned.len());
+            assert_eq!((thinned[0].x, thinned[0].y), (0.0, 0.0), "max {max}");
+        }
+    }
+
+    #[test]
+    fn thin_leaves_short_input_unchanged() {
+        let positions = line(10);
+        for max in [10, 11, 100] {
+            let thinned = thin(&positions, max);
+            assert_eq!(thinned.len(), 10, "max {max}");
+            for (p, t) in positions.iter().zip(&thinned) {
+                assert_eq!([t.x, t.y], map_point(*p));
+            }
+        }
+        assert!(thin(&[], 5).is_empty());
+    }
+
+    #[test]
+    fn corner_span_matches_filter() {
+        // Sorted, with repeated distances and values on the ends.
+        let dist = [0.0, 1.0, 1.0, 2.0, 3.5, 3.5, 3.5, 5.0, 7.0, 7.0, 9.0];
+        let cases = [
+            (1.0, 3.5),
+            (0.5, 1.0),
+            (3.5, 3.5),
+            (3.6, 4.0),
+            (-1.0, 0.0),
+            (9.0, 20.0),
+            (5.0, 4.0),
+            (0.0, 9.0),
+            (10.0, 11.0),
+            (1.0, 1.0),
+            (2.5, 2.5),
+            (7.0, 7.0),
+        ];
+        for (start, end) in cases {
+            let oracle: Vec<usize> = (0..dist.len())
+                .filter(|&i| (start..=end).contains(&dist[i]))
+                .collect();
+            let span = corner_span(&dist, start, end);
+            let got: Vec<usize> = span.collect();
+            assert_eq!(got, oracle, "span {start}..={end}");
+        }
+    }
+
+    #[test]
+    fn in_box_includes_edges_on_both_axes() {
+        let (center, half) = ([10.0, 20.0], 5.0);
+        assert!(in_box([10.0, 20.0], center, half));
+        assert!(in_box([15.0, 25.0], center, half));
+        assert!(in_box([5.0, 15.0], center, half));
+        assert!(!in_box([15.1, 20.0], center, half));
+        assert!(!in_box([10.0, 25.5], center, half));
+        assert!(!in_box([4.9, 20.0], center, half));
+    }
 }
