@@ -123,12 +123,13 @@ impl DeltaOverlay {
 
     /// The settings with every value in its allowed range.
     pub fn clamped(&self) -> Self {
+        let d = Self::default();
         Self {
-            bar_range_s: clamp_or(self.bar_range_s, BAR_RANGE_S, 2.0),
-            x: clamp_or(self.x, 0.0..=1.0, 0.5),
-            y: clamp_or(self.y, 0.0..=1.0, 0.08),
-            scale: clamp_or(self.scale, SCALE_RANGE, 1.0),
-            opacity: clamp_or(self.opacity, OPACITY_RANGE, 0.85),
+            bar_range_s: clamp_or(self.bar_range_s, BAR_RANGE_S, d.bar_range_s),
+            x: clamp_or(self.x, 0.0..=1.0, d.x),
+            y: clamp_or(self.y, 0.0..=1.0, d.y),
+            scale: clamp_or(self.scale, SCALE_RANGE, d.scale),
+            opacity: clamp_or(self.opacity, OPACITY_RANGE, d.opacity),
             ..self.clone()
         }
     }
@@ -181,13 +182,13 @@ pub fn fractions(area: Area, size: (i32, i32), pos: (i32, i32)) -> (f64, f64) {
 /// Store a new position and size of the delta overlay in the settings file,
 /// changing nothing else (the viewer may have saved other settings).
 pub fn save_delta_placement(path: &Path, monitor: usize, x: f64, y: f64, scale: f32) -> Result<()> {
-    let mut c = Config::load(path)?;
-    let d = &mut c.overlays.delta;
-    d.monitor = monitor;
-    d.x = x;
-    d.y = y;
-    d.scale = scale;
-    c.save(path)
+    Config::edit(path, |c| {
+        let d = &mut c.overlays.delta;
+        d.monitor = monitor;
+        d.x = x;
+        d.y = y;
+        d.scale = scale;
+    })
 }
 
 #[cfg(test)]

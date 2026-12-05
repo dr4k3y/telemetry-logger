@@ -14,7 +14,6 @@ use tl_capture::{CaptureState, Phase, StatusSnapshot};
 use tl_games::Game;
 use tl_logger::applog::AppLog;
 use tl_logger::captures::{Captures, most_relevant};
-use tl_logger::config::{CaptureSection, GameSection};
 use tl_logger::overlay_process::{OverlayProcess, RestartPolicy, format_exit_code};
 use tl_logger::{Config, INSTANCE_MUTEX, QUIT_EVENT, SETTINGS_CHANGED_EVENT, report};
 use tl_win::ui::{
@@ -297,10 +296,7 @@ impl App {
             // from the file, not our copy: the viewer may have saved other
             // settings we have not reloaded yet.
             self.config.capture.auto_record = on;
-            let saved = Config::load(&self.config_path).and_then(|mut c| {
-                c.capture.auto_record = on;
-                c.save(&self.config_path)
-            });
+            let saved = Config::edit(&self.config_path, |c| c.capture.auto_record = on);
             if let Err(e) = saved {
                 self.log.line(&format!("cannot save settings: {e:#}"));
             }
@@ -433,7 +429,7 @@ impl App {
         }
         // Timing, compression and the watched games need new pipelines; never
         // cut a recording short for it.
-        if capture_params(&old) != capture_params(&self.config) {
+        if old.pipeline_params() != self.config.pipeline_params() {
             if self.shown.state == CaptureState::Recording {
                 self.restart_pending = true;
                 self.log
@@ -518,17 +514,6 @@ impl App {
             message_box(TITLE, &format!("{e:#}"), MessageKind::Error);
         }
     }
-}
-
-/// Settings that need new pipelines: capture timing and compression, and
-/// the per-game settings (all but `auto_record` and the output).
-fn capture_params(c: &Config) -> (CaptureSection, Vec<GameSection>) {
-    let capture = CaptureSection {
-        auto_record: true,
-        ..c.capture.clone()
-    };
-    let games = tl_games::GAMES.iter().map(|g| c.game(g.id)).collect();
-    (capture, games)
 }
 
 /// One line for the tray menu and tooltip. `game` is the game of `s`;
@@ -629,19 +614,5 @@ mod tests {
             status_text(acr, &s, &[]),
             "Assetto Corsa Rally running, automatic recording off"
         );
-    }
-
-    #[test]
-    fn auto_record_and_output_do_not_restart_capture() {
-        let a = Config::default();
-        let mut b = a.clone();
-        b.capture.auto_record = !a.capture.auto_record;
-        b.output.dir = "elsewhere".into();
-        assert!(capture_params(&a) == capture_params(&b));
-        b.overlays.delta.enabled = true;
-        b.overlays.delta.scale = 2.0;
-        assert!(capture_params(&a) == capture_params(&b), "overlays");
-        b.capture.zstd_level = 5;
-        assert!(capture_params(&a) != capture_params(&b));
     }
 }

@@ -55,6 +55,12 @@ impl Default for GameSection {
 /// Allowed polling values in microseconds.
 pub const POLL_US_RANGE: std::ops::RangeInclusive<u64> = 100..=20_000;
 
+/// Allowed zstd compression levels (the viewer's slider uses the same range).
+pub const ZSTD_LEVEL_RANGE: std::ops::RangeInclusive<i32> = 1..=19;
+
+/// Bytes per gibibyte, as a float for the free-space settings.
+const GIB: f64 = (1u64 << 30) as f64;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OutputSection {
@@ -94,7 +100,7 @@ impl Default for OutputSection {
             dir: d.dir,
             per_game_subfolders: d.per_game_subfolders,
             file_name_template: d.file_name_template,
-            min_free_gb: d.min_free_bytes as f64 / (1u64 << 30) as f64,
+            min_free_gb: d.min_free_bytes as f64 / GIB,
         }
     }
 }
@@ -133,6 +139,14 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
         }
+    }
+
+    /// Load the file, change it with `f` and save it. Other settings in the
+    /// file are kept as they are.
+    pub fn edit(path: &Path, f: impl FnOnce(&mut Config)) -> Result<()> {
+        let mut c = Self::load(path)?;
+        f(&mut c);
+        c.save(path)
     }
 
     /// Move settings from where older versions kept them.
@@ -197,7 +211,7 @@ impl Config {
             dir: self.output.dir.clone(),
             per_game_subfolders: self.output.per_game_subfolders,
             file_name_template: self.output.file_name_template.clone(),
-            min_free_bytes: (self.output.min_free_gb.max(0.0) * (1u64 << 30) as f64) as u64,
+            min_free_bytes: (self.output.min_free_gb.max(0.0) * GIB) as u64,
             ..OutputConfig::default()
         }
     }
@@ -206,7 +220,10 @@ impl Config {
     pub fn capture_config(&self, game: &Game) -> CaptureConfig {
         CaptureConfig {
             polling: self.polling(game).unwrap_or_default(),
-            zstd_level: self.capture.zstd_level.clamp(1, 19),
+            zstd_level: self
+                .capture
+                .zstd_level
+                .clamp(*ZSTD_LEVEL_RANGE.start(), *ZSTD_LEVEL_RANGE.end()),
             record_rates: self.record_rates(game),
             menu_grace: Duration::from_secs(self.capture.menu_grace_s),
             idle_timeout: Duration::from_secs(self.capture.idle_timeout_s),
@@ -214,6 +231,17 @@ impl Config {
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             ..CaptureConfig::default()
         }
+    }
+
+    /// Settings that need new pipelines: capture timing and compression, and
+    /// the per-game settings (all but `auto_record` and the output).
+    pub fn pipeline_params(&self) -> (CaptureSection, Vec<GameSection>) {
+        let capture = CaptureSection {
+            auto_record: true,
+            ..self.capture.clone()
+        };
+        let games = tl_games::GAMES.iter().map(|g| self.game(g.id)).collect();
+        (capture, games)
     }
 }
 
@@ -307,6 +335,20 @@ poll"
             assert!(c.game(g.id).enabled);
             assert_eq!(c.polling(g), g.polling);
         }
+    }
+
+    #[test]
+    fn auto_record_and_output_do_not_restart_capture() {
+        let a = Config::default();
+        let mut b = a.clone();
+        b.capture.auto_record = !a.capture.auto_record;
+        b.output.dir = "elsewhere".into();
+        assert!(a.pipeline_params() == b.pipeline_params());
+        b.overlays.delta.enabled = true;
+        b.overlays.delta.scale = 2.0;
+        assert!(a.pipeline_params() == b.pipeline_params(), "overlays");
+        b.capture.zstd_level = 5;
+        assert!(a.pipeline_params() != b.pipeline_params());
     }
 
     #[test]
