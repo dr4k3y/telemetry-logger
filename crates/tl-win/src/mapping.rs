@@ -1,9 +1,8 @@
 use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::NonNull;
 
-use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
-};
+use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_ALL_ACCESS, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS,
     MapViewOfFile, OpenFileMappingW, PAGE_READWRITE, UnmapViewOfFile,
@@ -15,7 +14,8 @@ use windows_sys::Win32::System::Memory::{
 /// reads are volatile and a copy may be torn. Callers detect tearing by
 /// comparing a packet counter before and after the copy.
 pub struct SharedMapping {
-    handle: HANDLE,
+    // Closes the mapping handle; the view is unmapped first in `Drop`.
+    _handle: OwnedHandle,
     view: NonNull<u8>,
     len: usize,
 }
@@ -37,15 +37,19 @@ impl SharedMapping {
         if handle.is_null() {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: `handle` was just opened and checked, and nothing else owns it.
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
         // SAFETY: `handle` is a valid file-mapping handle opened with FILE_MAP_READ.
-        let view = unsafe { MapViewOfFile(handle, FILE_MAP_READ, 0, 0, len) };
+        let view = unsafe { MapViewOfFile(handle.as_raw_handle(), FILE_MAP_READ, 0, 0, len) };
+        // On failure `handle` is dropped and closed.
         let Some(view) = NonNull::new(view.Value.cast::<u8>()) else {
-            let err = io::Error::last_os_error();
-            // SAFETY: `handle` is valid and owned by us; it is not used afterwards.
-            unsafe { CloseHandle(handle) };
-            return Err(err);
+            return Err(io::Error::last_os_error());
         };
-        Ok(Self { handle, view, len })
+        Ok(Self {
+            _handle: handle,
+            view,
+            len,
+        })
     }
 
     /// Number of mapped bytes.
@@ -162,12 +166,12 @@ pub struct CopyOutcome {
 
 impl Drop for SharedMapping {
     fn drop(&mut self) {
-        // SAFETY: the view and handle were created in `open_read` and are released exactly once.
+        // Only unmap here. The `handle` field is closed after this runs.
+        // SAFETY: the view was created in `open_read` and is unmapped exactly once.
         unsafe {
             UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
                 Value: self.view.as_ptr().cast(),
             });
-            CloseHandle(self.handle);
         }
     }
 }
@@ -177,7 +181,8 @@ impl Drop for SharedMapping {
 /// Used by the game simulator in `tl-dev` to stand in for the real game in
 /// tests; the logger itself never creates or writes mappings.
 pub struct OwnedMapping {
-    handle: HANDLE,
+    // Closes the mapping handle; the view is unmapped first in `Drop`.
+    _handle: OwnedHandle,
     view: NonNull<u8>,
     len: usize,
 }
@@ -206,24 +211,27 @@ impl OwnedMapping {
         if handle.is_null() {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: `handle` was just created and checked, and nothing else owns it.
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
         // SAFETY: plain FFI call, read immediately after CreateFileMappingW.
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            // SAFETY: handle is valid and not used afterwards.
-            unsafe { CloseHandle(handle) };
+            // `handle` is dropped here, which closes it.
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!("mapping {name} already exists"),
             ));
         }
         // SAFETY: valid mapping handle of at least `len` bytes.
-        let view = unsafe { MapViewOfFile(handle, FILE_MAP_ALL_ACCESS, 0, 0, len) };
+        let view = unsafe { MapViewOfFile(handle.as_raw_handle(), FILE_MAP_ALL_ACCESS, 0, 0, len) };
+        // On failure `handle` is dropped and closed.
         let Some(view) = NonNull::new(view.Value.cast::<u8>()) else {
-            let err = io::Error::last_os_error();
-            // SAFETY: handle is valid and not used afterwards.
-            unsafe { CloseHandle(handle) };
-            return Err(err);
+            return Err(io::Error::last_os_error());
         };
-        Ok(Self { handle, view, len })
+        Ok(Self {
+            _handle: handle,
+            view,
+            len,
+        })
     }
 
     /// Copy `src` into the mapping at `offset`.
@@ -263,12 +271,12 @@ impl OwnedMapping {
 
 impl Drop for OwnedMapping {
     fn drop(&mut self) {
-        // SAFETY: created in `create` and released exactly once.
+        // Only unmap here. The `handle` field is closed after this runs.
+        // SAFETY: the view was created in `create` and is unmapped exactly once.
         unsafe {
             UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
                 Value: self.view.as_ptr().cast(),
             });
-            CloseHandle(self.handle);
         }
     }
 }

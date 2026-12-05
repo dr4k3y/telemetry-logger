@@ -1,7 +1,8 @@
 use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE, SetWaitableTimer,
     TIMER_ALL_ACCESS, WaitForSingleObject,
@@ -15,12 +16,9 @@ use crate::check;
 /// Uses `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` (Windows 10 1803+) and falls
 /// back to a regular waitable timer (~1-15.6 ms precision) on older systems.
 pub struct HiResTimer {
-    handle: HANDLE,
+    handle: OwnedHandle,
     high_resolution: bool,
 }
-
-// SAFETY: a waitable timer handle may be used from any thread.
-unsafe impl Send for HiResTimer {}
 
 impl HiResTimer {
     pub fn new() -> io::Result<Self> {
@@ -34,6 +32,8 @@ impl HiResTimer {
             )
         };
         if !handle.is_null() {
+            // SAFETY: `handle` was just created and checked, and nothing else owns it.
+            let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
             return Ok(Self {
                 handle,
                 high_resolution: true,
@@ -46,6 +46,8 @@ impl HiResTimer {
         if handle.is_null() {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: `handle` was just created and checked, and nothing else owns it.
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
         Ok(Self {
             handle,
             high_resolution: false,
@@ -64,20 +66,22 @@ impl HiResTimer {
         let units = (dur.as_nanos() / 100).clamp(1, i64::MAX as u128) as i64;
         let due = -units;
         // SAFETY: `self.handle` is a valid timer handle; no completion routine.
-        check(unsafe { SetWaitableTimer(self.handle, &due, 0, None, std::ptr::null(), 0) })?;
+        check(unsafe {
+            SetWaitableTimer(
+                self.handle.as_raw_handle(),
+                &due,
+                0,
+                None,
+                std::ptr::null(),
+                0,
+            )
+        })?;
         // SAFETY: valid handle.
-        let r = unsafe { WaitForSingleObject(self.handle, INFINITE) };
+        let r = unsafe { WaitForSingleObject(self.handle.as_raw_handle(), INFINITE) };
         if r != WAIT_OBJECT_0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())
-    }
-}
-
-impl Drop for HiResTimer {
-    fn drop(&mut self) {
-        // SAFETY: handle created in `new` and released exactly once.
-        unsafe { CloseHandle(self.handle) };
     }
 }
 
