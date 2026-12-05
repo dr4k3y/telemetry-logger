@@ -1,10 +1,11 @@
 //! Track maps: the whole stage and a close-up that follows the plots.
 
-use eframe::egui;
-use egui_plot::{Line, Plot, PlotBounds, PlotPoints, Points};
-use tl_analysis::Run;
+use eframe::egui::{self, Color32};
+use egui_plot::{Line, Plot, PlotBounds, PlotPoint, PlotPoints, PlotUi, Points, Text};
 use tl_analysis::series::nearest_index;
+use tl_analysis::{Corner, Run};
 
+use crate::corners::CornerSet;
 use crate::plots::{delta_reference, frame_at};
 use crate::{Shown, XAxis, x_axis};
 
@@ -31,8 +32,16 @@ fn track_points(s: &Shown<'_>, max_points: usize) -> Vec<[f64; 2]> {
         .collect()
 }
 
-/// Track seen from above, one line per run, with the cursor position.
-pub(crate) fn map_plot(ui: &mut egui::Ui, runs: &[Shown<'_>], axis: XAxis, x: Option<f64>) {
+/// Track seen from above, one line per run, with the cursor position. The
+/// selected corner (index into the corner list) is highlighted.
+pub(crate) fn map_plot(
+    ui: &mut egui::Ui,
+    runs: &[Shown<'_>],
+    axis: XAxis,
+    x: Option<f64>,
+    corners: Option<&CornerSet>,
+    selected: Option<usize>,
+) {
     Plot::new("map")
         .height(MAP_HEIGHT)
         .data_aspect(1.0)
@@ -46,7 +55,35 @@ pub(crate) fn map_plot(ui: &mut egui::Ui, runs: &[Shown<'_>], axis: XAxis, x: Op
                     pu.points(Points::new("", vec![p]).radius(5.0).color(s.color));
                 }
             }
+            if let Some(set) = corners
+                && let Some(c) = selected.and_then(|i| set.list.get(i))
+            {
+                highlight_corner(pu, set, c);
+                pu.text(corner_text(c));
+            }
         });
+}
+
+/// The stretch of the reference path that belongs to corner `c`, in white.
+fn highlight_corner(pu: &mut PlotUi<'_>, set: &CornerSet, c: &Corner) {
+    let (dist, pos) = &*set.path;
+    let pts: Vec<[f64; 2]> = dist
+        .iter()
+        .zip(pos)
+        .filter(|(d, _)| (c.start..=c.end).contains(*d))
+        .map(|(_, &p)| map_point(p))
+        .collect();
+    pu.line(
+        Line::new("", PlotPoints::new(pts))
+            .color(Color32::WHITE)
+            .width(4.0),
+    );
+}
+
+/// `T{n}` label at the apex of corner `c`.
+fn corner_text(c: &Corner) -> Text {
+    let at = PlotPoint::new(c.apex_pos[0], c.apex_pos[1]);
+    Text::new("", at, format!("T{}", c.number))
 }
 
 /// Map position of `run`'s car at plot x `x`.
@@ -72,13 +109,16 @@ pub(crate) fn view_width_m(run: &Run, axis: XAxis, lo: f64, hi: f64) -> Option<f
 /// Close-up map that follows the plots: it shows as much road as the plots
 /// show (the visible distance), always centred on the car of the run the
 /// time delta is measured against (see [`delta_reference`]) at the cursor
-/// (or at the middle of the visible range).
+/// (or at the middle of the visible range). Every corner gets a label; the
+/// selected corner is highlighted.
 pub(crate) fn zoom_map_plot(
     ui: &mut egui::Ui,
     runs: &[Shown<'_>],
     axis: XAxis,
     hover_x: Option<f64>,
     view_x: Option<(f64, f64)>,
+    corners: Option<&CornerSet>,
+    selected: Option<usize>,
 ) {
     let Some(reference) = delta_reference(runs).map(|i| &runs[i]) else {
         return;
@@ -120,6 +160,14 @@ pub(crate) fn zoom_map_plot(
                 );
                 if let Some(p) = car_position(s, axis, x) {
                     pu.points(Points::new("", vec![p]).radius(6.0).color(s.color));
+                }
+            }
+            if let Some(set) = corners {
+                for c in set.list.iter() {
+                    pu.text(corner_text(c));
+                }
+                if let Some(c) = selected.and_then(|i| set.list.get(i)) {
+                    highlight_corner(pu, set, c);
                 }
             }
         });

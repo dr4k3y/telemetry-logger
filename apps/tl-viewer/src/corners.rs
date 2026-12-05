@@ -18,8 +18,6 @@ pub(crate) struct CornerSet {
     key: (PathBuf, usize),
     pub(crate) list: Arc<[Corner]>,
     /// Map positions of the reference run by run distance.
-    // Read by the track maps (T35).
-    #[allow(dead_code)]
     pub(crate) path: Arc<(Vec<f64>, Vec<[f32; 2]>)>,
 }
 
@@ -288,4 +286,34 @@ fn turn_angle(c: &Corner) -> String {
         Turn::Right => 'R',
     };
     format!("{turn} {:.0}°", c.angle_deg)
+}
+
+/// Where a corner sits on the plot x axis, for the markers.
+pub(crate) struct CornerMark {
+    pub(crate) number: usize,
+    pub(crate) x_apex: f64,
+    pub(crate) x_start: f64,
+    pub(crate) x_end: f64,
+}
+
+/// Markers of `corners` on `axis`, measured on the reference run. A corner
+/// whose distance does not convert to the axis (past the distance driven) is
+/// left out.
+pub(crate) fn corner_marks(corners: &[Corner], reference: &Run, axis: XAxis) -> Vec<CornerMark> {
+    corners
+        .iter()
+        .filter_map(|c| {
+            let (x_start, x_end) = corner_x_range(c, reference, axis)?;
+            let x_apex = match axis {
+                XAxis::Distance => c.apex,
+                XAxis::Time => time_at_distance(&reference.x_dist, &reference.x_time, c.apex)?,
+            };
+            Some(CornerMark {
+                number: c.number,
+                x_apex,
+                x_start,
+                x_end,
+            })
+        })
+        .collect()
 }

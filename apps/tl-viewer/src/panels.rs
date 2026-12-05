@@ -361,17 +361,18 @@ impl Viewer {
         let axis = self.settings.axis;
         let runs = self.shown_runs();
         let (hover_x, view_x) = (self.hover_x, self.view_x);
-        let corners = self.corners.as_ref().map(|c| c.list.clone());
+        let corners = self.corners.as_ref();
+        let list = corners.map(|c| c.list.clone());
         let selected = self.selected_corner;
         let mut clicked = None;
         egui::ScrollArea::vertical().id_salt("info").show(ui, |ui| {
             if self.settings.show_map {
-                map_plot(ui, &runs, axis, hover_x);
+                map_plot(ui, &runs, axis, hover_x, corners, selected);
                 ui.add_space(4.0);
-                zoom_map_plot(ui, &runs, axis, hover_x, view_x);
+                zoom_map_plot(ui, &runs, axis, hover_x, view_x, corners, selected);
                 ui.separator();
             }
-            if let Some(list) = corners.as_deref().filter(|l| !l.is_empty()) {
+            if let Some(list) = list.as_deref().filter(|l| !l.is_empty()) {
                 clicked = crate::corners::corner_times_table(ui, &runs, list, selected);
                 ui.separator();
             }

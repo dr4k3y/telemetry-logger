@@ -206,3 +206,36 @@ fn corner_times_per_run_and_missing_corner() {
     assert_eq!(rounded, vec![vec![Some(10_000), Some(15_000), None]]);
     assert!(crate::corners::corner_times(&[], &[&fast]).is_empty());
 }
+
+#[test]
+fn corner_marks_follow_the_axis() {
+    use crate::corners::corner_marks;
+    // The helper run: time is distance / 10. Its distance ends at 100 m.
+    let r = run(0, 0..11, true, 0.0);
+    let c = Corner {
+        number: 3,
+        turn: Turn::Left,
+        angle_deg: 85.4,
+        entry: 30.0,
+        apex: 50.0,
+        exit: 70.0,
+        start: 25.0,
+        end: 75.0,
+        apex_pos: [0.0, 0.0],
+    };
+    // The second corner ends past the distance driven: no mark.
+    let late = Corner {
+        number: 4,
+        apex: 60.0,
+        end: 150.0,
+        ..c.clone()
+    };
+    let m = corner_marks(&[c.clone(), late], &r, XAxis::Time);
+    assert_eq!(m.len(), 1);
+    assert_eq!(
+        (m[0].number, m[0].x_apex, m[0].x_start, m[0].x_end),
+        (3, 5.0, 2.5, 7.5)
+    );
+    let m = corner_marks(&[c], &r, XAxis::Distance);
+    assert_eq!((m[0].x_apex, m[0].x_start, m[0].x_end), (50.0, 25.0, 75.0));
+}
