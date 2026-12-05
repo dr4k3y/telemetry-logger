@@ -3,6 +3,7 @@
 //! from several recordings of the same stage) and a track map. Run it after driving; it is not meant to run next to the game.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod corners;
 mod files;
 mod labels;
 mod loading;
@@ -25,6 +26,7 @@ use eframe::egui::{self, Color32};
 use serde::{Deserialize, Serialize};
 use tl_analysis::{Channel, Recording, Run};
 
+use crate::corners::CornerSet;
 use crate::files::FileEntry;
 use crate::labels::run_name;
 use crate::loading::{Msg, Open};
@@ -119,6 +121,12 @@ struct Viewer {
     view_x: Option<(f64, f64)>,
     /// Reset the plots to the whole run on the next frame (new file or x axis).
     reset_view: bool,
+    /// Corners of the reference run.
+    corners: Option<CornerSet>,
+    /// Selected corner (index into its list); `None` shows the whole run.
+    selected_corner: Option<usize>,
+    /// Plot x range to zoom to on the next frame (set by a corner selection).
+    zoom_to: Option<(f64, f64)>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     /// Channels of the open game (from the first open recording).
@@ -151,6 +159,9 @@ impl Viewer {
             hover_x: None,
             view_x: None,
             reset_view: false,
+            corners: None,
+            selected_corner: None,
+            zoom_to: None,
             tx,
             rx,
             catalog: Vec::new(),
@@ -273,6 +284,7 @@ impl Viewer {
 impl eframe::App for Viewer {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.receive(ui.ctx());
+        self.update_corners();
         self.request_missing(ui.ctx());
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::left("side")
