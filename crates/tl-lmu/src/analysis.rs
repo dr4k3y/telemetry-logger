@@ -4,10 +4,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use core::mem::{offset_of, size_of};
-use tl_analysis::{ChannelSource, Columns, GameDecoder, Recording, Run, column, frame_count};
-use tl_format::{ChunkKind, ChunkRef, Reader};
+use tl_analysis::{
+    ChannelSource, Columns, GameDecoder, Preloader, Recording, Run, check_game, page_id,
+};
+use tl_format::{ChunkKind, Reader};
 
 use crate::channels::telemetry_channels;
 use crate::laps::{ScoringSample, TelemSample, split_laps};
@@ -66,36 +68,11 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
     let mut r =
         Reader::open_path(path).with_context(|| format!("cannot open {}", path.display()))?;
     let header = r.header().clone();
-    match (
-        header.meta(tl_format::meta::GAME),
-        header.meta(tl_format::meta::LAYOUT),
-    ) {
-        (Some(GAME_ID), Some(LAYOUT)) => {}
-        (game, layout) => bail!(
-            "unsupported recording (game {}, layout {})",
-            game.unwrap_or("?"),
-            layout.unwrap_or("?")
-        ),
-    }
-    let page_id = |name: &str, size: usize| -> Result<u16> {
-        let info = header
-            .pages
-            .iter()
-            .find(|p| p.name == name)
-            .with_context(|| format!("no {name} page in the recording"))?;
-        if info.size as usize != size {
-            bail!("{name} page has {} bytes, expected {size}", info.size);
-        }
-        Ok(info.id)
-    };
-    let telem_id = page_id(TELEMETRY_PAGE, size_of::<Telemetry>())?;
-    let scoring_id = page_id(SCORING_PAGE, size_of::<ScoringFrame>())?;
+    check_game(&header, GAME_ID, LAYOUT)?;
+    let telem_id = page_id(&header, TELEMETRY_PAGE, size_of::<Telemetry>())?;
+    let scoring_id = page_id(&header, SCORING_PAGE, size_of::<ScoringFrame>())?;
 
     let channels = telemetry_channels();
-    let wanted: Vec<usize> = preload
-        .iter()
-        .filter_map(|n| channels.iter().position(|c| &c.name == n))
-        .collect();
 
     let (et_o, lap_o, start_o, pos_o) = (
         offset_of!(Telemetry, elapsed_time),
@@ -107,17 +84,7 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
     let track_len_o = offset_of!(Scoring, lap_dist);
 
     let scan = r.scan()?;
-    // Capacity of everything with one value per channel-page frame.
-    let page_chunks: Vec<ChunkRef> = scan
-        .chunks
-        .iter()
-        .filter(|c| c.header.kind == ChunkKind::Frames && c.header.page == telem_id)
-        .copied()
-        .collect();
-    let n_frames = frame_count(&page_chunks);
-    let mut preloaded: Vec<Vec<f32>> = wanted.iter().map(|_| column(n_frames)).collect();
-    let mut chunks = Vec::new();
-    let mut frame_t: Vec<f64> = column(n_frames);
+    let mut preloader = Preloader::new(&channels, preload, telem_id, &scan.chunks);
     let mut telem = Vec::new();
     let mut positions = Vec::new();
     let mut scoring = Vec::new();
@@ -128,7 +95,6 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
                 let frames = r.read_frames(c)?;
                 for (ts, f) in frames.iter() {
                     let t = header.seconds(ts);
-                    frame_t.push(t);
                     telem.push(TelemSample {
                         t,
                         et: read_f64(f, et_o),
@@ -140,11 +106,7 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
                         read_f64(f, pos_o + offset_of!(Vec3, z)),
                     ));
                 }
-                for (&ci, v) in wanted.iter().zip(&mut preloaded) {
-                    let ch = &channels[ci];
-                    v.extend((0..frames.len()).map(|i| ch.value(frames.frame(i))));
-                }
-                chunks.push(*c);
+                preloader.add(&channels, &header, c, &frames);
             }
             ChunkKind::Frames if c.header.page == scoring_id => {
                 let frames = r.read_frames(c)?;
@@ -161,6 +123,7 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
         }
     }
 
+    let (frame_t, chunks, preloaded) = preloader.finish();
     let runs = split_laps(&telem, &scoring)
         .into_iter()
         .enumerate()
@@ -191,5 +154,5 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
         damaged_tail: scan.damaged_tail,
         source: ChannelSource::new(path.to_path_buf(), telem_id, chunks),
     };
-    Ok((rec, wanted.into_iter().zip(preloaded).collect()))
+    Ok((rec, preloaded))
 }
