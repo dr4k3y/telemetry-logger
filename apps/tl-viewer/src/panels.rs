@@ -361,6 +361,9 @@ impl Viewer {
         let axis = self.settings.axis;
         let runs = self.shown_runs();
         let (hover_x, view_x) = (self.hover_x, self.view_x);
+        let corners = self.corners.as_ref().map(|c| c.list.clone());
+        let selected = self.selected_corner;
+        let mut clicked = None;
         egui::ScrollArea::vertical().id_salt("info").show(ui, |ui| {
             if self.settings.show_map {
                 map_plot(ui, &runs, axis, hover_x);
@@ -368,8 +371,15 @@ impl Viewer {
                 zoom_map_plot(ui, &runs, axis, hover_x, view_x);
                 ui.separator();
             }
+            if let Some(list) = corners.as_deref().filter(|l| !l.is_empty()) {
+                clicked = crate::corners::corner_times_table(ui, &runs, list, selected);
+                ui.separator();
+            }
             values_or_help(ui, &runs, axis, hover_x, &self.channels, &self.catalog);
         });
+        if let Some(i) = clicked {
+            self.select_corner(Some(i));
+        }
     }
 }
 
