@@ -93,6 +93,7 @@ impl Viewer {
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let res = tl_games::open_recording(&path, &preload).map_err(|e| format!("{e:#}"));
+            // The receiver is gone only when the viewer closes: nothing to do then.
             let _ = tx.send(Msg::Opened(path, Box::new(res)));
             ctx.request_repaint();
         });
@@ -139,6 +140,7 @@ impl Viewer {
         );
         std::thread::spawn(move || {
             let res = src.load(&chans).map_err(|e| format!("{e:#}"));
+            // The receiver is gone only when the viewer closes: nothing to do then.
             let _ = tx.send(Msg::Loaded(path, missing, res));
             ctx.request_repaint();
         });
@@ -167,8 +169,6 @@ impl Viewer {
                             } else {
                                 self.opens.clear();
                                 self.set_game(&rec);
-                            }
-                            if !add {
                                 self.reset_view = true;
                                 self.view_x = None;
                             }

@@ -66,10 +66,10 @@ enum XAxis {
     Distance,
 }
 
-/// Settings remembered between sessions.
+/// State remembered between sessions.
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
-struct Settings {
+struct ViewerState {
     folder: Option<PathBuf>,
     /// Ticked channels per game id (channel names differ between games).
     game_channels: HashMap<String, Vec<String>>,
@@ -79,7 +79,7 @@ struct Settings {
     game_filter: Option<String>,
 }
 
-impl Default for Settings {
+impl Default for ViewerState {
     fn default() -> Self {
         Self {
             folder: None,
@@ -100,7 +100,7 @@ struct Shown<'a> {
 }
 
 struct Viewer {
-    settings: Settings,
+    settings: ViewerState,
     files: Vec<FileEntry>,
     /// Open recordings; the first one decides the stage, the others are
     /// recordings of the same stage added for comparison.
@@ -134,7 +134,7 @@ struct Viewer {
 
 impl Viewer {
     fn new(cc: &eframe::CreationContext<'_>, paths: Vec<PathBuf>) -> Self {
-        let settings: Settings = cc
+        let settings: ViewerState = cc
             .storage
             .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
             .unwrap_or_default();
