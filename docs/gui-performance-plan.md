@@ -94,7 +94,7 @@ All viewer paths are under `apps/tl-viewer/src/`.
    - `RawInput` with `screen_rect` 1400×900, `time: Some(t)`, `predicted_dt: 1/60` and an optional `Event::PointerMoved`.
    - Time `ctx.run_ui(input, |ui| viewer.draw(ui))` plus `ctx.tessellate(out.shapes, out.pixels_per_point)`.
 6. **`bench.rs`, scenarios:** 4 runs × 240 s, all 6 channels ticked, map on. Each scenario has 10 warm-up frames, then 120 measured frames with `t += 1/60`.
-   - `hover_distance`: distance axis, whole run. The pointer moves 4 px per frame along y = 200, from x = 400 to the right.
+   - `hover_distance`: distance axis, whole run. The pointer moves 4 px per frame along y = 280 (inside the first channel plot), from x = 400 to the right.
    - `play_time_full`: time axis, `playback.playing = true`, `playback.x = Some(0.0)`, whole run.
    - `play_time_zoom`: as above, plus `zoom_to = Some((0.0, 20.0))` before the warm-up.
 7. **Tests:**

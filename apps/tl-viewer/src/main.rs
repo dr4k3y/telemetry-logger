@@ -19,6 +19,9 @@ mod update;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod bench;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -187,6 +190,41 @@ impl Viewer {
         v
     }
 
+    /// A viewer showing `opens`, with no folder listing and no update check
+    /// (for the benchmark). `channels` are the ticked channel names.
+    #[cfg(test)]
+    fn for_bench(opens: Vec<Open>, channels: Vec<String>) -> Self {
+        let (tx, rx) = channel();
+        let catalog = opens
+            .first()
+            .map(|o| o.rec.channels.clone())
+            .unwrap_or_default();
+        Self {
+            files: Vec::new(),
+            settings: ViewerState::default(),
+            opens,
+            loading: Vec::new(),
+            queued: Vec::new(),
+            error: None,
+            filter: String::new(),
+            hover_x: None,
+            view_x: None,
+            reset_view: false,
+            corners: None,
+            selected_corner: None,
+            zoom_to: None,
+            playback: playback::Playback::default(),
+            tx,
+            rx,
+            catalog,
+            game: None,
+            channels,
+            run_noun: "Run",
+            settings_window: SettingsWindow::new(),
+            updater: update::Updater::idle(),
+        }
+    }
+
     /// List the recordings in `dir`. A game's subfolder (`...\ACR`) lists
     /// the folder above it with that game selected, so switching games is
     /// one click instead of another folder.
@@ -283,10 +321,9 @@ impl Viewer {
         }
         out
     }
-}
 
-impl eframe::App for Viewer {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// Draws one frame into `ui`. Also used by the headless benchmark.
+    fn draw(&mut self, ui: &mut egui::Ui) {
         self.receive(ui.ctx());
         self.update_corners();
         self.request_missing(ui.ctx());
@@ -325,6 +362,12 @@ impl eframe::App for Viewer {
                 self.refresh_files();
             }
         }
+    }
+}
+
+impl eframe::App for Viewer {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

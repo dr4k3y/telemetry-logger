@@ -56,6 +56,15 @@ impl Updater {
         u
     }
 
+    /// An updater that does nothing: state `UpToDate`, no thread and no
+    /// network call. For tests.
+    #[cfg(test)]
+    pub fn idle() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(State::UpToDate)),
+        }
+    }
+
     pub fn state(&self) -> State {
         self.state
             .lock()
