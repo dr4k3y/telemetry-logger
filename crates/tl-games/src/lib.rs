@@ -1,10 +1,10 @@
 //! The one place that knows every supported game.
 //!
-//! Each game lives in its own crate (`tl-acr`, later `tl-lmu`, ...) and
-//! depends only on the shared crates (`tl-win`, `tl-format`, `tl-capture`,
-//! `tl-analysis`), never on another game. The apps reach games only through
-//! this registry, so adding or changing a game touches its crate and one
-//! entry in [`GAMES`], nothing else.
+//! Each game lives in its own crate (`tl-acr`, `tl-lmu`, ...) and depends
+//! only on the shared crates (`tl-win`, `tl-format`, `tl-capture`,
+//! `tl-analysis`, `tl-live`), never on another game. The apps reach games
+//! only through this registry, so adding or changing a game touches its
+//! crate and one entry in [`GAMES`], nothing else.
 
 use std::path::Path;
 
@@ -69,9 +69,21 @@ pub static GAMES: &[Game] = &[
         name: "Assetto Corsa Rally",
         decoder: &tl_acr::analysis::DECODER,
         #[cfg(windows)]
-        source: acr_source,
+        source: |sim| {
+            Some(Box::new(pick(
+                sim,
+                tl_acr::AcrSource::simulated,
+                tl_acr::AcrSource::new,
+            )))
+        },
         #[cfg(windows)]
-        live: acr_live,
+        live: |sim| {
+            Some(Box::new(pick(
+                sim,
+                tl_acr::AcrLive::simulated,
+                tl_acr::AcrLive::new,
+            )))
+        },
         #[cfg(windows)]
         polling: Some(tl_acr::source::DEFAULT_POLLING),
         // Physics runs at ~322 Hz. A third of it keeps driver inputs, speed,
@@ -89,9 +101,21 @@ pub static GAMES: &[Game] = &[
         name: "Le Mans Ultimate",
         decoder: &tl_lmu::analysis::DECODER,
         #[cfg(windows)]
-        source: lmu_source,
+        source: |sim| {
+            Some(Box::new(pick(
+                sim,
+                tl_lmu::LmuSource::simulated,
+                tl_lmu::LmuSource::new,
+            )))
+        },
         #[cfg(windows)]
-        live: lmu_live,
+        live: |sim| {
+            Some(Box::new(pick(
+                sim,
+                tl_lmu::LmuLive::simulated,
+                tl_lmu::LmuLive::new,
+            )))
+        },
         #[cfg(windows)]
         polling: Some(tl_lmu::source::DEFAULT_POLLING),
         // Telemetry comes at only ~100 Hz, about the spacing of ACR at
@@ -106,40 +130,11 @@ pub static GAMES: &[Game] = &[
     },
 ];
 
+/// Picks the simulator constructor or the real one, for the `source` and
+/// `live` entries of [`GAMES`].
 #[cfg(windows)]
-fn lmu_source(sim: bool) -> Option<Box<dyn GameSource>> {
-    Some(Box::new(if sim {
-        tl_lmu::LmuSource::simulated()
-    } else {
-        tl_lmu::LmuSource::new()
-    }))
-}
-
-#[cfg(windows)]
-fn acr_source(sim: bool) -> Option<Box<dyn GameSource>> {
-    Some(Box::new(if sim {
-        tl_acr::AcrSource::simulated()
-    } else {
-        tl_acr::AcrSource::new()
-    }))
-}
-
-#[cfg(windows)]
-fn acr_live(sim: bool) -> Option<Box<dyn LiveSource>> {
-    Some(Box::new(if sim {
-        tl_acr::AcrLive::simulated()
-    } else {
-        tl_acr::AcrLive::new()
-    }))
-}
-
-#[cfg(windows)]
-fn lmu_live(sim: bool) -> Option<Box<dyn LiveSource>> {
-    Some(Box::new(if sim {
-        tl_lmu::LmuLive::simulated()
-    } else {
-        tl_lmu::LmuLive::new()
-    }))
+fn pick<T>(sim: bool, simulated: fn() -> T, real: fn() -> T) -> T {
+    if sim { simulated() } else { real() }
 }
 
 /// Game by id.
@@ -184,6 +179,24 @@ mod tests {
         assert_eq!(name("acr"), "Assetto Corsa Rally");
         assert_eq!(name("lmu"), "Le Mans Ultimate");
         assert_eq!(name("xyz"), "xyz");
+    }
+
+    #[test]
+    fn record_rate_effective() {
+        let r = RecordRate {
+            page: "test",
+            native_hz: 100,
+            default_hz: 40,
+            choices: &[],
+        };
+        assert_eq!(r.effective(None), Some(40));
+        assert_eq!(r.effective(Some(0)), None);
+        assert_eq!(r.effective(Some(50)), Some(50));
+        assert_eq!(r.effective(Some(100)), None);
+        assert_eq!(r.effective(Some(200)), None);
+
+        let every_frame = RecordRate { default_hz: 0, ..r };
+        assert_eq!(every_frame.effective(None), None);
     }
 
     #[cfg(windows)]
