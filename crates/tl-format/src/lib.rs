@@ -41,6 +41,8 @@ pub use writer::Writer;
 pub const MAGIC: [u8; 4] = *b"TLR1";
 /// Current format version.
 pub const FORMAT_VERSION: u16 = 2;
+/// File extension of recordings.
+pub const EXTENSION: &str = "tlr";
 /// Oldest version the reader still understands (v1: frames stored row by row).
 pub const MIN_READ_VERSION: u16 = 1;
 

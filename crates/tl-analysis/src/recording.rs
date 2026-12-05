@@ -207,6 +207,46 @@ pub struct FileInfo {
     pub stage: Option<String>,
 }
 
+/// The item whose run is the fastest finished one (lowest stage time). On a
+/// tie the first item wins.
+pub fn fastest_finished<T>(
+    items: impl IntoIterator<Item = T>,
+    run: impl Fn(&T) -> &Run,
+) -> Option<T> {
+    items
+        .into_iter()
+        .filter(|x| run(x).finished)
+        .min_by(|a, b| run(a).stage_time.total_cmp(&run(b).stage_time))
+}
+
+/// Recordings in `dir` and down to `depth` levels of subfolders, with their
+/// metadata. Entries whose metadata cannot be read are skipped.
+pub fn find_recordings(dir: &Path, depth: u32) -> Vec<(PathBuf, std::fs::Metadata)> {
+    let mut out = Vec::new();
+    collect_recordings(dir, depth, &mut out);
+    out
+}
+
+fn collect_recordings(dir: &Path, depth: u32, out: &mut Vec<(PathBuf, std::fs::Metadata)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let path = e.path();
+        let Ok(meta) = e.metadata() else { continue };
+        if meta.is_dir() {
+            if depth > 0 {
+                collect_recordings(&path, depth - 1, out);
+            }
+        } else if path
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case(tl_format::EXTENSION))
+        {
+            out.push((path, meta));
+        }
+    }
+}
+
 /// Game and stage of the recording at `path` from one header read (cheap
 /// enough for listing a folder); `None` if it is not a readable recording.
 pub fn read_info(path: &Path) -> Option<FileInfo> {
@@ -287,5 +327,67 @@ mod tests {
         assert_eq!(run(Some(10.0)).time_of(12.5), 2.5);
         // Without a clock start the run counts from its first sample.
         assert_eq!(run(None).time_of(12.5), 7.5);
+    }
+
+    fn run_with(stage_time: f32, finished: bool) -> Run {
+        Run {
+            index: 0,
+            start: 0.0,
+            clock_zero: Some(0.0),
+            dist0: 0.0,
+            stage_time,
+            length: 0.0,
+            finished,
+            frames: 0..0,
+            pos: 0..0,
+            x_time: Arc::from(Vec::new()),
+            x_dist: Arc::from(Vec::new()),
+        }
+    }
+
+    #[test]
+    fn fastest_finished_skips_unfinished_and_keeps_the_first_tie() {
+        let items = vec![
+            ("slow", run_with(5.0, true)),
+            ("unfinished", run_with(3.0, false)),
+            ("first", run_with(4.0, true)),
+            ("tie", run_with(4.0, true)),
+        ];
+        assert_eq!(
+            fastest_finished(items, |x| &x.1).map(|x| x.0),
+            Some("first")
+        );
+        let none = vec![("open", run_with(1.0, false))];
+        assert!(fastest_finished(none, |x| &x.1).is_none());
+        let empty: Vec<Run> = Vec::new();
+        assert!(fastest_finished(empty, |r| r).is_none());
+    }
+
+    #[test]
+    fn find_recordings_by_extension_and_depth() {
+        let root = std::env::temp_dir().join(format!("tl-analysis-find-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let deep = root.join("a").join("b");
+        std::fs::create_dir_all(&deep).unwrap();
+        for p in [
+            root.join("one.tlr"),
+            root.join("TWO.TLR"),
+            root.join("note.txt"),
+            root.join("a").join("three.tlr"),
+            deep.join("four.tlr"),
+        ] {
+            std::fs::write(p, b"x").unwrap();
+        }
+        let mut names: Vec<String> = find_recordings(&root, 1)
+            .into_iter()
+            .map(|(p, meta)| {
+                assert!(meta.is_file());
+                p.file_name().unwrap().to_string_lossy().into_owned()
+            })
+            .collect();
+        names.sort();
+        // `four.tlr` is two levels down, beyond depth 1.
+        assert_eq!(names, ["TWO.TLR", "one.tlr", "three.tlr"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

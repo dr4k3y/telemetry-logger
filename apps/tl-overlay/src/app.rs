@@ -144,7 +144,10 @@ pub fn run(opts: Options) -> Result<()> {
         cfg: DeltaOverlay::default(),
         output: OutputConfig::default(),
         follower: LiveFollower::new(sources, f64::from(IDLE_MS) / 1000.0),
-        loader: Loader::start(waker.clone())?,
+        loader: {
+            let waker = waker.clone();
+            Loader::start(move || waker.wake())?
+        },
         window: OverlayWindow::new("Telemetry overlay")?,
         canvas: None,
         shown: None,
