@@ -168,3 +168,124 @@ pub(crate) fn corner_label(c: &Corner) -> String {
     };
     format!("T{}  {turn} {:.0}°", c.number, c.angle_deg)
 }
+
+/// Colour of a corner time that is slower than the reference.
+const LOSS: egui::Color32 = egui::Color32::from_rgb(0xe8, 0x4a, 0x5f);
+/// Colour of a corner time that is faster than the reference.
+const GAIN: egui::Color32 = egui::Color32::from_rgb(0x3c, 0xc8, 0x6e);
+
+/// Time through each corner on each run: `result[corner][run]`, in the order
+/// of `corners` and `runs`. `None` where the run does not reach the corner.
+pub(crate) fn corner_times(corners: &[Corner], runs: &[&Run]) -> Vec<Vec<Option<f64>>> {
+    corners
+        .iter()
+        .map(|c| {
+            runs.iter()
+                .map(|r| tl_analysis::segment_time(&r.x_dist, &r.x_time, c.start, c.end))
+                .collect()
+        })
+        .collect()
+}
+
+/// Corner times table for the info panel. Rows are corners, columns are the
+/// shown runs. Returns the row the user clicked. Scrolls to the selected row
+/// when the selection changes.
+pub(crate) fn corner_times_table(
+    ui: &mut egui::Ui,
+    runs: &[crate::Shown<'_>],
+    list: &[Corner],
+    selected: Option<usize>,
+) -> Option<usize> {
+    let refs: Vec<&Run> = runs.iter().map(|s| s.run).collect();
+    let times = corner_times(list, &refs);
+    let reference = delta_reference(runs)?;
+    let mut clicked = None;
+    // The selection last scrolled to, kept in egui memory so the table
+    // scrolls only when the selection changes.
+    let memory = ui.scope_id().with("corner_times_scrolled");
+    let last: Option<usize> = ui.data(|d| d.get_temp::<Option<usize>>(memory)).flatten();
+    let changed = selected != last;
+    egui::CollapsingHeader::new("Corner times")
+        .default_open(true)
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("corner_times")
+                .max_height(300.0)
+                .show(ui, |ui| {
+                    egui::Grid::new("corner_times")
+                        .striped(true)
+                        .show(ui, |ui| {
+                            ui.label("#");
+                            ui.label("Turn");
+                            for s in runs {
+                                ui.colored_label(s.color, &s.name);
+                            }
+                            ui.end_row();
+                            for (i, c) in list.iter().enumerate() {
+                                let row = ui.selectable_label(
+                                    selected == Some(i),
+                                    format!("T{}", c.number),
+                                );
+                                if row.clicked() {
+                                    clicked = Some(i);
+                                }
+                                if changed && selected == Some(i) {
+                                    row.scroll_to_me(Some(egui::Align::Center));
+                                }
+                                ui.label(turn_angle(c));
+                                let ref_time = times[i][reference];
+                                for (j, time) in times[i].iter().enumerate() {
+                                    time_cell(ui, *time, ref_time, j == reference);
+                                }
+                                ui.end_row();
+                            }
+                            if changed {
+                                ui.data_mut(|d| d.insert_temp(memory, selected));
+                            }
+                        });
+                });
+        });
+    clicked
+}
+
+/// One time in the corner times table. The reference shows its time. Other
+/// runs show the difference to it, red for a loss and green for a gain, with
+/// the absolute time on hover.
+fn time_cell(ui: &mut egui::Ui, time: Option<f64>, reference: Option<f64>, is_reference: bool) {
+    let Some(t) = time else {
+        ui.label("-");
+        return;
+    };
+    if is_reference {
+        ui.label(egui::RichText::new(format!("{t:.2}")).monospace());
+        return;
+    }
+    let Some(r) = reference else {
+        ui.label("-");
+        return;
+    };
+    let d = t - r;
+    let colour = if d > 0.0 {
+        LOSS
+    } else if d < 0.0 {
+        GAIN
+    } else {
+        ui.visuals().text_color()
+    };
+    ui.label(
+        egui::RichText::new(format!("{d:+.2}"))
+            .monospace()
+            .color(colour),
+    )
+    .on_hover_text(format!("{t:.2} s"));
+}
+
+/// Turn and angle of a corner, e.g. `L 85°` (the part of [`corner_label`]
+/// after the number).
+fn turn_angle(c: &Corner) -> String {
+    let turn = match c.turn {
+        Turn::Left => 'L',
+        Turn::Right => 'R',
+    };
+    format!("{turn} {:.0}°", c.angle_deg)
+}

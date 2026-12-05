@@ -174,3 +174,35 @@ fn corner_steps_stop_at_both_ends() {
     assert_eq!(step_corner(Some(2), 3, true), None);
     assert_eq!(step_corner(Some(0), 3, false), None);
 }
+
+#[test]
+fn corner_times_per_run_and_missing_corner() {
+    // Reference: 10 m and 1 s per sample. The slow run takes 1.5 s per sample.
+    let fast = run(0, 0..31, true, 0.0);
+    let mut slow = run(1, 0..31, true, 0.0);
+    slow.x_time = Arc::from((0..31).map(|i| 1.5 * i as f64).collect::<Vec<_>>());
+    // This run stops at 70 m, before the corner ends.
+    let short = run(2, 0..8, false, 0.0);
+    let c = Corner {
+        number: 1,
+        turn: Turn::Right,
+        angle_deg: 90.0,
+        entry: 100.0,
+        apex: 110.0,
+        exit: 120.0,
+        start: 50.0,
+        end: 150.0,
+        apex_pos: [0.0, 0.0],
+    };
+    let times = crate::corners::corner_times(std::slice::from_ref(&c), &[&fast, &slow, &short]);
+    let rounded: Vec<Vec<Option<i64>>> = times
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|t| t.map(|t| (t * 1000.0).round() as i64))
+                .collect()
+        })
+        .collect();
+    assert_eq!(rounded, vec![vec![Some(10_000), Some(15_000), None]]);
+    assert!(crate::corners::corner_times(&[], &[&fast]).is_empty());
+}
