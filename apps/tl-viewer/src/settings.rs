@@ -112,8 +112,7 @@ impl SettingsWindow {
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome {
-        // A trim job is reported even when the window is closed.
-        let mut outcome = self.finish_trim();
+        let mut outcome = Outcome::None;
         let mut open = self.open;
         let mut close = false;
         egui::Window::new("Settings")
@@ -122,12 +121,14 @@ impl SettingsWindow {
             .resizable(false)
             .default_width(520.0)
             .show(ctx, |ui| {
-                let saved = self.contents(ui, &mut close);
-                if !matches!(saved, Outcome::None) {
-                    outcome = saved;
-                }
+                outcome = self.contents(ui, &mut close);
             });
         self.open = open && !close;
+        // A finished trim job is reported even when the window is closed, and
+        // a frame later if this frame already reports a save.
+        if matches!(outcome, Outcome::None) {
+            outcome = self.finish_trim();
+        }
         outcome
     }
 
