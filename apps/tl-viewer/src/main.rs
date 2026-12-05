@@ -11,6 +11,7 @@ mod overlays_tab;
 mod panels;
 mod plots;
 mod settings;
+mod trim;
 mod update;
 
 #[cfg(test)]
@@ -286,11 +287,26 @@ impl eframe::App for Viewer {
         }
         egui::CentralPanel::default().show(ui, |ui| self.central(ui));
 
-        if let Outcome::Saved { old, new } = self.settings_window.show(ui.ctx()) {
-            // Follow the logger to its new folder unless another one was chosen here.
-            let old_root = files::root_and_game(&old).0;
-            if self.settings.folder.is_none() || self.settings.folder.as_ref() == Some(&old_root) {
-                self.set_folder(new);
+        match self.settings_window.show(ui.ctx()) {
+            Outcome::None => {}
+            Outcome::Saved { old, new } => {
+                // Follow the logger to its new folder unless another one was chosen here.
+                let old_root = files::root_and_game(&old).0;
+                if self.settings.folder.is_none()
+                    || self.settings.folder.as_ref() == Some(&old_root)
+                {
+                    self.set_folder(new);
+                }
+            }
+            Outcome::Trimmed { changed } => {
+                // Recordings that were trimmed or deleted are closed; the list is re-read.
+                let before = self.opens.len();
+                self.opens.retain(|o| !changed.contains(&o.rec.path));
+                if self.opens.len() != before {
+                    self.reset_view = true;
+                    self.view_x = None;
+                }
+                self.refresh_files();
             }
         }
     }

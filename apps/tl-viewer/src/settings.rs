@@ -13,6 +13,7 @@ use tl_settings::overlay_exe;
 use tl_win::ui::NamedEvent;
 
 use crate::overlays_tab::{self, Action, OverlaysTab};
+use crate::trim::{self, Trimmer};
 
 /// Width of the label column, the same in every section.
 pub(crate) const LABEL_WIDTH: f32 = 170.0;
@@ -45,6 +46,10 @@ pub struct SettingsWindow {
     message: Option<Message>,
     tab: Tab,
     overlays: OverlaysTab,
+    /// The trim confirmation is shown under the recordings settings.
+    confirm_trim: bool,
+    /// A trim job that has not been reported yet.
+    trimmer: Option<Trimmer>,
 }
 
 /// What the window did this frame.
@@ -54,6 +59,10 @@ pub enum Outcome {
     Saved {
         old: PathBuf,
         new: PathBuf,
+    },
+    /// A trim job finished; `changed` lists the recordings it trimmed or deleted.
+    Trimmed {
+        changed: Vec<PathBuf>,
     },
 }
 
@@ -67,6 +76,8 @@ impl SettingsWindow {
             message: None,
             tab: Tab::General,
             overlays: OverlaysTab::new(),
+            confirm_trim: false,
+            trimmer: None,
         }
     }
 
@@ -113,7 +124,32 @@ impl SettingsWindow {
                 outcome = self.contents(ui, &mut close);
             });
         self.open = open && !close;
+        // A finished trim job is reported even when the window is closed, and
+        // a frame later if this frame already reports a save.
+        if matches!(outcome, Outcome::None) {
+            outcome = self.finish_trim();
+        }
         outcome
+    }
+
+    /// Report a finished trim job once: its result goes to the message line.
+    fn finish_trim(&mut self) -> Outcome {
+        let Some(trimmer) = &self.trimmer else {
+            return Outcome::None;
+        };
+        let mut p = trimmer.lock();
+        if !p.finished {
+            return Outcome::None;
+        }
+        let summary = trim::trim_summary(p.trimmed, p.deleted, p.unchanged, p.failed);
+        self.message = Some(match &p.first_error {
+            Some(e) if p.failed > 0 => Message::Error(format!("{summary}\nFirst error: {e}")),
+            _ => Message::Info(summary),
+        });
+        let changed = std::mem::take(&mut p.changed);
+        drop(p);
+        self.trimmer = None;
+        Outcome::Trimmed { changed }
     }
 
     fn contents(&mut self, ui: &mut egui::Ui, close: &mut bool) -> Outcome {
@@ -286,14 +322,56 @@ impl SettingsWindow {
             ui.end_row();
 
             ui.label("Low disk warning");
-            ui.add(
-                egui::DragValue::new(&mut d.output.min_free_gb)
-                    .range(0.0..=1000.0)
-                    .speed(0.1)
-                    .suffix(" GB free"),
-            );
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut d.output.min_free_gb)
+                        .range(0.0..=1000.0)
+                        .speed(0.1)
+                        .suffix(" GB free"),
+                );
+                let running = self.trimmer.is_some();
+                if ui
+                    .add_enabled(!running, egui::Button::new("Trim recordings..."))
+                    .on_hover_text(TRIM_HELP)
+                    .clicked()
+                {
+                    self.confirm_trim = true;
+                    self.message = None;
+                }
+            });
             ui.end_row();
         });
+
+        if self.confirm_trim {
+            let dir = self.recordings_dir();
+            ui.colored_label(
+                Color32::LIGHT_YELLOW,
+                format!(
+                    "Removes unfinished ACR runs from every recording in {} and its subfolders, and deletes recordings without a finished run or complete lap. This cannot be undone.",
+                    dir.display()
+                ),
+            );
+            ui.horizontal(|ui| {
+                if ui.button(RichText::new("Trim").strong()).clicked() {
+                    self.confirm_trim = false;
+                    let level = self.draft.capture.zstd_level;
+                    self.trimmer = Some(Trimmer::start(ui.ctx(), &dir, level));
+                }
+                if ui.button("Cancel").clicked() {
+                    self.confirm_trim = false;
+                }
+            });
+        }
+        if let Some(trimmer) = &self.trimmer {
+            let (done, total) = {
+                let p = trimmer.lock();
+                (p.done, p.total)
+            };
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!("Trimming {done}/{total}..."));
+            });
+        }
     }
 
     /// Automatic recording and the stop timers.
@@ -336,6 +414,15 @@ impl SettingsWindow {
                 let section = d.games.entry(g.id.to_string()).or_default();
                 ui.checkbox(&mut section.enabled, format!("Record {}", g.name));
                 ui.end_row();
+                if g.decoder.trims_runs() {
+                    ui.label("");
+                    ui.checkbox(
+                        &mut section.discard_unfinished_runs,
+                        "Keep only finished runs",
+                    )
+                    .on_hover_text(DISCARD_HELP);
+                    ui.end_row();
+                }
                 if let Some(rate) = g.record_rate {
                     ui.label(format!("{} {} rate", g.id.to_uppercase(), rate.page));
                     rate_value(ui, g.id, &rate, &mut section.record_rate_hz);
@@ -474,6 +561,10 @@ fn rate_value(ui: &mut egui::Ui, id: &str, rate: &tl_games::RecordRate, value: &
         *value = (chosen != rate.default_hz).then_some(chosen);
     }
 }
+
+const TRIM_HELP: &str = "Remove unfinished runs from every recording in the folder (ACR) and delete recordings without a finished run or complete lap.";
+
+const DISCARD_HELP: &str = "When a recording ends, its unfinished runs are removed; a recording without a finished run is deleted. Applies after the current recording.";
 
 const RATE_HELP: &str = "A lower rate makes recordings proportionally smaller. Driver inputs, speed, rpm and suspension travel stay within 0.5 % of the full rate; accelerations, wheel loads and short peaks (impacts, kerbs) lose detail. Applies to new recordings.";
 
