@@ -6,12 +6,10 @@ use core::mem::{offset_of, size_of};
 use tl_analysis::units::{RAD_TO_DEG, WHEELS, ZERO_CELSIUS_K};
 use tl_analysis::{Channel, ValueKind};
 
-use crate::layout::{Telemetry, Wheel};
+use crate::TELEMETRY_PAGE;
+use crate::layout::{Telemetry, Vec3, Wheel};
 
 const MS2_TO_G: f32 = 1.0 / 9.806_65;
-
-/// Page the channels are read from.
-pub const PAGE: &str = "telemetry";
 
 struct Builder(Vec<Channel>);
 
@@ -28,7 +26,7 @@ impl Builder {
         add: f32,
     ) {
         self.0.push(Channel {
-            page: PAGE,
+            page: TELEMETRY_PAGE,
             group,
             name,
             offset,
@@ -54,11 +52,15 @@ impl Builder {
 
     /// A vector: `name x`, `name y`, `name z`.
     fn vec3(&mut self, name: &'static str, offset: usize, unit: &'static str, scale: f32) {
-        for (i, axis) in ["x", "y", "z"].iter().enumerate() {
+        for (axis, part) in [
+            ("x", offset_of!(Vec3, x)),
+            ("y", offset_of!(Vec3, y)),
+            ("z", offset_of!(Vec3, z)),
+        ] {
             self.add(
                 name,
                 format!("{name} {axis}"),
-                offset + i * 8,
+                offset + part,
                 ValueKind::F64,
                 unit,
                 scale,
@@ -108,7 +110,7 @@ pub fn telemetry_channels() -> Vec<Channel> {
     b.add(
         "speed_kmh",
         "speed_kmh".into(),
-        t!(local_vel) + 16,
+        t!(local_vel) + offset_of!(Vec3, z),
         ValueKind::F64,
         "km/h",
         -3.6,

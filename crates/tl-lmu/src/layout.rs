@@ -342,8 +342,6 @@ pub const GENERIC_OFFSET: usize = 0;
 pub const GENERIC_SIZE: usize = 332;
 /// `generic.gameVersion`.
 pub const GAME_VERSION_OFFSET: usize = GENERIC_OFFSET + 64;
-/// `generic.appInfo.mOptionsLocation`: 0 main UI, 1 track loading, 2 monitor, 3 on track.
-pub const OPTIONS_LOCATION_OFFSET: usize = GENERIC_OFFSET + 72 + 24;
 /// `SharedMemoryPathData`: five `MAX_PATH` strings.
 pub const PATHS_OFFSET: usize = GENERIC_OFFSET + GENERIC_SIZE;
 pub const PATHS_SIZE: usize = 5 * 260;
@@ -376,6 +374,7 @@ pub const fn vehicle_scoring_offset(i: usize) -> usize {
 // Pinned against the game's header (tools/lmu-layout-check.py).
 const _: () = {
     assert!(size_of::<Vec3>() == 24);
+    assert!(offset_of!(Vec3, z) == 16);
     assert!(size_of::<Wheel>() == 260);
     assert!(offset_of!(Wheel, temperature) == 128);
     assert!(offset_of!(Wheel, terrain_name) == 160);
