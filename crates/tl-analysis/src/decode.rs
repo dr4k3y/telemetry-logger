@@ -209,7 +209,6 @@ mod tests {
             &[chunk],
         );
         p.add(&channels, &h, &chunk, &frames);
-        assert_eq!(p.frame_t(), &[1.0, 2.0]);
         let (frame_t, chunks, columns) = p.finish();
         assert_eq!(frame_t, vec![1.0, 2.0]);
         assert_eq!(chunks, vec![chunk]);
