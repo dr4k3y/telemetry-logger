@@ -308,6 +308,9 @@ impl SettingsWindow {
             ui.checkbox(
                 &mut d.output.per_game_subfolders,
                 "Separate subfolder per game (ACR, LMU, ...)",
+            )
+            .on_hover_text(
+                "The viewer and Trim recordings look for recordings only in these subfolders.",
             );
             ui.end_row();
 
@@ -347,7 +350,8 @@ impl SettingsWindow {
             ui.colored_label(
                 Color32::LIGHT_YELLOW,
                 format!(
-                    "Removes unfinished ACR runs from every recording in {} and its subfolders, and deletes recordings without a finished run or complete lap. This cannot be undone.",
+                    "Removes unfinished ACR runs from every recording in the {} subfolders of {}, and deletes recordings without a finished run or complete lap. This cannot be undone.",
+                    game_folder_names(),
                     dir.display()
                 ),
             );
@@ -562,7 +566,20 @@ fn rate_value(ui: &mut egui::Ui, id: &str, rate: &tl_games::RecordRate, value: &
     }
 }
 
-const TRIM_HELP: &str = "Remove unfinished runs from every recording in the folder (ACR) and delete recordings without a finished run or complete lap.";
+/// Names of the game subfolders, joined for a sentence ("ACR and LMU").
+fn game_folder_names() -> String {
+    let names: Vec<String> = tl_games::GAMES
+        .iter()
+        .map(|g| g.id.to_uppercase())
+        .collect();
+    match names.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+const TRIM_HELP: &str = "Remove unfinished runs from every recording in the game subfolders (ACR, LMU) of the folder and delete recordings without a finished run or complete lap.";
 
 const DISCARD_HELP: &str = "When a recording ends, its unfinished runs are removed; a recording without a finished run is deleted. Applies after the current recording.";
 

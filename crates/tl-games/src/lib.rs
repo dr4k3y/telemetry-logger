@@ -6,7 +6,7 @@
 //! only through this registry, so adding or changing a game touches its
 //! crate and one entry in [`GAMES`], nothing else.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 pub use tl_analysis::TrimOutcome;
@@ -148,6 +148,15 @@ pub fn name(id: &str) -> &str {
     get(id).map_or(id, |g| g.name)
 }
 
+/// Recordings in the per-game subfolders of `dir` (`ACR`, `LMU`, ...; the
+/// names the logger writes to), not in `dir` itself or deeper folders.
+pub fn find_recordings(dir: &Path) -> Vec<(PathBuf, std::fs::Metadata)> {
+    GAMES
+        .iter()
+        .flat_map(|g| tl_analysis::find_recordings(&dir.join(g.id.to_uppercase()), 0))
+        .collect()
+}
+
 /// Open a recording of any supported game and decode the channels named in
 /// `preload` in the same pass.
 pub fn open_recording(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
@@ -189,6 +198,29 @@ mod tests {
         assert_eq!(name("acr"), "Assetto Corsa Rally");
         assert_eq!(name("lmu"), "Le Mans Ultimate");
         assert_eq!(name("xyz"), "xyz");
+    }
+
+    #[test]
+    fn finds_recordings_in_game_subfolders_only() {
+        let root = std::env::temp_dir().join(format!("tl-games-find-{}", std::process::id()));
+        for rel in [
+            "x.tlr",
+            "ACR/a.tlr",
+            "LMU/b.tlr",
+            "ACR/deep/c.tlr",
+            "Other/d.tlr",
+        ] {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"").unwrap();
+        }
+        let mut names: Vec<String> = find_recordings(&root)
+            .into_iter()
+            .filter_map(|(p, _)| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        std::fs::remove_dir_all(&root).unwrap();
+        names.sort();
+        assert_eq!(names, ["a.tlr", "b.tlr"]);
     }
 
     #[test]
