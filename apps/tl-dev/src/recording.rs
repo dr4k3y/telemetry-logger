@@ -7,6 +7,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use tl_acr::{FieldKind, Page};
+use tl_analysis::fastest_finished;
 use tl_format::{ChunkKind, Reader};
 
 fn page_by_name(name: &str) -> Option<Page> {
@@ -248,5 +249,47 @@ pub fn runs(path: &Path) -> Result<()> {
             }
         );
     }
+    Ok(())
+}
+
+/// Print the corners of one run: the fastest finished run, else the first,
+/// unless `run` gives a 1-based run number.
+pub fn corners(path: &Path, run: Option<usize>) -> Result<()> {
+    let (rec, _) = tl_games::open_recording(path, &[])?;
+    let run = match run {
+        Some(0) => bail!("--run is 1-based"),
+        Some(n) => rec
+            .runs
+            .get(n - 1)
+            .with_context(|| format!("no run {n}, the recording has {}", rec.runs.len()))?,
+        None => fastest_finished(rec.runs.iter(), |r| r)
+            .or(rec.runs.first())
+            .context("the recording has no runs")?,
+    };
+    let list = tl_analysis::run_corners(&rec, run);
+    println!(
+        "{} / {}: run {}, {:.0} m",
+        rec.car(),
+        rec.track(),
+        run.index + 1,
+        run.length
+    );
+    println!(
+        "  {:>3} {:<2} {:>5} {:>7} {:>7} {:>7} {:>7} {:>7} {:>8}",
+        "#", "T", "angle", "entry", "apex", "exit", "start", "end", "time"
+    );
+    for c in &list {
+        let time = tl_analysis::segment_time(&run.x_dist, &run.x_time, c.start, c.end)
+            .map_or("-".to_string(), |t| format!("{t:.2} s"));
+        let turn = match c.turn {
+            tl_analysis::Turn::Left => "L",
+            tl_analysis::Turn::Right => "R",
+        };
+        println!(
+            "  {:>3} {:<2} {:>4.0}° {:>7.0} {:>7.0} {:>7.0} {:>7.0} {:>7.0} {:>8}",
+            c.number, turn, c.angle_deg, c.entry, c.apex, c.exit, c.start, c.end, time
+        );
+    }
+    println!("{} corners, run length {:.0} m", list.len(), run.length);
     Ok(())
 }

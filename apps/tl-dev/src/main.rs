@@ -115,6 +115,13 @@ enum Cmd {
     Info { file: PathBuf },
     /// List the runs (restarts split runs) of a .tlr recording.
     Runs { file: PathBuf },
+    /// List the corners of a run (the fastest finished run by default).
+    Corners {
+        file: PathBuf,
+        /// 1-based run number, as in `runs`.
+        #[arg(long)]
+        run: Option<usize>,
+    },
     /// Export all frames of one page of a .tlr recording to CSV (ACR recordings).
     Export {
         file: PathBuf,
@@ -234,6 +241,7 @@ fn main() -> Result<()> {
         Cmd::CodecBench { file } => codec_bench::run(&file),
         Cmd::Info { file } => recording::info(&file),
         Cmd::Runs { file } => recording::runs(&file),
+        Cmd::Corners { file, run } => recording::corners(&file, run),
         Cmd::Export { file, page, out } => {
             recording::export_csv(&file, Page::from(page).name(), &out)
         }
