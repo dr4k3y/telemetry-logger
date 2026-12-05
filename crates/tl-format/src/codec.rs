@@ -2,7 +2,7 @@
 
 use crate::Event;
 use crate::bytes::{Cursor, PutLe};
-use crate::error::{Result, corrupt};
+use crate::error::{Result, corrupt, invalid_input};
 
 /// Append the frames payload for `timestamps.len()` frames of `page_size`
 /// bytes each: timestamp deltas, then frames XOR-ed with their predecessor.
@@ -87,12 +87,13 @@ pub(crate) fn decode_frames(
     Ok((timestamps, frames))
 }
 
-pub(crate) fn encode_events(out: &mut Vec<u8>, events: &[Event]) {
+pub(crate) fn encode_events(out: &mut Vec<u8>, events: &[Event]) -> Result<()> {
     for e in events {
         out.put_i64(e.ts);
         out.put_u16(e.kind);
-        out.put_bytes32(&e.data);
+        out.put_bytes32(&e.data)?;
     }
+    Ok(())
 }
 
 /// Smallest encoded event: ts (8) + kind (2) + data length (4).
@@ -115,16 +116,29 @@ pub(crate) fn decode_events(raw: &[u8], count: usize) -> Result<Vec<Event>> {
     Ok(events)
 }
 
-pub(crate) fn encode_kv(out: &mut Vec<u8>, kv: &[(String, String)]) {
-    out.put_u16(u16::try_from(kv.len()).expect("too many entries"));
+/// Key/value list: u16 count, then each key as a u16-prefixed string and
+/// each value as a u32-prefixed byte string.
+pub(crate) fn encode_kv(out: &mut Vec<u8>, kv: &[(String, String)]) -> Result<()> {
+    let count = u16::try_from(kv.len()).map_err(|_| invalid_input("too many entries"))?;
+    out.put_u16(count);
     for (k, v) in kv {
-        out.put_str16(k);
-        out.put_bytes32(v.as_bytes());
+        out.put_str16(k)?;
+        out.put_bytes32(v.as_bytes())?;
     }
+    Ok(())
 }
 
 pub(crate) fn decode_kv(raw: &[u8]) -> Result<Vec<(String, String)>> {
     let mut c = Cursor::new(raw);
+    let kv = read_kv(&mut c)?;
+    if c.remaining() != 0 {
+        return Err(corrupt("trailing bytes in key/value payload"));
+    }
+    Ok(kv)
+}
+
+/// Key/value list at the cursor; bytes after it are left unread.
+pub(crate) fn read_kv(c: &mut Cursor<'_>) -> Result<Vec<(String, String)>> {
     let n = c.u16()?;
     let mut kv = Vec::with_capacity(n as usize);
     for _ in 0..n {
@@ -193,7 +207,8 @@ mod tests {
                 kind: 1,
                 data: vec![],
             }],
-        );
+        )
+        .unwrap();
         assert!(decode_events(&raw, u32::MAX as usize).is_err());
     }
 
@@ -212,7 +227,34 @@ mod tests {
             },
         ];
         let mut raw = Vec::new();
-        encode_events(&mut raw, &events);
+        encode_events(&mut raw, &events).unwrap();
         assert_eq!(decode_events(&raw, 2).unwrap(), events);
+    }
+
+    #[test]
+    fn kv_round_trip() {
+        let kv = vec![
+            ("frames.physics".to_string(), "999".to_string()),
+            ("empty".to_string(), String::new()),
+        ];
+        let mut raw = Vec::new();
+        encode_kv(&mut raw, &kv).unwrap();
+        assert_eq!(decode_kv(&raw).unwrap(), kv);
+    }
+
+    #[test]
+    fn kv_too_many_entries_is_rejected() {
+        let kv = vec![(String::new(), String::new()); u16::MAX as usize + 1];
+        let mut raw = Vec::new();
+        let err = encode_kv(&mut raw, &kv).unwrap_err();
+        assert!(matches!(err, crate::Error::Io(e) if e.kind() == std::io::ErrorKind::InvalidInput));
+    }
+
+    #[test]
+    fn kv_trailing_bytes_are_rejected() {
+        let mut raw = Vec::new();
+        encode_kv(&mut raw, &[("a".to_string(), "b".to_string())]).unwrap();
+        raw.push(0);
+        assert!(decode_kv(&raw).is_err());
     }
 }

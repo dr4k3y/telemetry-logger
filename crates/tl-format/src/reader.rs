@@ -95,11 +95,6 @@ impl<R: Read + Seek> Reader<R> {
         &self.header
     }
 
-    /// Format version of the file.
-    pub fn format_version(&self) -> u16 {
-        self.version
-    }
-
     /// Walk all chunk headers. Never fails on a damaged tail: it reports it in
     /// [`Scan::damaged_tail`] and returns every chunk before it.
     pub fn scan(&mut self) -> Result<Scan> {

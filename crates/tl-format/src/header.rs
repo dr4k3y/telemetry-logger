@@ -1,8 +1,8 @@
 use std::io::{Read, Write};
 
 use crate::bytes::{Cursor, PutLe};
-use crate::error::{Error, Result, corrupt};
-use crate::{FORMAT_VERSION, MAGIC, MIN_READ_VERSION};
+use crate::error::{Error, Result, corrupt, invalid_input};
+use crate::{FORMAT_VERSION, MAGIC, MIN_READ_VERSION, codec};
 
 /// Upper bound for the header body, to reject garbage before allocating.
 const MAX_HEADER_LEN: u32 = 1 << 20;
@@ -55,17 +55,16 @@ impl Header {
         body.put_u64(self.qpc_frequency);
         body.put_i64(self.start_qpc);
         body.put_i64(self.start_unix_ms);
-        body.put_u16(u16::try_from(self.pages.len()).expect("too many pages"));
+        let page_count =
+            u16::try_from(self.pages.len()).map_err(|_| invalid_input("too many pages"))?;
+        body.put_u16(page_count);
         for p in &self.pages {
             body.put_u16(p.id);
             body.put_u32(p.size);
-            body.put_str16(&p.name);
+            body.put_str16(&p.name)?;
         }
-        body.put_u16(u16::try_from(self.meta.len()).expect("too many metadata entries"));
-        for (k, v) in &self.meta {
-            body.put_str16(k);
-            body.put_bytes32(v.as_bytes());
-        }
+        // Metadata is the last part of the body.
+        codec::encode_kv(&mut body, &self.meta)?;
 
         let mut buf = Vec::with_capacity(body.len() + 14);
         buf.extend_from_slice(&MAGIC);
@@ -112,14 +111,8 @@ impl Header {
             let name = c.str16()?;
             pages.push(PageInfo { id, name, size });
         }
-        let meta_count = c.u16()?;
-        let mut meta = Vec::with_capacity(meta_count as usize);
-        for _ in 0..meta_count {
-            let k = c.str16()?;
-            let v = String::from_utf8(c.bytes32()?.to_vec())
-                .map_err(|_| corrupt("invalid UTF-8 metadata"))?;
-            meta.push((k, v));
-        }
+        // Bytes after the metadata are ignored, as they always were.
+        let meta = codec::read_kv(&mut c)?;
         if qpc_frequency == 0 {
             return Err(corrupt("zero QPC frequency"));
         }
@@ -131,5 +124,63 @@ impl Header {
             meta,
         };
         Ok((header, 10 + u64::from(body_len) + 4, version))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Header {
+        Header {
+            qpc_frequency: 10_000_000,
+            start_qpc: 1,
+            start_unix_ms: 2,
+            pages: vec![PageInfo {
+                id: 1,
+                name: "physics".into(),
+                size: 4,
+            }],
+            meta: vec![("game".into(), "acr".into())],
+        }
+    }
+
+    #[test]
+    fn header_round_trip() {
+        let h = sample();
+        let mut buf = Vec::new();
+        let len = h.write_to(&mut buf).unwrap();
+        assert_eq!(len, buf.len() as u64);
+        let (back, read_len, version) = Header::read_from(&mut buf.as_slice()).unwrap();
+        assert_eq!(back, h);
+        assert_eq!(read_len, len);
+        assert_eq!(version, FORMAT_VERSION);
+    }
+
+    #[test]
+    fn too_long_meta_key_is_rejected() {
+        let h = Header {
+            meta: vec![("k".repeat(70_000), "v".into())],
+            ..sample()
+        };
+        let mut buf = Vec::new();
+        let err = h.write_to(&mut buf).unwrap_err();
+        assert!(matches!(err, Error::Io(e) if e.kind() == std::io::ErrorKind::InvalidInput));
+    }
+
+    #[test]
+    fn trailing_bytes_after_metadata_are_ignored() {
+        let mut buf = Vec::new();
+        sample().write_to(&mut buf).unwrap();
+        // Same header with one extra byte in the body and a matching checksum.
+        let body_len = u32::from_le_bytes(buf[6..10].try_into().unwrap()) as usize;
+        let mut body = buf[10..10 + body_len].to_vec();
+        body.push(0);
+        let mut edited = buf[..6].to_vec();
+        edited.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        edited.extend_from_slice(&body);
+        edited.extend_from_slice(&crc32fast::hash(&body).to_le_bytes());
+        let (back, ..) = Header::read_from(&mut edited.as_slice()).unwrap();
+        assert_eq!(back, sample());
     }
 }
