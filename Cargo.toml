@@ -17,6 +17,7 @@ tl-capture = { path = "crates/tl-capture" }
 tl-analysis = { path = "crates/tl-analysis" }
 tl-games = { path = "crates/tl-games" }
 tl-live = { path = "crates/tl-live" }
+tl-settings = { path = "crates/tl-settings" }
 
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

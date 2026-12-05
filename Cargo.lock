@@ -2704,12 +2704,10 @@ dependencies = [
  "anyhow",
  "clap",
  "ctrlc",
- "dirs",
- "serde",
  "tl-capture",
  "tl-games",
+ "tl-settings",
  "tl-win",
- "toml 0.9.12+spec-1.1.0",
  "tray-icon",
  "winresource",
 ]
@@ -2727,6 +2725,19 @@ dependencies = [
  "tl-logger",
  "tl-win",
  "winresource",
+]
+
+[[package]]
+name = "tl-settings"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "serde",
+ "tl-capture",
+ "tl-games",
+ "tl-win",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
