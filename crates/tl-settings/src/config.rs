@@ -39,6 +39,9 @@ pub struct GameSection {
     /// (0 = every frame; unset = the game's default).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record_rate_hz: Option<u32>,
+    /// Remove unfinished runs from a recording when it ends; delete it if none
+    /// finished (games whose decoder `trims_runs`).
+    pub discard_unfinished_runs: bool,
 }
 
 impl Default for GameSection {
@@ -48,6 +51,7 @@ impl Default for GameSection {
             poll_period_us: None,
             poll_after_frame_us: None,
             record_rate_hz: None,
+            discard_unfinished_runs: false,
         }
     }
 }
@@ -326,6 +330,24 @@ poll"
         assert!(c.record_rates(lmu).is_empty());
         c.games.entry("lmu".into()).or_default().record_rate_hz = Some(50);
         assert_eq!(c.record_rates(lmu), vec![("telemetry", 50)]);
+    }
+
+    #[test]
+    fn discard_unfinished_runs_is_off_for_old_files() {
+        let c: Config = toml::from_str("[games.acr]\npoll_period_us = 500\n").unwrap();
+        assert!(!c.game("acr").discard_unfinished_runs);
+        assert!(!c.game("lmu").discard_unfinished_runs);
+    }
+
+    #[test]
+    fn discard_unfinished_runs_is_a_pipeline_setting() {
+        let a = Config::default();
+        let mut b = a.clone();
+        b.games
+            .entry("acr".into())
+            .or_default()
+            .discard_unfinished_runs = true;
+        assert!(a.pipeline_params() != b.pipeline_params());
     }
 
     #[test]

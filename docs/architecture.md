@@ -28,7 +28,7 @@ shared crates:   tl-capture   tl-analysis   tl-live   tl-format   tl-win
 | Interface | Crate | Used by | Game-specific parts |
 |---|---|---|---|
 | `tl_capture::GameSource` | game | logger (one pipeline per game) | detecting the game, reading pages, game phase, session metadata, how to wait for new data (`wait_live`: polling by default, an event wait for games that signal data) |
-| `tl_analysis::GameDecoder` | game | viewer, overlay (reference runs) | which page has the channels, channel names/units/conversions, timeline, map position (`[east, north]`), splitting into runs (rally stage attempts, circuit laps), finish detection, default channels |
+| `tl_analysis::GameDecoder` | game | viewer, overlay (reference runs) | which page has the channels, channel names/units/conversions, timeline, map position (`[east, north]`), splitting into runs (rally stage attempts, circuit laps), finish detection, default channels, which parts of a recording hold finished runs (`trim_plan`, optional: trimming recordings) |
 | `tl_live::LiveSource` (optional) | game | overlay | reading a few values live: game phase, session, run time and distance on the same axis as the decoder's `Run::x_dist`, completed runs. ACR and LMU split runs with streaming versions of their decoders' run splitting (`RunTracker`, `LapTracker`), tested to give the same runs |
 | entry in `tl_games::GAMES` | registry | all apps | id, name, source and live source constructors, default polling |
 

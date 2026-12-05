@@ -150,15 +150,24 @@ pub fn name(id: &str) -> &str {
 /// Open a recording of any supported game and decode the channels named in
 /// `preload` in the same pass.
 pub fn open_recording(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
+    game_of(path)?.decoder.open(path, preload)
+}
+
+/// Trim a recording of any supported game (see [`tl_analysis::trim_file`]).
+pub fn trim_recording(path: &Path, zstd_level: i32) -> Result<tl_analysis::TrimOutcome> {
+    tl_analysis::trim_file(path, game_of(path)?.decoder, zstd_level)
+}
+
+/// The supported game a recording belongs to.
+fn game_of(path: &Path) -> Result<&'static Game> {
     let id =
         tl_analysis::read_game(path).with_context(|| format!("cannot open {}", path.display()))?;
-    let game = get(&id).with_context(|| {
+    get(&id).with_context(|| {
         format!(
             "{}: recordings of game '{id}' are not supported",
             path.display()
         )
-    })?;
-    game.decoder.open(path, preload)
+    })
 }
 
 #[cfg(test)]
