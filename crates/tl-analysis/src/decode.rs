@@ -87,11 +87,6 @@ impl Preloader {
         self.chunks.push(*chunk);
     }
 
-    /// Seconds since the recording start of every frame added so far.
-    pub fn frame_t(&self) -> &[f64] {
-        &self.frame_t
-    }
-
     /// Frame times, chunks and preloaded columns.
     pub fn finish(self) -> (Vec<f64>, Vec<ChunkRef>, Columns) {
         let columns = self.wanted.into_iter().zip(self.columns).collect();
