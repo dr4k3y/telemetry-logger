@@ -111,8 +111,8 @@ impl Header {
             let name = c.str16()?;
             pages.push(PageInfo { id, name, size });
         }
-        // Metadata is the rest of the body.
-        let meta = codec::decode_kv(c.take(c.remaining())?)?;
+        // Bytes after the metadata are ignored, as they always were.
+        let meta = codec::read_kv(&mut c)?;
         if qpc_frequency == 0 {
             return Err(corrupt("zero QPC frequency"));
         }
@@ -169,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn trailing_bytes_after_metadata_are_rejected() {
+    fn trailing_bytes_after_metadata_are_ignored() {
         let mut buf = Vec::new();
         sample().write_to(&mut buf).unwrap();
         // Same header with one extra byte in the body and a matching checksum.
@@ -180,6 +180,7 @@ mod tests {
         edited.extend_from_slice(&(body.len() as u32).to_le_bytes());
         edited.extend_from_slice(&body);
         edited.extend_from_slice(&crc32fast::hash(&body).to_le_bytes());
-        assert!(Header::read_from(&mut edited.as_slice()).is_err());
+        let (back, ..) = Header::read_from(&mut edited.as_slice()).unwrap();
+        assert_eq!(back, sample());
     }
 }

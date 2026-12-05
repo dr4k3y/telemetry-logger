@@ -130,15 +130,21 @@ pub(crate) fn encode_kv(out: &mut Vec<u8>, kv: &[(String, String)]) -> Result<()
 
 pub(crate) fn decode_kv(raw: &[u8]) -> Result<Vec<(String, String)>> {
     let mut c = Cursor::new(raw);
+    let kv = read_kv(&mut c)?;
+    if c.remaining() != 0 {
+        return Err(corrupt("trailing bytes in key/value payload"));
+    }
+    Ok(kv)
+}
+
+/// Key/value list at the cursor; bytes after it are left unread.
+pub(crate) fn read_kv(c: &mut Cursor<'_>) -> Result<Vec<(String, String)>> {
     let n = c.u16()?;
     let mut kv = Vec::with_capacity(n as usize);
     for _ in 0..n {
         let k = c.str16()?;
         let v = String::from_utf8(c.bytes32()?.to_vec()).map_err(|_| corrupt("invalid UTF-8"))?;
         kv.push((k, v));
-    }
-    if c.remaining() != 0 {
-        return Err(corrupt("trailing bytes in key/value payload"));
     }
     Ok(kv)
 }
