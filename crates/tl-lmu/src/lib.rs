@@ -37,6 +37,12 @@ pub const SCORING_PAGE: &str = "scoring";
 /// Executable name of Le Mans Ultimate.
 pub const PROCESS_NAME: &str = "Le Mans Ultimate.exe";
 
+/// Named event `LMU_Data_HoldEvent` of LMU's plugin.
+pub const HOLD_EVENT: &str = "LMU_Data_HoldEvent";
+
+/// Named event `LMU_Data_DataEvent` of LMU's plugin.
+pub const DATA_EVENT: &str = "LMU_Data_DataEvent";
+
 /// Steam app id of Le Mans Ultimate.
 pub const STEAM_APP_ID: u32 = 2_399_420;
 

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError,
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, HANDLE,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, GetCurrentThreadId, INFINITE, OpenEventW,
@@ -234,9 +234,80 @@ impl NamedEvent {
     }
 }
 
+/// `EVENT_QUERY_STATE`: query only; no right to wait on or change the event.
+const EVENT_QUERY_STATE: u32 = 0x0001;
+
+#[repr(C)]
+struct EventBasicInformation {
+    event_type: u32,
+    event_state: i32,
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtQueryEvent(
+        handle: HANDLE,
+        class: u32,
+        info: *mut EventBasicInformation,
+        len: u32,
+        ret_len: *mut u32,
+    ) -> i32;
+}
+
+/// Named event opened to query its type and state (`NtQueryEvent`). Querying
+/// never waits, and it takes no wake-up from other programs.
+pub struct QueryEvent(OwnedHandle);
+
+impl QueryEvent {
+    /// Open an existing event for querying. `None` if it does not exist.
+    pub fn open(name: &str) -> Option<Self> {
+        let name = wide(name);
+        // SAFETY: NUL-terminated name; query access only.
+        let h = unsafe { OpenEventW(EVENT_QUERY_STATE, 0, name.as_ptr()) };
+        if h.is_null() {
+            return None;
+        }
+        // SAFETY: `h` was just opened and checked, and nothing else owns it.
+        Some(Self(unsafe { OwnedHandle::from_raw_handle(h) }))
+    }
+
+    /// (manual reset, signalled)
+    pub fn query(&self) -> Option<(bool, bool)> {
+        let mut info = EventBasicInformation {
+            event_type: 0,
+            event_state: 0,
+        };
+        let mut len = 0;
+        // SAFETY: valid handle with EVENT_QUERY_STATE; `info` matches
+        // EventBasicInformation (class 0).
+        let status = unsafe {
+            NtQueryEvent(
+                self.0.as_raw_handle(),
+                0,
+                &mut info,
+                size_of::<EventBasicInformation>() as u32,
+                &mut len,
+            )
+        };
+        // NotificationEvent (0) = manual reset, SynchronizationEvent (1) = auto reset.
+        (status >= 0).then_some((info.event_type == 0, info.event_state != 0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn query_event_sees_type_and_state() {
+        let name = format!("Local\\tl_win_test_query_{}", std::process::id());
+        let ev = NamedEvent::create(&name).unwrap();
+        let q = QueryEvent::open(&name).expect("open for query");
+        assert_eq!(q.query(), Some((false, false)), "auto reset, not signalled");
+        assert!(NamedEvent::signal(&name).unwrap());
+        assert_eq!(q.query(), Some((false, true)), "signalled");
+        drop(ev);
+    }
 
     #[test]
     fn instance_guard_releases_its_mutex_on_drop() {
