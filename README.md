@@ -47,7 +47,7 @@ cargo build --release
 
 The tray icon shows the state: grey = waiting for the game, yellow = game running, red = recording, dark red = recording but the game is paused or in a menu (nothing is written), blue = automatic recording switched off; an orange badge means a warning (fallback folder, low disk space, dropped frames) or an error, described in the tooltip. Double click the icon to open the viewer. The menu (right click) shows the status and can switch automatic recording on or off, open the viewer, open the log (`%LOCALAPPDATA%\telemetry_logger\logger.log`) and exit. Only one tray instance runs at a time.
 
-All settings are edited in the viewer (Settings button); on Save the running logger is notified and reloads them at once. A changed folder applies to the next recording; changed capture settings apply once the current recording ends.
+All settings are edited in the viewer (Settings button); on Save the running logger is notified and reloads them at once. A changed folder applies to the next recording; changed capture settings apply once the current recording ends. "Trim recordings" (Settings > Recordings) removes the unfinished ACR runs from every recording in the folder and its subfolders and deletes recordings without a finished run or complete lap; it cannot be undone. "Keep only finished runs" (Settings > Games, ACR) does the same to each ACR recording when it ends.
 
 Recordings go to `Documents\TelemetryLogger\ACR\` and `...\LMU\` by default. Settings live in `%APPDATA%\telemetry_logger\config.toml` (edited by the viewer's Settings window; every key is optional when editing by hand):
 
