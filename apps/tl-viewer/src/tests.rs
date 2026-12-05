@@ -241,17 +241,14 @@ fn corner_marks_follow_the_axis() {
 }
 
 #[test]
-fn playback_view_turns_a_page_and_keeps_its_width() {
+fn playback_view_keeps_the_playhead_in_place() {
     use crate::playback::follow_view;
-    // Inside the first 90 % of the view: no change.
-    assert_eq!(follow_view((10.0, 20.0), 15.0), None);
-    assert_eq!(follow_view((10.0, 20.0), 19.0), None);
-    // Past 90 %: the playhead moves to 10 % of a view of the same width.
-    let (lo, hi) = follow_view((10.0, 20.0), 19.5).unwrap();
-    assert!((lo - 18.5).abs() < 1e-9 && (hi - 28.5).abs() < 1e-9);
-    // Outside the view (the user panned away): the view jumps to the playhead.
-    let (lo, hi) = follow_view((10.0, 20.0), 5.0).unwrap();
-    assert!((lo - 4.0).abs() < 1e-9 && (hi - 14.0).abs() < 1e-9);
+    // The playhead sits at a quarter of a view of the same width, wherever it is.
+    for x in [12.0, 19.5, 5.0, 100.0] {
+        let (lo, hi) = follow_view((10.0, 20.0), x).unwrap();
+        assert!((hi - lo - 10.0).abs() < 1e-9);
+        assert!((x - lo - 2.5).abs() < 1e-9);
+    }
     assert_eq!(follow_view((10.0, 10.0), 50.0), None);
 }
 
@@ -264,4 +261,25 @@ fn distance_view_becomes_a_time_view() {
     // Ends past the distance driven are clamped.
     assert_eq!(distance_view_to_time((-30.0, 500.0), &r), Some((0.0, 10.0)));
     assert_eq!(distance_view_to_time((50.0, 50.0), &r), None);
+}
+
+#[test]
+fn car_positions_are_interpolated() {
+    use crate::map::{lerp_at, lerp_position};
+    let xs = [0.0, 1.0, 2.0];
+    let ys = [10.0, 20.0, 40.0];
+    assert_eq!(lerp_at(&xs, &ys, 0.5), Some(15.0));
+    assert_eq!(lerp_at(&xs, &ys, 1.5), Some(30.0));
+    // Clamped to the ends; no samples give nothing.
+    assert_eq!(lerp_at(&xs, &ys, -1.0), Some(10.0));
+    assert_eq!(lerp_at(&xs, &ys, 9.0), Some(40.0));
+    assert_eq!(lerp_at(&[], &[], 1.0), None);
+
+    let pos_t = [0.0, 0.1, 5.0];
+    let positions = [[0.0, 0.0], [10.0, 20.0], [100.0, 100.0]];
+    assert_eq!(lerp_position(&pos_t, &positions, 0.05), Some([5.0, 10.0]));
+    // Across a long gap the nearest sample is used, not a line through it.
+    assert_eq!(lerp_position(&pos_t, &positions, 1.0), Some([10.0, 20.0]));
+    assert_eq!(lerp_position(&pos_t, &positions, 4.9), Some([100.0, 100.0]));
+    assert_eq!(lerp_position(&[], &[], 1.0), None);
 }

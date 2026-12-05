@@ -1,7 +1,7 @@
 //! Real-time playback: a playhead moves along the time axis at the speed the
 //! runs were driven (or faster/slower). The cursor values and the cars on the
-//! maps follow it. It works at any zoom: the view keeps its width and turns
-//! a page when the playhead nears its right edge.
+//! maps follow it. It works at any zoom: the playhead stays at a fixed place
+//! in the view, and the view scrolls under it, keeping its width.
 
 use eframe::egui;
 use tl_analysis::Run;
@@ -12,10 +12,9 @@ use crate::{Viewer, XAxis, x_axis};
 
 /// Playback speeds offered in the selector.
 const SPEEDS: [f64; 5] = [0.25, 0.5, 1.0, 2.0, 4.0];
-/// The view turns a page when the playhead passes this fraction of its width.
-const PAGE_AT: f64 = 0.9;
-/// After a page turn the playhead sits at this fraction of the width.
-const PAGE_TO: f64 = 0.1;
+/// Place of the playhead in the view, as a fraction of its width from the
+/// left: most of the view shows what is coming.
+const PLAYHEAD_AT: f64 = 0.25;
 /// Longest frame step (s): a stalled frame does not make the playhead jump.
 const MAX_STEP_S: f64 = 0.1;
 
@@ -108,8 +107,8 @@ impl Viewer {
         self.playback.playing = true;
     }
 
-    /// Move the playhead by the frame time; turn the page of the view when
-    /// needed. Called once per frame before the plots are drawn.
+    /// Move the playhead by the frame time and scroll the view with it.
+    /// Called once per frame before the plots are drawn.
     pub(crate) fn advance_playback(&mut self, ctx: &egui::Context) {
         if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
             self.toggle_playback();
@@ -162,16 +161,15 @@ fn speed_label(s: f64) -> String {
     format!("{s}×")
 }
 
-/// New view for playhead `x` in `view`: the same width, turned a page when
-/// `x` passed [`PAGE_AT`] of the width or lies outside the view. `None`
-/// keeps the view.
+/// View of the same width as `view` with playhead `x` at [`PLAYHEAD_AT`].
+/// Scrolling a little every frame keeps the animation smooth (a page turn
+/// made the close-up map jump). `None` for an empty view.
 pub(crate) fn follow_view(view: (f64, f64), x: f64) -> Option<(f64, f64)> {
-    let (lo, hi) = view;
-    let w = hi - lo;
-    if w <= 0.0 || (x >= lo && x <= lo + PAGE_AT * w) {
+    let w = view.1 - view.0;
+    if w <= 0.0 {
         return None;
     }
-    let lo = x - PAGE_TO * w;
+    let lo = x - PLAYHEAD_AT * w;
     Some((lo, lo + w))
 }
 

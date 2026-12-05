@@ -6,7 +6,7 @@ use tl_analysis::series::nearest_index;
 use tl_analysis::{Corner, Run};
 
 use crate::corners::CornerSet;
-use crate::plots::{delta_reference, frame_at};
+use crate::plots::delta_reference;
 use crate::{Shown, XAxis, x_axis};
 
 const MAP_HEIGHT: f32 = 340.0;
@@ -86,12 +86,56 @@ fn corner_text(c: &Corner) -> Text {
     Text::new("", at, format!("T{}", c.number))
 }
 
-/// Map position of `run`'s car at plot x `x`.
+/// Map position of `run`'s car at plot x `x`, interpolated between samples
+/// so the car moves smoothly during playback.
 pub(crate) fn car_position(s: &Shown<'_>, axis: XAxis, x: f64) -> Option<[f64; 2]> {
     let (rec, run) = (&s.open.rec, s.run);
-    let fi = frame_at(run, axis, x)?;
-    let gi = nearest_index(&rec.pos_t, rec.frame_t[fi])?;
-    Some(map_point(rec.positions[gi]))
+    let frame_t = rec.frame_t.get(run.frames.clone())?;
+    let t = lerp_at(x_axis(run, axis), frame_t, x)?;
+    lerp_position(&rec.pos_t, &rec.positions, t)
+}
+
+/// Longest gap between two position samples that is interpolated (s).
+/// Across longer gaps (a pause, a restart) the nearest sample is used.
+const MAX_LERP_GAP_S: f64 = 0.5;
+
+/// `ys` at `x`, linear between the samples of sorted `xs`, clamped to the
+/// ends. `None` if there are no samples.
+pub(crate) fn lerp_at(xs: &[f64], ys: &[f64], x: f64) -> Option<f64> {
+    let n = xs.len().min(ys.len());
+    if n == 0 {
+        return None;
+    }
+    let i = xs[..n].partition_point(|&v| v < x);
+    if i == 0 {
+        return Some(ys[0]);
+    }
+    if i >= n {
+        return Some(ys[n - 1]);
+    }
+    let (x0, x1) = (xs[i - 1], xs[i]);
+    let a = if x1 > x0 { (x - x0) / (x1 - x0) } else { 1.0 };
+    Some(ys[i - 1] + (ys[i] - ys[i - 1]) * a)
+}
+
+/// Map position at recording time `t`, linear between the position samples
+/// around it (the nearest one across a gap over [`MAX_LERP_GAP_S`]).
+pub(crate) fn lerp_position(pos_t: &[f64], positions: &[[f32; 2]], t: f64) -> Option<[f64; 2]> {
+    let n = pos_t.len().min(positions.len());
+    if n == 0 {
+        return None;
+    }
+    let i = pos_t[..n].partition_point(|&v| v < t);
+    if i == 0 || i >= n {
+        return Some(map_point(positions[i.min(n - 1)]));
+    }
+    let (t0, t1) = (pos_t[i - 1], pos_t[i]);
+    let (p0, p1) = (map_point(positions[i - 1]), map_point(positions[i]));
+    if t1 - t0 > MAX_LERP_GAP_S || t1 <= t0 {
+        return Some(if t - t0 <= t1 - t { p0 } else { p1 });
+    }
+    let a = (t - t0) / (t1 - t0);
+    Some([p0[0] + (p1[0] - p0[0]) * a, p0[1] + (p1[1] - p0[1]) * a])
 }
 
 /// Stage distance (m) covered by the plot x range `lo..hi` of `run`.
