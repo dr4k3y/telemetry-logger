@@ -6,11 +6,15 @@
 //! [`tl_analysis::Run::x_dist`]. [`DeltaTracker`] turns that into the time
 //! delta against the fastest known run ([`RefLap`]): the best run of the
 //! session or one from a saved recording, whichever is faster.
+//! [`LiveFollower`] attaches to the games, watches for exit and feeds the
+//! tracker.
 
 pub mod delta;
+pub mod follower;
 pub mod reference;
 pub mod source;
 
 pub use delta::{DeltaTracker, DeltaView, RefSource, SavedRef};
+pub use follower::{FollowEvent, LiveFollower};
 pub use reference::{RefLap, best_finished_run};
 pub use source::{Completed, LiveSource, LiveState, RunProgress};
