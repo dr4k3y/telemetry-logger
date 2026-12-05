@@ -12,9 +12,9 @@ use crate::series::{nearest_index, time_at_distance};
 const RESAMPLE_STEP_M: f64 = 2.0;
 /// Length of the centred moving average over heading and curvature (m).
 const SMOOTH_M: f64 = 10.0;
-/// Smallest |curvature| (1/m) that counts as turning, a 300 m radius.
-/// Gentler bends are left out.
-const MIN_CURVATURE: f64 = 1.0 / 300.0;
+/// Smallest |curvature| (1/m) that counts as turning, a 500 m radius.
+/// Gentler bends are left out. 300 m missed Monza's Curva Grande.
+const MIN_CURVATURE: f64 = 1.0 / 500.0;
 /// Turns to the same side closer than this (m) are one corner.
 const MERGE_GAP_M: f64 = 20.0;
 /// Smallest heading change (degrees) of a turn that is a corner.
