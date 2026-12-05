@@ -3,7 +3,8 @@
 use std::io;
 use std::time::Duration;
 
-use tl_capture::process::{GameProcess, fnv1a};
+use tl_capture::process::{GameProcess, fnv1a, not_found_as_none};
+use tl_capture::steam::{BuildId, game_meta, push_build};
 use tl_capture::{GameSource, Observation, PageDesc, Phase, Polling};
 use tl_win::SharedMapping;
 use tl_win::time::duration_to_qpc;
@@ -96,7 +97,7 @@ pub struct AcrSource {
     static_recorded: bool,
     session_key: Option<u64>,
     next_static_check: i64,
-    build_id: Option<Option<String>>,
+    build_id: BuildId,
 }
 
 impl AcrSource {
@@ -122,7 +123,7 @@ impl AcrSource {
             static_recorded: false,
             session_key: None,
             next_static_check: i64::MIN,
-            build_id: None,
+            build_id: BuildId::default(),
         }
     }
 
@@ -190,25 +191,23 @@ impl GameSource for AcrSource {
     fn attach(&mut self) -> io::Result<bool> {
         // Opening the mappings is cheap; scanning the process list is not,
         // so only scan once the mappings exist.
-        let maps = match Maps::open(self.names) {
-            Ok(maps) => maps,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(e),
+        let Some(maps) = not_found_as_none(Maps::open(self.names))? else {
+            return Ok(false);
         };
         // Watch the producer process so we notice when it exits: our open
         // handles keep the mappings alive after that, frozen.
-        self.process = Some(match self.names {
-            // The same names are used by AC1/ACC: require acr.exe.
-            Names::Game => match GameProcess::find(PROCESS_NAME)? {
-                Some(p) => p,
-                None => return Ok(false),
-            },
-            Names::Simulator => GameProcess::simulator(crate::SIM_PID_MAPPING),
-        });
+        // The same names are used by AC1/ACC: require acr.exe.
+        let Some(process) = GameProcess::producer(
+            self.names == Names::Simulator,
+            PROCESS_NAME,
+            crate::SIM_PID_MAPPING,
+        )?
+        else {
+            return Ok(false);
+        };
+        self.process = Some(process);
         self.maps = Some(maps);
-        if self.build_id.is_none() {
-            self.build_id = Some(tl_capture::steam::find_build_id(STEAM_APP_ID));
-        }
+        self.build_id.lookup(STEAM_APP_ID);
         self.last_ids = [None; 2];
         self.static_recorded = false;
         self.next_static_check = i64::MIN;
@@ -303,17 +302,14 @@ impl GameSource for AcrSource {
         use tl_format::meta;
         self.refresh_static();
         let s = &self.static_page;
-        let mut m = vec![
-            (meta::GAME.to_string(), GAME_ID.to_string()),
-            (meta::LAYOUT.to_string(), LAYOUT.to_string()),
+        let mut m = game_meta(GAME_ID, LAYOUT);
+        m.extend([
             (meta::CAR.to_string(), wstr(&s.car_model)),
             (meta::TRACK.to_string(), wstr(&s.track)),
             ("sm_version".to_string(), wstr(&s.sm_version)),
             ("ac_version".to_string(), wstr(&s.ac_version)),
-        ];
-        if let Some(Some(build)) = &self.build_id {
-            m.push((meta::GAME_BUILD.to_string(), build.clone()));
-        }
+        ]);
+        push_build(&mut m, &self.build_id);
         m
     }
 }

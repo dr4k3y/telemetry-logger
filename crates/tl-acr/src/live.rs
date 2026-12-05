@@ -6,7 +6,7 @@ use std::io;
 
 use core::mem::offset_of;
 use tl_capture::Phase;
-use tl_capture::process::GameProcess;
+use tl_capture::process::{GameProcess, not_found_as_none};
 use tl_live::{Completed, LiveSource, LiveState, RunProgress};
 use zerocopy::{FromZeros, IntoBytes};
 
@@ -78,19 +78,19 @@ impl LiveSource for AcrLive {
     }
 
     fn attach(&mut self) -> io::Result<bool> {
-        let maps = match Maps::open(self.names) {
-            Ok(maps) => maps,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(e),
+        let Some(maps) = not_found_as_none(Maps::open(self.names))? else {
+            return Ok(false);
         };
-        self.process = Some(match self.names {
-            // The same names are used by AC1/ACC: require acr.exe.
-            Names::Game => match GameProcess::find(PROCESS_NAME)? {
-                Some(p) => p,
-                None => return Ok(false),
-            },
-            Names::Simulator => GameProcess::simulator(crate::SIM_PID_MAPPING),
-        });
+        // The same names are used by AC1/ACC: require acr.exe.
+        let Some(process) = GameProcess::producer(
+            self.names == Names::Simulator,
+            PROCESS_NAME,
+            crate::SIM_PID_MAPPING,
+        )?
+        else {
+            return Ok(false);
+        };
+        self.process = Some(process);
         self.maps = Some(maps);
         self.next_static_check = f64::MIN;
         self.last_gfx = None;
