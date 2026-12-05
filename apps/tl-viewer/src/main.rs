@@ -10,6 +10,7 @@ mod loading;
 mod map;
 mod overlays_tab;
 mod panels;
+mod playback;
 mod plots;
 mod settings;
 mod trim;
@@ -127,6 +128,8 @@ struct Viewer {
     selected_corner: Option<usize>,
     /// Plot x range to zoom to on the next frame (set by a corner selection).
     zoom_to: Option<(f64, f64)>,
+    /// Real-time playback along the time axis.
+    playback: playback::Playback,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     /// Channels of the open game (from the first open recording).
@@ -162,6 +165,7 @@ impl Viewer {
             corners: None,
             selected_corner: None,
             zoom_to: None,
+            playback: playback::Playback::default(),
             tx,
             rx,
             catalog: Vec::new(),

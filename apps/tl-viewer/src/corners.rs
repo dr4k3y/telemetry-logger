@@ -62,7 +62,14 @@ impl Viewer {
     pub(crate) fn select_corner(&mut self, index: Option<usize>) {
         self.selected_corner = index;
         match index.and_then(|i| self.corner_zoom(i)) {
-            Some(range) => self.zoom_to = Some(range),
+            Some(range) => {
+                self.zoom_to = Some(range);
+                // On the time axis the playhead jumps to the corner, so it
+                // can be played again and again.
+                if self.settings.axis == XAxis::Time && self.playback.x.is_some() {
+                    self.playback.x = Some(range.0);
+                }
+            }
             None => self.reset_view = true,
         }
     }

@@ -121,6 +121,15 @@ The viewer finds the corners of the track from the driven line. The numbering ca
 - **Rally stages and laps:** corners work for rally stages (ACR) and circuit laps (LMU). On a lap, corner 1 is the first corner after the line.
 - **Small kinks:** bends under 30° are not counted as corners.
 
+### Playback
+
+**Play** above the plots (or Space) plays the shown runs in real time, at 0.25× to 4× speed.
+
+- It switches the x axis to time and keeps the part of the run in view.
+- A yellow line marks the playhead on every plot. The cursor values and the cars on the maps follow it.
+- It works at any zoom. When the playhead nears the right edge, the view moves on and keeps its width. Zooming and panning during playback are fine.
+- Click a plot to move the playhead. Picking a corner moves it to the start of the corner, so a corner can be played again.
+
 ## Overlay (time delta)
 
 Switched on in the viewer (Settings > Overlays > Show the time delta in the game). The logger then starts `tl-overlay.exe`, a separate program, so a problem in the overlay can never stop a recording; it exits with the logger. While you drive it shows how much time you lose (+, red) or gain (-, green) at the current spot against the reference, with an optional bar, the reference time and its source, the predicted time (reference + delta) and, after the finish line or a lap, the result (purple when it is your new best). It is hidden in menus and while paused.

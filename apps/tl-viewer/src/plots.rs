@@ -39,7 +39,13 @@ impl Viewer {
                 self.select_corner(Some(next));
             }
         }
-        self.corner_bar(ui);
+        // Also before the flags are taken: a page turn applies in this frame.
+        self.advance_playback(ui.ctx());
+        ui.horizontal(|ui| {
+            self.playback_controls(ui);
+            ui.separator();
+            self.corner_bar(ui);
+        });
 
         let axis = self.settings.axis;
         // Reset every plot in the same frame, then repaint once more so the
@@ -63,6 +69,11 @@ impl Viewer {
             .selected_corner
             .and_then(|i| self.corners.as_ref()?.list.get(i))
             .map(|c| c.number);
+        let marks = Marks {
+            corners: &marks,
+            selected,
+            play_x: self.playback.x.filter(|_| axis == XAxis::Time),
+        };
 
         let link = Id::unique("x-link");
         egui::ScrollArea::vertical()
@@ -72,9 +83,7 @@ impl Viewer {
                 if let Some(reference) = delta_reference(&runs)
                     && runs.len() > 1
                 {
-                    hover = delta_plot(
-                        ui, &runs, reference, axis, link, reset, zoom, &marks, selected,
-                    );
+                    hover = delta_plot(ui, &runs, reference, axis, link, reset, zoom, &marks);
                 }
                 for name in &self.channels {
                     let Some(ci) = self.catalog.iter().position(|c| &c.name == name) else {
@@ -93,13 +102,22 @@ impl Viewer {
                         continue;
                     }
                     let (hovered_x, bounds) =
-                        channel_plot(ui, &runs, ci, ch, axis, link, reset, zoom, &marks, selected);
+                        channel_plot(ui, &runs, ci, ch, axis, link, reset, zoom, &marks);
                     view = Some(bounds);
                     hover = hovered_x.or(hover);
                 }
             });
-        if hover.is_some() || !ui.ctx().is_pointer_over_egui() {
-            self.hover_x = hover;
+        let play_x = marks.play_x;
+        // A click on a plot moves the playhead there (time axis only).
+        if axis == XAxis::Time && hover.is_some() && ui.input(|i| i.pointer.primary_clicked()) {
+            self.playback.x = hover;
+        }
+        // While playing the playhead is the cursor; when paused it is the
+        // cursor whenever the pointer is not on a plot.
+        if self.playback.playing {
+            self.hover_x = play_x;
+        } else if hover.is_some() || !ui.ctx().is_pointer_over_egui() {
+            self.hover_x = hover.or(play_x);
         }
         if view.is_some() {
             self.view_x = view;
@@ -118,8 +136,7 @@ fn delta_plot(
     link: Id,
     reset: bool,
     zoom: Option<(f64, f64)>,
-    marks: &[CornerMark],
-    selected: Option<usize>,
+    marks: &Marks<'_>,
 ) -> Option<f64> {
     let reference = &runs[reference_index];
     let full_x = full_x_range(runs, axis);
@@ -147,7 +164,7 @@ fn delta_plot(
                 });
                 pu.line(Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color));
             }
-            draw_corner_marks(pu, marks, selected, range);
+            draw_marks(pu, marks, range);
             finish_plot(pu, range, full_x, zoom)
         });
     if resp.response.hovered() {
@@ -169,8 +186,7 @@ fn channel_plot(
     link: Id,
     reset: bool,
     zoom: Option<(f64, f64)>,
-    marks: &[CornerMark],
-    selected: Option<usize>,
+    marks: &Marks<'_>,
 ) -> (Option<f64>, (f64, f64)) {
     let full_x = full_x_range(runs, axis);
     // Whole-run value range of the shown runs: zooming and
@@ -199,7 +215,7 @@ fn channel_plot(
                 let pts = decimate(xs, ys, lo, hi, buckets);
                 pu.line(Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color));
             }
-            draw_corner_marks(pu, marks, selected, range);
+            draw_marks(pu, marks, range);
             finish_plot(pu, range, full_x, zoom)
         });
     let b = resp.transform.bounds();
@@ -244,6 +260,28 @@ fn linked_plot<'a>(id: impl egui::AsIdSalt, link: Id, reset: bool) -> Plot<'a> {
 
 /// Labels are drawn only when at most this many corners are in view.
 const MAX_CORNER_LABELS: usize = 40;
+
+/// Colour of the playback line.
+const PLAYHEAD: Color32 = Color32::from_rgb(0xff, 0xd0, 0x40);
+
+/// What is drawn over the data of every plot.
+pub(crate) struct Marks<'a> {
+    /// Corners of the reference run on the current axis.
+    pub(crate) corners: &'a [CornerMark],
+    /// Number of the selected corner.
+    pub(crate) selected: Option<usize>,
+    /// Playback position (time axis only).
+    pub(crate) play_x: Option<f64>,
+}
+
+/// Marks over the data: the playhead, then the corners (see
+/// [`draw_corner_marks`]).
+fn draw_marks(pu: &mut PlotUi<'_>, marks: &Marks<'_>, y_range: Option<(f32, f32)>) {
+    if let Some(x) = marks.play_x {
+        pu.vline(VLine::new("", x).color(PLAYHEAD).width(1.5));
+    }
+    draw_corner_marks(pu, marks.corners, marks.selected, y_range);
+}
 
 /// Corner markers: a dim line at every apex, `T{n}` labels near the top when
 /// few corners are in view, and a band over the selected corner. The items

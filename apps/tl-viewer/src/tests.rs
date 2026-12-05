@@ -239,3 +239,29 @@ fn corner_marks_follow_the_axis() {
     let m = corner_marks(&[c], &r, XAxis::Distance);
     assert_eq!((m[0].x_apex, m[0].x_start, m[0].x_end), (50.0, 25.0, 75.0));
 }
+
+#[test]
+fn playback_view_turns_a_page_and_keeps_its_width() {
+    use crate::playback::follow_view;
+    // Inside the first 90 % of the view: no change.
+    assert_eq!(follow_view((10.0, 20.0), 15.0), None);
+    assert_eq!(follow_view((10.0, 20.0), 19.0), None);
+    // Past 90 %: the playhead moves to 10 % of a view of the same width.
+    let (lo, hi) = follow_view((10.0, 20.0), 19.5).unwrap();
+    assert!((lo - 18.5).abs() < 1e-9 && (hi - 28.5).abs() < 1e-9);
+    // Outside the view (the user panned away): the view jumps to the playhead.
+    let (lo, hi) = follow_view((10.0, 20.0), 5.0).unwrap();
+    assert!((lo - 4.0).abs() < 1e-9 && (hi - 14.0).abs() < 1e-9);
+    assert_eq!(follow_view((10.0, 10.0), 50.0), None);
+}
+
+#[test]
+fn distance_view_becomes_a_time_view() {
+    use crate::playback::distance_view_to_time;
+    // The helper run: 10 m per second, 0..100 m.
+    let r = run(0, 0..11, true, 0.0);
+    assert_eq!(distance_view_to_time((20.0, 50.0), &r), Some((2.0, 5.0)));
+    // Ends past the distance driven are clamped.
+    assert_eq!(distance_view_to_time((-30.0, 500.0), &r), Some((0.0, 10.0)));
+    assert_eq!(distance_view_to_time((50.0, 50.0), &r), None);
+}
