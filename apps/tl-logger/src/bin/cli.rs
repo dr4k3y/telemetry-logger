@@ -18,7 +18,7 @@ use clap::Parser;
 use tl_capture::CaptureState;
 use tl_capture::status::Notify;
 use tl_logger::captures::Captures;
-use tl_logger::report::Statuses;
+use tl_logger::report::{Statuses, format_mb};
 use tl_logger::{Config, report};
 
 #[derive(Parser)]
@@ -59,7 +59,7 @@ fn main() -> Result<()> {
             cfg.output.dir = dir.clone();
         }
     })?;
-    let names: Vec<&str> = captures.games().map(|g| g.name).collect();
+    let names = captures.game_names();
     if names.is_empty() {
         anyhow::bail!("no game enabled in {}", config_path.display());
     }
@@ -101,10 +101,10 @@ fn main() -> Result<()> {
                 .filter(|(_, s)| s.state == CaptureState::Recording)
             {
                 println!(
-                    "  {} recording: {} frames, {:.2} MB, {} dropped",
+                    "  {} recording: {} frames, {}, {} dropped",
                     g.id,
                     s.frames_written,
-                    s.bytes_written as f64 / 1e6,
+                    format_mb(s.bytes_written, 2),
                     s.dropped_frames
                 );
             }

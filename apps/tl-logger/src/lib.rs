@@ -11,7 +11,21 @@ pub mod overlay_config;
 pub mod overlay_process;
 pub mod report;
 
+use std::path::PathBuf;
+
 pub use config::Config;
+
+/// File name of the viewer program, next to the logger.
+pub const VIEWER_EXE: &str = "tl-viewer.exe";
+
+/// File name of the overlay program, next to the logger.
+pub const OVERLAY_EXE: &str = "tl-overlay.exe";
+
+/// `name` next to the running program, if that file exists.
+pub fn sibling_exe(name: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?.with_file_name(name);
+    exe.is_file().then_some(exe)
+}
 
 /// Event the tray logger waits on; signalled by the viewer after it saved
 /// new settings, so the logger reloads them right away.

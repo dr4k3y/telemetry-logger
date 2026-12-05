@@ -15,7 +15,9 @@ use tl_games::Game;
 use tl_logger::applog::AppLog;
 use tl_logger::captures::{Captures, most_relevant};
 use tl_logger::overlay_process::{OverlayProcess, RestartPolicy, format_exit_code};
-use tl_logger::{Config, INSTANCE_MUTEX, QUIT_EVENT, SETTINGS_CHANGED_EVENT, report};
+use tl_logger::{
+    Config, INSTANCE_MUTEX, QUIT_EVENT, SETTINGS_CHANGED_EVENT, VIEWER_EXE, report, sibling_exe,
+};
 use tl_win::ui::{
     LoopEvent, MessageKind, NamedEvent, SingleInstance, ThreadTimer, Waker, message_box,
     run_message_loop,
@@ -230,7 +232,7 @@ impl App {
         let notify: Notify = Arc::new(move || waker.wake());
         let captures = Captures::start(&self.config, self.sim, Some(notify), |_| {})?;
         captures.set_auto_record(self.items.auto_record.is_checked());
-        let names: Vec<&str> = captures.games().map(|g| g.name).collect();
+        let names = captures.game_names();
         self.log.line(&format!("watching: {}", names.join(", ")));
         self.captures = Some(captures);
         Ok(())
@@ -301,7 +303,9 @@ impl App {
                 self.log.line(&format!("cannot save settings: {e:#}"));
             }
         } else if id == it.open_log.id() {
-            open_in_notepad(self.log.path());
+            if let Err(e) = open_in_notepad(self.log.path()) {
+                self.log.line(&format!("cannot start notepad: {e}"));
+            }
         } else if id == it.open_viewer.id() {
             self.open_viewer();
         }
@@ -315,7 +319,7 @@ impl App {
             return;
         };
         let all = captures.statuses();
-        let watched: Vec<&str> = captures.games().map(|g| g.name).collect();
+        let watched = captures.game_names();
         self.log_changes(&all);
         let (game, s) = match most_relevant(&all) {
             Some((g, s)) => (Some(*g), s.clone()),
@@ -324,24 +328,21 @@ impl App {
 
         let recording = s.state == CaptureState::Recording;
         if recording && self.refresh.is_none() {
-            self.refresh = ThreadTimer::start(REFRESH_MS).ok();
+            self.refresh = match ThreadTimer::start(REFRESH_MS) {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    self.log.line(&format!("cannot start a timer: {e}"));
+                    None
+                }
+            };
         } else if !recording {
             self.refresh = None;
         }
 
-        let look = match s.state {
-            CaptureState::Recording if s.phase.is_some_and(|p| p != Phase::Live) => {
-                Look::RecordingIdle
-            }
-            CaptureState::Recording => Look::Recording,
-            _ if !s.auto_record => Look::Paused,
-            CaptureState::Attached => Look::Attached,
-            CaptureState::Waiting | CaptureState::Stopped => Look::Waiting,
-        };
         let problem = s.error.as_ref().or(s.warning.as_ref());
         let _ = self
             .tray
-            .set_icon(Some(self.icons.get(look, problem.is_some())));
+            .set_icon(Some(self.icons.get(look(&s), problem.is_some())));
 
         let status = status_text(game, &s, &watched);
         self.items.status.set_text(&status);
@@ -377,19 +378,24 @@ impl App {
     }
 
     /// Open the viewer (settings are edited there); without it, the recordings folder.
-    fn open_viewer(&self) {
+    fn open_viewer(&mut self) {
         match viewer_exe() {
             Some(exe) => {
-                let _ = Command::new(exe).spawn();
+                if let Err(e) = Command::new(&exe).spawn() {
+                    self.log
+                        .line(&format!("cannot start {}: {e}", exe.display()));
+                }
             }
             None => self.open_dir(),
         }
     }
 
-    fn open_dir(&self) {
+    fn open_dir(&mut self) {
         let dir = self.recordings_dir();
         let _ = std::fs::create_dir_all(&dir);
-        let _ = Command::new("explorer.exe").arg(&dir).spawn();
+        if let Err(e) = Command::new("explorer.exe").arg(&dir).spawn() {
+            self.log.line(&format!("cannot start explorer: {e}"));
+        }
     }
 
     fn reload_config(&mut self) {
@@ -529,8 +535,8 @@ fn status_text(game: Option<&Game>, s: &StatusSnapshot, watched: &[&str]) -> Str
                 Some(Phase::Live) | None => "driving",
             };
             let mut t = format!(
-                "Recording {game} ({what}): {:.1} MB",
-                s.bytes_written as f64 / 1e6
+                "Recording {game} ({what}): {}",
+                report::format_mb(s.bytes_written, 1)
             );
             if s.dropped_frames > 0 {
                 t.push_str(&format!(", {} frames dropped", s.dropped_frames));
@@ -561,16 +567,24 @@ fn truncate(s: &str, max: usize) -> String {
     t
 }
 
-fn open_in_notepad(path: &Path) {
-    let _ = Command::new("notepad.exe").arg(path).spawn();
+fn open_in_notepad(path: &Path) -> std::io::Result<()> {
+    Command::new("notepad.exe").arg(path).spawn().map(|_| ())
 }
 
 /// `tl-viewer.exe` next to the logger, if installed.
 fn viewer_exe() -> Option<PathBuf> {
-    let exe = std::env::current_exe()
-        .ok()?
-        .with_file_name("tl-viewer.exe");
-    exe.is_file().then_some(exe)
+    sibling_exe(VIEWER_EXE)
+}
+
+/// The tray icon for a status: recording, paused, attached or waiting.
+fn look(s: &StatusSnapshot) -> Look {
+    match s.state {
+        CaptureState::Recording if s.phase.is_some_and(|p| p != Phase::Live) => Look::RecordingIdle,
+        CaptureState::Recording => Look::Recording,
+        _ if !s.auto_record => Look::Paused,
+        CaptureState::Attached => Look::Attached,
+        CaptureState::Waiting | CaptureState::Stopped => Look::Waiting,
+    }
 }
 
 #[cfg(test)]
@@ -614,5 +628,28 @@ mod tests {
             status_text(acr, &s, &[]),
             "Assetto Corsa Rally running, automatic recording off"
         );
+    }
+
+    #[test]
+    fn looks_follow_the_state() {
+        let mut s = StatusSnapshot {
+            state: CaptureState::Waiting,
+            auto_record: true,
+            ..StatusSnapshot::default()
+        };
+        assert_eq!(look(&s), Look::Waiting);
+        s.state = CaptureState::Stopped;
+        assert_eq!(look(&s), Look::Waiting);
+        s.state = CaptureState::Attached;
+        assert_eq!(look(&s), Look::Attached);
+        s.auto_record = false;
+        assert_eq!(look(&s), Look::Paused);
+        s.state = CaptureState::Recording;
+        s.phase = Some(Phase::Live);
+        assert_eq!(look(&s), Look::Recording);
+        s.phase = Some(Phase::Menu);
+        assert_eq!(look(&s), Look::RecordingIdle);
+        s.phase = None;
+        assert_eq!(look(&s), Look::Recording);
     }
 }
