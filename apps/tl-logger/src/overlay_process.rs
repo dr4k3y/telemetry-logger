@@ -12,17 +12,14 @@ use anyhow::{Context, Result};
 use tl_win::ProcessWatch;
 use tl_win::ui::NamedEvent;
 
-use crate::{OVERLAY_EXIT_ALREADY_RUNNING, OVERLAY_QUIT_EVENT};
+use crate::{OVERLAY_EXE, OVERLAY_EXIT_ALREADY_RUNNING, OVERLAY_QUIT_EVENT, sibling_exe};
 
 /// How long the overlay gets to exit after being asked.
 const QUIT_WAIT: Duration = Duration::from_secs(2);
 
 /// `tl-overlay.exe` next to the running program, if installed.
 pub fn overlay_exe() -> Option<PathBuf> {
-    let exe = std::env::current_exe()
-        .ok()?
-        .with_file_name("tl-overlay.exe");
-    exe.is_file().then_some(exe)
+    sibling_exe(OVERLAY_EXE)
 }
 
 /// A running overlay started by this process.

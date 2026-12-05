@@ -46,10 +46,10 @@ pub fn changes(old: &StatusSnapshot, new: &StatusSnapshot) -> Vec<String> {
         && let Some(f) = &new.last_file
     {
         out.push(format!(
-            "  saved   {} ({} frames, {:.2} MB, {} dropped)",
+            "  saved   {} ({} frames, {}, {} dropped)",
             f.display(),
             new.frames_written,
-            new.bytes_written as f64 / 1e6,
+            format_mb(new.bytes_written, 2),
             new.dropped_frames
         ));
     }
@@ -64,6 +64,11 @@ pub fn changes(old: &StatusSnapshot, new: &StatusSnapshot) -> Vec<String> {
         out.push(format!("  ERROR: {e}"));
     }
     out
+}
+
+/// Megabytes (10^6 bytes) with `decimals` decimal places, e.g. `1.5 MB`.
+pub fn format_mb(bytes: u64, decimals: usize) -> String {
+    format!("{:.*} MB", decimals, bytes as f64 / 1e6)
 }
 
 fn phase_name(p: Phase) -> &'static str {
@@ -117,6 +122,13 @@ mod tests {
         assert_eq!(lines[0], "[Attached]");
         assert_eq!(lines[1], "  saved   a.tlr (10 frames, 2.00 MB, 0 dropped)");
         assert_eq!(lines[2], "  ERROR: disk full");
+    }
+
+    #[test]
+    fn megabytes_with_decimals() {
+        assert_eq!(format_mb(1_500_000, 1), "1.5 MB");
+        assert_eq!(format_mb(2_000_000, 2), "2.00 MB");
+        assert_eq!(format_mb(0, 2), "0.00 MB");
     }
 
     #[test]

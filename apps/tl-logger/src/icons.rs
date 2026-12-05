@@ -18,6 +18,17 @@ pub enum Look {
     Paused,
 }
 
+impl Look {
+    /// Every look, in the order `Icons` stores them.
+    pub const ALL: [Look; 5] = [
+        Look::Waiting,
+        Look::Attached,
+        Look::Recording,
+        Look::RecordingIdle,
+        Look::Paused,
+    ];
+}
+
 const fn color(look: Look) -> [u8; 3] {
     match look {
         Look::Waiting => [0x8a, 0x8a, 0x8a],
@@ -36,16 +47,9 @@ pub struct Icons {
 
 impl Icons {
     pub fn new() -> Self {
-        let all = [
-            Look::Waiting,
-            Look::Attached,
-            Look::Recording,
-            Look::RecordingIdle,
-            Look::Paused,
-        ];
         Self {
-            plain: all.map(|l| draw(color(l), false)),
-            warn: all.map(|l| draw(color(l), true)),
+            plain: Look::ALL.map(|l| draw(color(l), false)),
+            warn: Look::ALL.map(|l| draw(color(l), true)),
         }
     }
 
@@ -90,4 +94,17 @@ fn draw(rgb: [u8; 3], badge: bool) -> Icon {
         }
     }
     Icon::from_rgba(px, SIZE, SIZE).expect("valid icon size")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn look_all_is_in_icon_order() {
+        // `Icons::get` indexes its arrays by `look as usize`.
+        for (i, look) in Look::ALL.iter().enumerate() {
+            assert_eq!(*look as usize, i);
+        }
+    }
 }

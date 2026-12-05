@@ -46,6 +46,11 @@ impl Captures {
         self.list.iter().map(|(g, _)| *g)
     }
 
+    /// Names of the games being watched.
+    pub fn game_names(&self) -> Vec<&'static str> {
+        self.games().map(|g| g.name).collect()
+    }
+
     /// Status of every pipeline.
     pub fn statuses(&self) -> Vec<(&'static Game, StatusSnapshot)> {
         self.list.iter().map(|(g, c)| (*g, c.status())).collect()
