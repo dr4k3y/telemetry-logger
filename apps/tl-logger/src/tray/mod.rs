@@ -1,5 +1,11 @@
 //! Tray icon, menu and the UI event loop.
 
+mod args;
+mod overlay;
+mod status;
+
+pub use args::Args;
+
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -8,13 +14,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
-use clap::Parser;
 use tl_capture::status::Notify;
-use tl_capture::{CaptureState, Phase, StatusSnapshot};
+use tl_capture::{CaptureState, StatusSnapshot};
 use tl_games::Game;
 use tl_logger::applog::AppLog;
 use tl_logger::captures::{Captures, most_relevant};
-use tl_logger::overlay_process::{OverlayProcess, RestartPolicy, format_exit_code};
+use tl_logger::overlay_process::{OverlayProcess, RestartPolicy};
 use tl_logger::{
     Config, INSTANCE_MUTEX, QUIT_EVENT, SETTINGS_CHANGED_EVENT, VIEWER_EXE, report, sibling_exe,
 };
@@ -26,30 +31,14 @@ use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, Predefin
 use tray_icon::{MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::icons::{Icons, Look};
+use args::quit_running;
+use status::{look, status_text, truncate};
 
 const TITLE: &str = "Telemetry logger";
 /// Tooltip refresh while recording.
 const REFRESH_MS: u32 = 2000;
 /// Windows truncates tray tooltips to 127 characters.
 const TOOLTIP_MAX: usize = 127;
-
-#[derive(Parser)]
-#[command(version, about = "Low-overhead sim racing telemetry logger (tray)")]
-pub struct Args {
-    /// Config file (default: %APPDATA%\telemetry_logger\config.toml).
-    #[arg(long)]
-    config: Option<PathBuf>,
-    /// Record from the `tl-dev sim` simulator instead of the game.
-    #[arg(long)]
-    sim: bool,
-    /// Ask a running logger to finish its recording and exit, wait until it
-    /// has (used by the installer), then exit.
-    #[arg(long)]
-    quit: bool,
-}
-
-/// Longest wait for a running logger to exit after `--quit`.
-const QUIT_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The menu is deliberately short: all settings are edited in the viewer
 /// (double click the icon), which notifies the logger when they change.
@@ -90,25 +79,6 @@ struct App {
     overlay_policy: RestartPolicy,
     /// When to start the overlay again, and the timer that wakes us then.
     overlay_retry: Option<(Instant, ThreadTimer)>,
-}
-
-/// `--quit`: signal the running logger and wait until it released its
-/// single-instance mutex (its recording is closed by then).
-fn quit_running() -> Result<()> {
-    if !NamedEvent::signal(QUIT_EVENT)? {
-        return Ok(()); // not running
-    }
-    let deadline = std::time::Instant::now() + QUIT_WAIT;
-    while std::time::Instant::now() < deadline {
-        if SingleInstance::acquire(INSTANCE_MUTEX)?.is_some() {
-            return Ok(());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    anyhow::bail!(
-        "the running logger did not exit within {} s",
-        QUIT_WAIT.as_secs()
-    )
 }
 
 /// Sets `flag` and wakes the message loop every time the event is signalled.
@@ -446,69 +416,6 @@ impl App {
         }
     }
 
-    /// Run the overlay program exactly while an overlay is switched on.
-    fn update_overlay(&mut self) {
-        let wanted = self.config.overlays.any_enabled();
-        if !wanted {
-            self.overlay_retry = None;
-            if let Some(o) = self.overlay.take() {
-                self.log.line("overlay stopped");
-                o.stop();
-            }
-            return;
-        }
-        if self.overlay.as_mut().is_some_and(OverlayProcess::running) {
-            return;
-        }
-        self.overlay_retry = None;
-        let (exited, waker) = (self.overlay_exited.clone(), self.waker.clone());
-        let on_exit = move || {
-            exited.store(true, Ordering::Release);
-            waker.wake();
-        };
-        match OverlayProcess::start(&self.config_path, self.sim, on_exit) {
-            Ok(o) => {
-                self.log.line(&format!("overlay started (pid {})", o.id()));
-                self.overlay = Some(o);
-            }
-            Err(e) => self.log.line(&format!("cannot start the overlay: {e:#}")),
-        }
-    }
-
-    /// The overlay exited without being asked to: start it again a little
-    /// later, unless it keeps exiting.
-    fn on_overlay_exit(&mut self) {
-        // None: stopped on purpose (switched off).
-        let Some(mut o) = self.overlay.take() else {
-            return;
-        };
-        if o.running() {
-            // An older overlay exited; this one was started since.
-            self.overlay = Some(o);
-            return;
-        }
-        let code = o.exit_code();
-        let now = Instant::now();
-        match self.overlay_policy.after_exit(code, now) {
-            Some(after) => {
-                self.log.line(&format!(
-                    "overlay exited (code {}), starting it again in {} s",
-                    format_exit_code(code),
-                    after.as_secs()
-                ));
-                let ms = u32::try_from(after.as_millis()).unwrap_or(u32::MAX);
-                match ThreadTimer::start(ms) {
-                    Ok(t) => self.overlay_retry = Some((now + after, t)),
-                    Err(e) => self.log.line(&format!("cannot start a timer: {e}")),
-                }
-            }
-            None => self.log.line(&format!(
-                "overlay exited (code {}) and keeps exiting; it starts again when the settings change",
-                format_exit_code(code)
-            )),
-        }
-    }
-
     fn restart_capture(&mut self) {
         if let Some(c) = self.captures.take() {
             let s = c.shutdown();
@@ -522,51 +429,6 @@ impl App {
     }
 }
 
-/// One line for the tray menu and tooltip. `game` is the game of `s`;
-/// `watched` the names of all watched games.
-fn status_text(game: Option<&Game>, s: &StatusSnapshot, watched: &[&str]) -> String {
-    let game = game.map_or("the game", |g| g.name);
-    match s.state {
-        CaptureState::Recording => {
-            let what = match s.phase {
-                Some(Phase::Paused) => "paused, nothing written",
-                Some(Phase::Menu) => "in menu, nothing written",
-                Some(Phase::Replay) => "replay, nothing written",
-                Some(Phase::Live) | None => "driving",
-            };
-            let mut t = format!(
-                "Recording {game} ({what}): {}",
-                report::format_mb(s.bytes_written, 1)
-            );
-            if s.dropped_frames > 0 {
-                t.push_str(&format!(", {} frames dropped", s.dropped_frames));
-            }
-            t
-        }
-        CaptureState::Attached if !s.auto_record => {
-            format!("{game} running, automatic recording off")
-        }
-        CaptureState::Attached => format!("{game} running, waiting for driving"),
-        CaptureState::Waiting if !s.auto_record => {
-            "Waiting for a game, automatic recording off".to_string()
-        }
-        CaptureState::Waiting if watched.is_empty() => {
-            "No game enabled in the settings".to_string()
-        }
-        CaptureState::Waiting => format!("Waiting for {}", watched.join(", ")),
-        CaptureState::Stopped => "Stopped".to_string(),
-    }
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    let mut t: String = s.chars().take(max - 3).collect();
-    t.push_str("...");
-    t
-}
-
 fn open_in_notepad(path: &Path) -> std::io::Result<()> {
     Command::new("notepad.exe").arg(path).spawn().map(|_| ())
 }
@@ -574,82 +436,4 @@ fn open_in_notepad(path: &Path) -> std::io::Result<()> {
 /// `tl-viewer.exe` next to the logger, if installed.
 fn viewer_exe() -> Option<PathBuf> {
     sibling_exe(VIEWER_EXE)
-}
-
-/// The tray icon for a status: recording, paused, attached or waiting.
-fn look(s: &StatusSnapshot) -> Look {
-    match s.state {
-        CaptureState::Recording if s.phase.is_some_and(|p| p != Phase::Live) => Look::RecordingIdle,
-        CaptureState::Recording => Look::Recording,
-        _ if !s.auto_record => Look::Paused,
-        CaptureState::Attached => Look::Attached,
-        CaptureState::Waiting | CaptureState::Stopped => Look::Waiting,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn truncates_on_characters() {
-        assert_eq!(truncate("short", 10), "short");
-        assert_eq!(truncate("ąęśćżźółń-abc", 8), "ąęśćż...");
-        assert_eq!(
-            truncate(&"x".repeat(200), TOOLTIP_MAX).chars().count(),
-            TOOLTIP_MAX
-        );
-    }
-
-    #[test]
-    fn status_lines() {
-        let acr = tl_games::get("acr");
-        let mut s = StatusSnapshot {
-            state: CaptureState::Waiting,
-            auto_record: true,
-            ..StatusSnapshot::default()
-        };
-        assert_eq!(
-            status_text(None, &s, &[]),
-            "No game enabled in the settings"
-        );
-        assert_eq!(status_text(None, &s, &["A", "B"]), "Waiting for A, B");
-        s.state = CaptureState::Recording;
-        s.phase = Some(Phase::Paused);
-        s.bytes_written = 1_500_000;
-        s.dropped_frames = 3;
-        assert_eq!(
-            status_text(acr, &s, &[]),
-            "Recording Assetto Corsa Rally (paused, nothing written): 1.5 MB, 3 frames dropped"
-        );
-        s.state = CaptureState::Attached;
-        s.auto_record = false;
-        assert_eq!(
-            status_text(acr, &s, &[]),
-            "Assetto Corsa Rally running, automatic recording off"
-        );
-    }
-
-    #[test]
-    fn looks_follow_the_state() {
-        let mut s = StatusSnapshot {
-            state: CaptureState::Waiting,
-            auto_record: true,
-            ..StatusSnapshot::default()
-        };
-        assert_eq!(look(&s), Look::Waiting);
-        s.state = CaptureState::Stopped;
-        assert_eq!(look(&s), Look::Waiting);
-        s.state = CaptureState::Attached;
-        assert_eq!(look(&s), Look::Attached);
-        s.auto_record = false;
-        assert_eq!(look(&s), Look::Paused);
-        s.state = CaptureState::Recording;
-        s.phase = Some(Phase::Live);
-        assert_eq!(look(&s), Look::Recording);
-        s.phase = Some(Phase::Menu);
-        assert_eq!(look(&s), Look::RecordingIdle);
-        s.phase = None;
-        assert_eq!(look(&s), Look::Recording);
-    }
 }
