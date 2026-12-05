@@ -51,12 +51,7 @@ impl FieldDesc {
         let b = self.bytes(page);
         match self.kind {
             FieldKind::WChar => {
-                let units: Vec<u16> = b
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                    .collect();
+                let units: Vec<u16> = crate::utf16_units(b).collect();
                 format!("{:?}", crate::wstr(&units))
             }
             FieldKind::F32 | FieldKind::I32 => {
@@ -173,9 +168,7 @@ mod tests {
         assert_eq!(load.format(raw), "[1, 2, 3, 4.5]");
 
         let mut s = Static::new_zeroed();
-        for (d, c) in s.track.iter_mut().zip("Sanremo".encode_utf16()) {
-            *d = c;
-        }
+        crate::fill_utf16(&mut s.track, "Sanremo");
         let track = field(Static::FIELDS, "track");
         assert_eq!(track.kind, FieldKind::WChar);
         assert_eq!(track.format(s.as_bytes()), "\"Sanremo\"");

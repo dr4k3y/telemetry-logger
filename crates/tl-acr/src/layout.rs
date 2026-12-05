@@ -306,25 +306,7 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{FieldDesc, Page};
     use zerocopy::{FromBytes, FromZeros, IntoBytes};
-
-    /// Fields must tile the struct exactly: contiguous, no overlaps, no gaps.
-    fn assert_fields_tile(fields: &[FieldDesc], size: usize) {
-        let mut end = 0;
-        for f in fields {
-            assert_eq!(f.offset, end, "gap or overlap before field {}", f.name);
-            end = f.offset + f.byte_len();
-        }
-        assert_eq!(end, size, "fields do not cover the whole struct");
-    }
-
-    #[test]
-    fn field_tables_cover_structs() {
-        for page in Page::ALL {
-            assert_fields_tile(page.fields(), page.size());
-        }
-    }
 
     #[test]
     fn round_trip_through_bytes() {
@@ -337,18 +319,5 @@ mod tests {
         assert_eq!(back.packet_id, 42);
         assert_eq!(back.rpms, 7000);
         assert_eq!(back.water_temp, 360.0);
-    }
-
-    #[test]
-    fn field_format() {
-        let mut s = Static::new_zeroed();
-        for (dst, src) in s.car_model.iter_mut().zip("Lancia Stratos".encode_utf16()) {
-            *dst = src;
-        }
-        let f = Static::FIELDS
-            .iter()
-            .find(|f| f.name == "car_model")
-            .unwrap();
-        assert_eq!(f.format(s.as_bytes()), "\"Lancia Stratos\"");
     }
 }

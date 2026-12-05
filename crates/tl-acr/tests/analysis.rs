@@ -127,3 +127,32 @@ fn opens_recording_and_splits_runs() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn rejects_other_games_and_layouts() {
+    let dir = std::env::temp_dir().join(format!("tl-acr-test-other-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, game, layout) in [
+        ("other_game.tlr", "lmu", "acc-1.8"),
+        ("other_layout.tlr", "acr", "lmu-sm-1"),
+    ] {
+        let path = dir.join(name);
+        let header = Header {
+            qpc_frequency: 1,
+            start_qpc: 0,
+            start_unix_ms: 0,
+            pages: Vec::new(),
+            meta: vec![
+                ("game".into(), game.into()),
+                ("layout".into(), layout.into()),
+            ],
+        };
+        Writer::new(BufWriter::new(File::create(&path).unwrap()), &header, 1)
+            .unwrap()
+            .finish(&[])
+            .unwrap();
+        let err = tl_acr::analysis::DECODER.open(&path, &[]).err().unwrap();
+        assert!(format!("{err:#}").contains("unsupported recording"));
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
