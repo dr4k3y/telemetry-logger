@@ -1,6 +1,5 @@
 //! Shared code of the tray logger (`tl-logger`) and its console variant
-//! (`tl-logger-cli`); the settings are also used by the viewer and the
-//! overlay (`tl-overlay`).
+//! (`tl-logger-cli`). The settings live in `tl-settings`.
 
 #[cfg(windows)]
 pub mod captures;

@@ -5,7 +5,7 @@ Every game lives in its own crate. A change for one game (layout fixes, polling,
 ```text
 apps:            tl-logger ──starts──> tl-overlay      tl-viewer       tl-dev (ACR tools)
                      \                    |             /                |
-registry:              tl-games  (list of games)   tl-settings  (settings) |
+registry:              tl-games  (list of games)   tl-settings           |
                      /     |      \                                      |
 game crates:     tl-acr   tl-lmu   ...   <-------------------------------+
                     |      |
