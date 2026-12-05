@@ -301,9 +301,9 @@ impl LineCache {
 
 | Scenario | 0.4.0 (T38) | T40 | T42 | T43 | T45 |
 |---|---|---|---|---|---|
-| hover_distance mean / p95 ms | | | | | |
-| play_time_full mean / p95 ms | | | | | |
-| play_time_zoom mean / p95 ms | | | | | |
+| hover_distance mean / p95 ms | 12.30 / 13.19 | | | | |
+| play_time_full mean / p95 ms | 7.48 / 8.07 | | | | |
+| play_time_zoom mean / p95 ms | 3.99 / 4.87 | | | | |
 
 ## Verification
 
