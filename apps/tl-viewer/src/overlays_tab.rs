@@ -15,7 +15,7 @@ use tl_logger::overlay_config::{
 };
 use tl_win::overlay::{Monitor, monitors};
 
-use crate::settings::LABEL_WIDTH;
+use crate::settings::form_grid;
 
 /// How often the position is read back from the settings file while the
 /// overlay is being dragged into place.
@@ -71,7 +71,6 @@ impl OverlaysTab {
         settings_path: &Path,
         recordings_dir: &Path,
     ) -> Action {
-        let mut action = Action::None;
         self.follow_edit(ui.ctx(), d, settings_path);
 
         ui.heading("Time delta");
@@ -81,6 +80,14 @@ impl OverlaysTab {
              fullscreen). Started by the logger; nothing is injected into the game.",
         );
 
+        self.reference(ui, d, recordings_dir);
+        Self::show_options(ui, d);
+        self.placement(ui, d);
+        self.buttons(ui)
+    }
+
+    /// Which recording the delta is compared with.
+    fn reference(&mut self, ui: &mut egui::Ui, d: &mut DeltaOverlay, recordings_dir: &Path) {
         ui.add_space(6.0);
         ui.label(RichText::new("Reference").strong());
         ui.radio_value(
@@ -105,130 +112,132 @@ impl OverlaysTab {
             "A recording is used only on its own stage or track. When you beat the reference, \
              your new best run becomes the reference.",
         );
+    }
 
+    /// What the overlay shows: the bar, the times and the result.
+    fn show_options(ui: &mut egui::Ui, d: &mut DeltaOverlay) {
         ui.add_space(6.0);
         ui.label(RichText::new("Show").strong());
-        egui::Grid::new("overlay_show")
-            .num_columns(2)
-            .spacing([12.0, 6.0])
-            .min_col_width(LABEL_WIDTH)
-            .show(ui, |ui| {
-                ui.checkbox(&mut d.show_bar, "Delta bar");
-                ui.add_enabled(
-                    d.show_bar,
-                    egui::DragValue::new(&mut d.bar_range_s)
-                        .range(BAR_RANGE_S)
-                        .speed(0.05)
-                        .prefix("± ")
-                        .suffix(" s full scale"),
-                );
-                ui.end_row();
-                ui.checkbox(&mut d.show_reference, "Reference time and source");
-                ui.end_row();
-                ui.checkbox(&mut d.show_predicted, "Predicted time");
-                ui.end_row();
-                ui.checkbox(&mut d.show_final, "Result at the finish");
-                ui.end_row();
-            });
+        form_grid("overlay_show").show(ui, |ui| {
+            ui.checkbox(&mut d.show_bar, "Delta bar");
+            ui.add_enabled(
+                d.show_bar,
+                egui::DragValue::new(&mut d.bar_range_s)
+                    .range(BAR_RANGE_S)
+                    .speed(0.05)
+                    .prefix("± ")
+                    .suffix(" s full scale"),
+            );
+            ui.end_row();
+            ui.checkbox(&mut d.show_reference, "Reference time and source");
+            ui.end_row();
+            ui.checkbox(&mut d.show_predicted, "Predicted time");
+            ui.end_row();
+            ui.checkbox(&mut d.show_final, "Result at the finish");
+            ui.end_row();
+        });
+    }
 
+    /// Monitor, position, size and opacity of the overlay.
+    fn placement(&mut self, ui: &mut egui::Ui, d: &mut DeltaOverlay) {
         ui.add_space(6.0);
         ui.label(RichText::new("Position and look").strong());
-        egui::Grid::new("overlay_look")
-            .num_columns(2)
-            .spacing([12.0, 6.0])
-            .min_col_width(LABEL_WIDTH)
-            .show(ui, |ui| {
-                ui.label("Monitor");
-                let label = |i: usize, m: &Monitor| {
-                    format!(
-                        "{}{}  {}x{}",
-                        i + 1,
-                        if m.primary { " (primary)" } else { "" },
-                        m.rect.width(),
-                        m.rect.height()
-                    )
-                };
-                let current = self
-                    .monitors
-                    .get(d.monitor)
-                    .map_or(format!("{} (not connected)", d.monitor + 1), |m| {
-                        label(d.monitor, m)
-                    });
-                egui::ComboBox::from_id_salt("overlay_monitor")
-                    .selected_text(current)
-                    .show_ui(ui, |ui| {
-                        for (i, m) in self.monitors.iter().enumerate() {
-                            ui.selectable_value(&mut d.monitor, i, label(i, m));
-                        }
-                    });
-                ui.end_row();
-
-                ui.label("Position");
-                ui.horizontal(|ui| {
-                    let mut x = d.x * 100.0;
-                    let mut y = d.y * 100.0;
-                    ui.add(
-                        egui::DragValue::new(&mut x)
-                            .range(0.0..=100.0)
-                            .speed(0.5)
-                            .prefix("X ")
-                            .suffix(" %"),
-                    );
-                    ui.add(
-                        egui::DragValue::new(&mut y)
-                            .range(0.0..=100.0)
-                            .speed(0.5)
-                            .prefix("Y ")
-                            .suffix(" %"),
-                    );
-                    d.x = x / 100.0;
-                    d.y = y / 100.0;
+        form_grid("overlay_look").show(ui, |ui| {
+            ui.label("Monitor");
+            let label = |i: usize, m: &Monitor| {
+                format!(
+                    "{}{}  {}x{}",
+                    i + 1,
+                    if m.primary { " (primary)" } else { "" },
+                    m.rect.width(),
+                    m.rect.height()
+                )
+            };
+            let current = self
+                .monitors
+                .get(d.monitor)
+                .map_or(format!("{} (not connected)", d.monitor + 1), |m| {
+                    label(d.monitor, m)
                 });
-                ui.end_row();
-
-                ui.label("");
-                ui.horizontal(|ui| {
-                    for (text, x, y) in [
-                        ("Top left", 0.0, 0.0),
-                        ("Top", 0.5, 0.0),
-                        ("Top right", 1.0, 0.0),
-                        ("Bottom left", 0.0, 1.0),
-                        ("Bottom", 0.5, 1.0),
-                        ("Bottom right", 1.0, 1.0),
-                    ] {
-                        if ui.small_button(text).clicked() {
-                            d.x = x;
-                            d.y = y;
-                        }
+            egui::ComboBox::from_id_salt("overlay_monitor")
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    for (i, m) in self.monitors.iter().enumerate() {
+                        ui.selectable_value(&mut d.monitor, i, label(i, m));
                     }
                 });
-                ui.end_row();
+            ui.end_row();
 
-                ui.label("");
-                self.thumbnail(ui, d);
-                ui.end_row();
-
-                ui.label("Size");
+            ui.label("Position");
+            ui.horizontal(|ui| {
+                let mut x = d.x * 100.0;
+                let mut y = d.y * 100.0;
                 ui.add(
-                    egui::Slider::new(&mut d.scale, SCALE_RANGE)
-                        .step_by(0.05)
-                        .suffix("x"),
+                    egui::DragValue::new(&mut x)
+                        .range(0.0..=100.0)
+                        .speed(0.5)
+                        .prefix("X ")
+                        .suffix(" %"),
                 );
-                ui.end_row();
-
-                ui.label("Opacity");
-                let mut pct = d.opacity * 100.0;
                 ui.add(
-                    egui::Slider::new(
-                        &mut pct,
-                        OPACITY_RANGE.start() * 100.0..=OPACITY_RANGE.end() * 100.0,
-                    )
-                    .suffix(" %"),
+                    egui::DragValue::new(&mut y)
+                        .range(0.0..=100.0)
+                        .speed(0.5)
+                        .prefix("Y ")
+                        .suffix(" %"),
                 );
-                d.opacity = pct / 100.0;
-                ui.end_row();
+                d.x = x / 100.0;
+                d.y = y / 100.0;
             });
+            ui.end_row();
 
+            ui.label("");
+            ui.horizontal(|ui| {
+                for (text, x, y) in [
+                    ("Top left", 0.0, 0.0),
+                    ("Top", 0.5, 0.0),
+                    ("Top right", 1.0, 0.0),
+                    ("Bottom left", 0.0, 1.0),
+                    ("Bottom", 0.5, 1.0),
+                    ("Bottom right", 1.0, 1.0),
+                ] {
+                    if ui.small_button(text).clicked() {
+                        d.x = x;
+                        d.y = y;
+                    }
+                }
+            });
+            ui.end_row();
+
+            ui.label("");
+            self.thumbnail(ui, d);
+            ui.end_row();
+
+            ui.label("Size");
+            ui.add(
+                egui::Slider::new(&mut d.scale, SCALE_RANGE)
+                    .step_by(0.05)
+                    .suffix("x"),
+            );
+            ui.end_row();
+
+            ui.label("Opacity");
+            let mut pct = d.opacity * 100.0;
+            ui.add(
+                egui::Slider::new(
+                    &mut pct,
+                    OPACITY_RANGE.start() * 100.0..=OPACITY_RANGE.end() * 100.0,
+                )
+                .suffix(" %"),
+            );
+            d.opacity = pct / 100.0;
+            ui.end_row();
+        });
+    }
+
+    /// Buttons to place the overlay on screen and to test it.
+    fn buttons(&self, ui: &mut egui::Ui) -> Action {
+        let mut action = Action::None;
         ui.horizontal(|ui| {
             let text = if self.is_editing() {
                 RichText::new("Done positioning").color(Color32::from_rgb(0xff, 0xc8, 0x3a))

@@ -17,10 +17,24 @@ use crate::overlays_tab::{self, Action, OverlaysTab};
 /// Width of the label column, the same in every section.
 pub(crate) const LABEL_WIDTH: f32 = 170.0;
 
+/// A two-column grid for label and control rows, the same in every section.
+pub(crate) fn form_grid(id: impl egui::AsIdSalt) -> egui::Grid {
+    egui::Grid::new(id)
+        .num_columns(2)
+        .spacing([12.0, 6.0])
+        .min_col_width(LABEL_WIDTH)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     General,
     Overlays,
+}
+
+/// A line under the buttons: a result, or a problem.
+enum Message {
+    Info(String),
+    Error(String),
 }
 
 pub struct SettingsWindow {
@@ -28,7 +42,7 @@ pub struct SettingsWindow {
     path: PathBuf,
     draft: Config,
     dir_text: String,
-    message: Option<(bool, String)>,
+    message: Option<Message>,
     tab: Tab,
     overlays: OverlaysTab,
 }
@@ -63,7 +77,7 @@ impl SettingsWindow {
             Ok(c) => self.set_draft(c),
             Err(e) => {
                 self.set_draft(Config::default());
-                self.message = Some((true, format!("{e:#}\nShowing the defaults.")));
+                self.message = Some(Message::Error(format!("{e:#}\nShowing the defaults.")));
             }
         }
         self.overlays.refresh();
@@ -78,7 +92,7 @@ impl SettingsWindow {
         let d = &mut self.draft.overlays.delta;
         d.reference = tl_logger::overlay_config::ReferenceMode::File;
         d.reference_file = Some(path);
-        self.message = Some((false, "Reference chosen; Save to use it.".into()));
+        self.message = Some(Message::Info("Reference chosen; Save to use it.".into()));
     }
 
     fn set_draft(&mut self, c: Config) {
@@ -168,11 +182,10 @@ impl SettingsWindow {
                 self.message = None;
             }
         });
-        if let Some((error, text)) = &self.message {
-            let color = if *error {
-                Color32::LIGHT_RED
-            } else {
-                Color32::LIGHT_GREEN
+        if let Some(message) = &self.message {
+            let (color, text) = match message {
+                Message::Info(text) => (Color32::LIGHT_GREEN, text),
+                Message::Error(text) => (Color32::LIGHT_RED, text),
             };
             ui.colored_label(color, text);
         }
@@ -203,11 +216,12 @@ impl SettingsWindow {
                         .arg(&self.path)
                         .spawn()
                     {
-                        self.message = Some((true, format!("Cannot start the overlay: {e}")));
+                        self.message =
+                            Some(Message::Error(format!("Cannot start the overlay: {e}")));
                     }
                 }
                 None => {
-                    self.message = Some((true, "tl-overlay.exe is not installed.".into()));
+                    self.message = Some(Message::Error("tl-overlay.exe is not installed.".into()));
                 }
             },
         }
@@ -220,130 +234,131 @@ impl SettingsWindow {
         } else {
             self.show_overlay(tl_logger::OVERLAY_EDIT_EVENT, "--edit");
             self.overlays.set_editing(true);
-            self.message = Some((
-                false,
+            self.message = Some(Message::Info(
                 "Drag the overlay with the mouse; Ctrl + wheel changes its size.".into(),
             ));
         }
     }
 
     fn general(&mut self, ui: &mut egui::Ui) {
+        self.output_section(ui);
+        ui.separator();
+        self.capture_section(ui);
+        ui.separator();
+        self.games_section(ui);
+        self.advanced_section(ui);
+    }
+
+    /// Folder, file name and low disk warning.
+    fn output_section(&mut self, ui: &mut egui::Ui) {
         let d = &mut self.draft;
         ui.heading("Recordings");
-        egui::Grid::new("settings_output")
-            .num_columns(2)
-            .spacing([12.0, 6.0])
-            .min_col_width(LABEL_WIDTH)
-            .show(ui, |ui| {
-                ui.label("Folder");
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.dir_text).desired_width(300.0));
-                    if ui.button("Browse...").clicked()
-                        && let Some(dir) = rfd::FileDialog::new()
-                            .set_title("Folder for telemetry recordings")
-                            .set_directory(&self.dir_text)
-                            .pick_folder()
-                    {
-                        self.dir_text = dir.display().to_string();
-                    }
-                });
-                ui.end_row();
-
-                ui.label("");
-                ui.checkbox(
-                    &mut d.output.per_game_subfolders,
-                    "Separate subfolder per game (ACR, LMU, ...)",
-                );
-                ui.end_row();
-
-                ui.label("File name");
-                ui.vertical(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut d.output.file_name_template)
-                            .desired_width(300.0),
-                    );
-                    ui.small("{date} {time} {game} {car} {track}");
-                });
-                ui.end_row();
-
-                ui.label("Low disk warning");
-                ui.add(
-                    egui::DragValue::new(&mut d.output.min_free_gb)
-                        .range(0.0..=1000.0)
-                        .speed(0.1)
-                        .suffix(" GB free"),
-                );
-                ui.end_row();
-            });
-
-        ui.separator();
-        ui.heading("Recording");
-        egui::Grid::new("settings_capture")
-            .num_columns(2)
-            .spacing([12.0, 6.0])
-            .min_col_width(LABEL_WIDTH)
-            .show(ui, |ui| {
-                ui.label("");
-                ui.checkbox(
-                    &mut d.capture.auto_record,
-                    "Record automatically while driving",
-                );
-                ui.end_row();
-
-                ui.label("Stop in menu after");
-                ui.add(
-                    egui::DragValue::new(&mut d.capture.menu_grace_s)
-                        .range(1..=600)
-                        .suffix(" s"),
-                );
-                ui.end_row();
-
-                ui.label("Stop when paused after");
-                ui.add(
-                    egui::DragValue::new(&mut d.capture.idle_timeout_s)
-                        .range(5..=3600)
-                        .suffix(" s"),
-                );
-                ui.end_row();
-            });
-
-        ui.separator();
-        ui.heading("Games");
-        egui::Grid::new("settings_games")
-            .num_columns(2)
-            .spacing([12.0, 6.0])
-            .min_col_width(LABEL_WIDTH)
-            .show(ui, |ui| {
-                for g in tl_games::GAMES {
-                    ui.label("");
-                    let section = d.games.entry(g.id.to_string()).or_default();
-                    ui.checkbox(&mut section.enabled, format!("Record {}", g.name));
-                    ui.end_row();
-                    if let Some(rate) = g.record_rate {
-                        ui.label(format!("{} {} rate", g.id.to_uppercase(), rate.page));
-                        rate_value(ui, g.id, &rate, &mut section.record_rate_hz);
-                        ui.end_row();
-                    }
+        form_grid("settings_output").show(ui, |ui| {
+            ui.label("Folder");
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.dir_text).desired_width(300.0));
+                if ui.button("Browse...").clicked()
+                    && let Some(dir) = rfd::FileDialog::new()
+                        .set_title("Folder for telemetry recordings")
+                        .set_directory(&self.dir_text)
+                        .pick_folder()
+                {
+                    self.dir_text = dir.display().to_string();
                 }
             });
-        ui.small(RATE_HELP);
+            ui.end_row();
 
-        egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
-            egui::Grid::new("settings_advanced")
-                .num_columns(2)
-                .spacing([12.0, 6.0])
-                .min_col_width(LABEL_WIDTH)
-                .show(ui, |ui| {
-                    ui.label("Compression level");
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::DragValue::new(&mut d.capture.zstd_level).range(ZSTD_LEVEL_RANGE),
-                        )
-                        .on_hover_text(COMPRESSION_HELP);
-                        ui.label(compression_hint(d.capture.zstd_level));
-                    });
+            ui.label("");
+            ui.checkbox(
+                &mut d.output.per_game_subfolders,
+                "Separate subfolder per game (ACR, LMU, ...)",
+            );
+            ui.end_row();
+
+            ui.label("File name");
+            ui.vertical(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.output.file_name_template)
+                        .desired_width(300.0),
+                );
+                ui.small("{date} {time} {game} {car} {track}");
+            });
+            ui.end_row();
+
+            ui.label("Low disk warning");
+            ui.add(
+                egui::DragValue::new(&mut d.output.min_free_gb)
+                    .range(0.0..=1000.0)
+                    .speed(0.1)
+                    .suffix(" GB free"),
+            );
+            ui.end_row();
+        });
+    }
+
+    /// Automatic recording and the stop timers.
+    fn capture_section(&mut self, ui: &mut egui::Ui) {
+        let d = &mut self.draft;
+        ui.heading("Recording");
+        form_grid("settings_capture").show(ui, |ui| {
+            ui.label("");
+            ui.checkbox(
+                &mut d.capture.auto_record,
+                "Record automatically while driving",
+            );
+            ui.end_row();
+
+            ui.label("Stop in menu after");
+            ui.add(
+                egui::DragValue::new(&mut d.capture.menu_grace_s)
+                    .range(1..=600)
+                    .suffix(" s"),
+            );
+            ui.end_row();
+
+            ui.label("Stop when paused after");
+            ui.add(
+                egui::DragValue::new(&mut d.capture.idle_timeout_s)
+                    .range(5..=3600)
+                    .suffix(" s"),
+            );
+            ui.end_row();
+        });
+    }
+
+    /// Which games are recorded, and their recording rate.
+    fn games_section(&mut self, ui: &mut egui::Ui) {
+        let d = &mut self.draft;
+        ui.heading("Games");
+        form_grid("settings_games").show(ui, |ui| {
+            for g in tl_games::GAMES {
+                ui.label("");
+                let section = d.games.entry(g.id.to_string()).or_default();
+                ui.checkbox(&mut section.enabled, format!("Record {}", g.name));
+                ui.end_row();
+                if let Some(rate) = g.record_rate {
+                    ui.label(format!("{} {} rate", g.id.to_uppercase(), rate.page));
+                    rate_value(ui, g.id, &rate, &mut section.record_rate_hz);
                     ui.end_row();
+                }
+            }
+        });
+        ui.small(RATE_HELP);
+    }
+
+    /// Compression level and the per-game polling, under a collapsed header.
+    fn advanced_section(&mut self, ui: &mut egui::Ui) {
+        let d = &mut self.draft;
+        egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
+            form_grid("settings_advanced").show(ui, |ui| {
+                ui.label("Compression level");
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut d.capture.zstd_level).range(ZSTD_LEVEL_RANGE))
+                        .on_hover_text(COMPRESSION_HELP);
+                    ui.label(compression_hint(d.capture.zstd_level));
                 });
+                ui.end_row();
+            });
             ui.small(COMPRESSION_HELP);
 
             // Polling is tuned per game; unchanged values follow the game's defaults.
@@ -353,18 +368,14 @@ impl SettingsWindow {
                 ui.label(RichText::new(format!("{} polling", g.name)).strong());
                 ui.small("Trades CPU use against missed physics steps; see the docs folder.");
                 let section = d.games.entry(g.id.to_string()).or_default();
-                egui::Grid::new(("settings_polling", g.id))
-                    .num_columns(2)
-                    .spacing([12.0, 6.0])
-                    .min_col_width(LABEL_WIDTH)
-                    .show(ui, |ui| {
-                        ui.label("Polling period");
-                        poll_value(ui, &mut section.poll_period_us, default.period);
-                        ui.end_row();
-                        ui.label("Sleep after a physics step");
-                        poll_value(ui, &mut section.poll_after_frame_us, default.after_step);
-                        ui.end_row();
-                    });
+                form_grid(("settings_polling", g.id)).show(ui, |ui| {
+                    ui.label("Polling period");
+                    poll_value(ui, &mut section.poll_period_us, default.period);
+                    ui.end_row();
+                    ui.label("Sleep after a physics step");
+                    poll_value(ui, &mut section.poll_after_frame_us, default.after_step);
+                    ui.end_row();
+                });
             }
         });
     }
@@ -372,20 +383,23 @@ impl SettingsWindow {
     fn save(&mut self) -> Outcome {
         let dir = PathBuf::from(self.dir_text.trim());
         if dir.as_os_str().is_empty() {
-            self.message = Some((true, "Choose a folder for the recordings.".into()));
+            self.message = Some(Message::Error("Choose a folder for the recordings.".into()));
             return Outcome::None;
         }
         if let Err(e) = check_writable(&dir) {
-            self.message = Some((true, format!("Cannot write to {}: {e}", dir.display())));
+            self.message = Some(Message::Error(format!(
+                "Cannot write to {}: {e}",
+                dir.display()
+            )));
             return Outcome::None;
         }
         if self.draft.output.file_name_template.trim().is_empty() {
-            self.message = Some((true, "The file name must not be empty.".into()));
+            self.message = Some(Message::Error("The file name must not be empty.".into()));
             return Outcome::None;
         }
         if let Err(e) = overlays_tab::validate(&self.draft.overlays.delta) {
             self.tab = Tab::Overlays;
-            self.message = Some((true, e));
+            self.message = Some(Message::Error(e));
             return Outcome::None;
         }
         let old = Config::load(&self.path)
@@ -393,7 +407,7 @@ impl SettingsWindow {
             .unwrap_or_default();
         self.draft.output.dir = dir.clone();
         if let Err(e) = self.draft.save(&self.path) {
-            self.message = Some((true, format!("{e:#}")));
+            self.message = Some(Message::Error(format!("{e:#}")));
             return Outcome::None;
         }
         let text = match tl_logger::notify_settings_changed() {
@@ -403,7 +417,7 @@ impl SettingsWindow {
             Ok(false) => "Saved. The logger is not running; it uses them when it starts.",
             Err(_) => "Saved. Restart the logger to apply them.",
         };
-        self.message = Some((false, text.into()));
+        self.message = Some(Message::Info(text.into()));
         Outcome::Saved { old, new: dir }
     }
 }
