@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tl_capture::OutputConfig;
-use tl_live::{DeltaTracker, DeltaView, LiveSource, RefSource};
+use tl_live::{DeltaView, FollowEvent, LiveFollower, LiveSource, RefSource};
 use tl_logger::Config;
 use tl_logger::applog::AppLog;
 use tl_logger::overlay_config::{DeltaOverlay, ReferenceMode, fractions, place};
@@ -40,8 +40,6 @@ const SCALE_STEP: f32 = 0.1;
 const REDRAW_EVERY_S: f64 = 0.1;
 /// How often the monitor list (positions, DPI) is read again.
 const MONITORS_EVERY_S: f64 = 2.0;
-/// How often the game is checked to be still running.
-const ALIVE_EVERY_S: f64 = 1.0;
 /// Used when the system reports no monitor.
 const FALLBACK_MONITOR: Monitor = Monitor {
     rect: tl_win::overlay::Rect {
@@ -92,13 +90,7 @@ pub struct App {
     cfg: DeltaOverlay,
     output: OutputConfig,
 
-    sources: Vec<Box<dyn LiveSource>>,
-    active: Option<usize>,
-    next_attach: f64,
-    next_alive: f64,
-    session: Option<u64>,
-    driving: bool,
-    tracker: DeltaTracker,
+    follower: LiveFollower,
     loader: Loader,
 
     window: OverlayWindow,
@@ -151,13 +143,7 @@ pub fn run(opts: Options) -> Result<()> {
         epoch: Instant::now(),
         cfg: DeltaOverlay::default(),
         output: OutputConfig::default(),
-        sources,
-        active: None,
-        next_attach: 0.0,
-        next_alive: 0.0,
-        session: None,
-        driving: false,
-        tracker: DeltaTracker::new(),
+        follower: LiveFollower::new(sources, f64::from(IDLE_MS) / 1000.0),
         loader: Loader::start(waker.clone())?,
         window: OverlayWindow::new("Telemetry overlay")?,
         canvas: None,
@@ -206,7 +192,7 @@ impl App {
         }
         if let Some(loaded) = self.loader.try_recv() {
             self.log.line(&loaded.note);
-            self.tracker.set_saved(loaded.saved);
+            self.follower.tracker_mut().set_saved(loaded.saved);
         }
         self.poll_game();
 
@@ -244,8 +230,7 @@ impl App {
                 None => Request::None,
             },
             ReferenceMode::Folder => {
-                let game = self.active.map(|i| self.sources[i].game_id());
-                match (game, self.tracker.stage()) {
+                match (self.follower.game(), self.follower.tracker().stage()) {
                     (Some(game), Some(stage)) => Request::Folder {
                         dir: self.output.recordings_dir(game),
                         stage: stage.to_string(),
@@ -260,67 +245,30 @@ impl App {
 
     fn poll_game(&mut self) {
         let now = self.now();
-        let Some(i) = self.active else {
-            self.driving = false;
-            if now < self.next_attach {
-                return;
+        let log = &mut self.log;
+        let mut session_changed = false;
+        self.follower.poll(now, |e| match e {
+            FollowEvent::Attached { game } => log.line(&format!("{game} running")),
+            FollowEvent::Exited { game } => log.line(&format!("{game} exited")),
+            FollowEvent::Session { stage } => {
+                log.line(&format!(
+                    "session: {}",
+                    stage.as_deref().unwrap_or("unknown stage")
+                ));
+                session_changed = true;
             }
-            self.next_attach = now + f64::from(IDLE_MS) / 1000.0;
-            for (i, s) in self.sources.iter_mut().enumerate() {
-                if let Ok(true) = s.attach() {
-                    self.log.line(&format!("{} running", s.game_id()));
-                    self.active = Some(i);
-                    self.next_alive = now + ALIVE_EVERY_S;
-                    break;
-                }
-            }
-            return;
-        };
-        let source = &mut self.sources[i];
-        if now >= self.next_alive {
-            self.next_alive = now + ALIVE_EVERY_S;
-            if !source.alive() {
-                self.log.line(&format!("{} exited", source.game_id()));
-                source.detach();
-                self.active = None;
-                self.driving = false;
-                return;
-            }
-        }
-        let state = source.poll(now);
-        if state.driving && !self.driving {
-            // The overlay appears again (after a menu, pause or restart):
-            // show nothing of the previous run.
-            self.tracker.clear_view();
-        }
-        self.driving = state.driving;
-        if let Some(key) = state.session_key
-            && self.session != Some(key)
-        {
-            self.session = Some(key);
-            let game = source.game_id();
-            let stage = source
-                .track()
-                .and_then(|t| tl_analysis::stage_key_of(game, &t));
-            self.log.line(&format!(
-                "session: {}",
-                stage.as_deref().unwrap_or("unknown stage")
-            ));
-            self.tracker.session(key, stage);
+            FollowEvent::Completed {
+                time,
+                reference,
+                new_best,
+            } => log.line(&format!(
+                "run completed in {time:.3} s (reference {}){}",
+                reference.map_or("none".into(), |t| format!("{t:.3} s")),
+                if new_best { ", new best" } else { "" }
+            )),
+        });
+        if session_changed {
             self.request_reference();
-        }
-        if let Some(c) = state.completed {
-            let before = self.tracker.reference().map(|(r, _)| r.total());
-            let v = *self.tracker.complete(&c);
-            self.log.line(&format!(
-                "run completed in {:.3} s (reference {}){}",
-                c.time,
-                before.map_or("none".into(), |t| format!("{t:.3} s")),
-                if v.new_best { ", new best" } else { "" }
-            ));
-        }
-        if let Some(p) = state.run {
-            self.tracker.update(&p);
         }
     }
 
@@ -390,7 +338,8 @@ impl App {
         if self.edit || self.preview_until.is_some() {
             return Some(sample_view());
         }
-        (self.cfg.enabled && self.active.is_some() && self.driving).then(|| *self.tracker.view())
+        (self.cfg.enabled && self.follower.is_active() && self.follower.driving())
+            .then(|| *self.follower.tracker().view())
     }
 
     fn render(&mut self) {
@@ -470,15 +419,12 @@ impl App {
 
     /// Set the timer for the next tick.
     fn schedule(&mut self) {
-        let ms = if self.edit || self.preview_until.is_some() {
-            EDIT_MS
-        } else if self.driving && self.cfg.enabled {
-            DRIVING_MS
-        } else if self.active.is_some() {
-            MENU_MS
-        } else {
-            IDLE_MS
-        };
+        let ms = tick_ms(
+            self.edit || self.preview_until.is_some(),
+            self.follower.driving(),
+            self.cfg.enabled,
+            self.follower.is_active(),
+        );
         if self.timer.as_ref().is_some_and(|(p, _)| *p == ms) {
             return;
         }
@@ -487,6 +433,20 @@ impl App {
             Ok(t) => self.timer = Some((ms, t)),
             Err(e) => self.log.line(&format!("cannot start a timer: {e}")),
         }
+    }
+}
+
+/// Tick interval of the message loop: edit mode and preview, then driving,
+/// then menus and pauses while a game runs, else idle.
+fn tick_ms(edit_or_preview: bool, driving: bool, enabled: bool, active: bool) -> u32 {
+    if edit_or_preview {
+        EDIT_MS
+    } else if driving && enabled {
+        DRIVING_MS
+    } else if active {
+        MENU_MS
+    } else {
+        IDLE_MS
     }
 }
 
@@ -502,5 +462,22 @@ fn sample_view() -> DeltaView {
         reference: Some((200.41, RefSource::Session)),
         final_delta: None,
         new_best: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tick_interval_follows_the_state() {
+        // Edit mode or preview wins over everything.
+        assert_eq!(tick_ms(true, true, true, true), EDIT_MS);
+        // Driving with the overlay enabled: the fast tick.
+        assert_eq!(tick_ms(false, true, true, true), DRIVING_MS);
+        // Driving but disabled: menu rate while a game runs.
+        assert_eq!(tick_ms(false, true, false, true), MENU_MS);
+        // No game: idle.
+        assert_eq!(tick_ms(false, false, true, false), IDLE_MS);
     }
 }
