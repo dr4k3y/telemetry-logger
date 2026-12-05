@@ -8,7 +8,7 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use eframe::egui;
@@ -16,7 +16,8 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
-const LATEST_URL: &str = "https://api.github.com/repos/dr4k3y/telemetry-logger/releases/latest";
+/// The project's repository on GitHub (`owner/name`).
+const REPO: &str = "dr4k3y/telemetry-logger";
 const USER_AGENT: &str = concat!("telemetry-logger-viewer/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Clone, PartialEq)]
@@ -56,11 +57,14 @@ impl Updater {
     }
 
     pub fn state(&self) -> State {
-        self.state.lock().expect("update state").clone()
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn set(&self, ctx: &egui::Context, s: State) {
-        *self.state.lock().expect("update state") = s;
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner) = s;
         ctx.request_repaint();
     }
 
@@ -131,14 +135,17 @@ struct GhAsset {
 }
 
 /// Installers are only ever downloaded from this repository's releases.
-const DOWNLOAD_PREFIX: &str = "https://github.com/dr4k3y/telemetry-logger/releases/download/";
+fn download_prefix() -> String {
+    format!("https://github.com/{REPO}/releases/download/")
+}
 /// Upper bound for the installer download (the real one is a few MB).
 const MAX_DOWNLOAD: u64 = 256 << 20;
 
 /// The latest published release with an installer, if any.
 fn latest() -> anyhow::Result<Option<Release>> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let body = agent()
-        .get(LATEST_URL)
+        .get(&url)
         .header("Accept", "application/vnd.github+json")
         .call()?
         .body_mut()
@@ -165,7 +172,7 @@ fn parse_release(json: &str) -> anyhow::Result<Option<Release>> {
         a.name
     );
     anyhow::ensure!(
-        a.browser_download_url.starts_with(DOWNLOAD_PREFIX),
+        a.browser_download_url.starts_with(&download_prefix()),
         "installer is not hosted in the project's releases: {}",
         a.browser_download_url
     );
@@ -328,15 +335,15 @@ mod tests {
     }
 
     const NAME: &str = "TelemetryLogger-0.3.0-setup.exe";
-    const URL: &str = "https://github.com/dr4k3y/telemetry-logger/releases/download/v0.3.0/TelemetryLogger-0.3.0-setup.exe";
 
     #[test]
     fn parses_release() {
-        let json = release_json(NAME, URL, Some(DIGEST));
+        let url = format!("{}v0.3.0/{NAME}", download_prefix());
+        let json = release_json(NAME, &url, Some(DIGEST));
         let r = parse_release(&json).unwrap().unwrap();
         assert_eq!(r.version, "0.3.0");
         assert_eq!(r.asset, NAME);
-        assert_eq!(r.asset_url, URL);
+        assert_eq!(r.asset_url, url);
         assert_eq!(r.sha256[..4], [0x01, 0x23, 0x45, 0x67]);
         let pre = json.replace(r#""prerelease":false"#, r#""prerelease":true"#);
         assert_eq!(parse_release(&pre).unwrap(), None);
@@ -345,17 +352,19 @@ mod tests {
     #[test]
     fn rejects_unverifiable_or_foreign_installers() {
         // No digest: cannot be verified.
-        assert!(parse_release(&release_json(NAME, URL, None)).is_err());
-        assert!(parse_release(&release_json(NAME, URL, Some("sha256:abc"))).is_err());
-        assert!(parse_release(&release_json(NAME, URL, Some("md5:0123"))).is_err());
+        let url = format!("{}v0.3.0/{NAME}", download_prefix());
+        assert!(parse_release(&release_json(NAME, &url, None)).is_err());
+        assert!(parse_release(&release_json(NAME, &url, Some("sha256:abc"))).is_err());
+        assert!(parse_release(&release_json(NAME, &url, Some("md5:0123"))).is_err());
         // Hosted anywhere but this repository's releases.
+        let http = format!("http://github.com/{REPO}/releases/download/v0.3.0/x.exe");
         for url in [
-            "https://example.com/TelemetryLogger-0.3.0-setup.exe",
-            "http://github.com/dr4k3y/telemetry-logger/releases/download/v0.3.0/x.exe",
-            "https://github.com/someone/else/releases/download/v0.3.0/x.exe",
+            "https://example.com/TelemetryLogger-0.3.0-setup.exe".to_owned(),
+            http,
+            "https://github.com/someone/else/releases/download/v0.3.0/x.exe".to_owned(),
         ] {
             assert!(
-                parse_release(&release_json(NAME, url, Some(DIGEST))).is_err(),
+                parse_release(&release_json(NAME, &url, Some(DIGEST))).is_err(),
                 "{url}"
             );
         }
@@ -366,7 +375,7 @@ mod tests {
             "TelemetryLogger-0 3-setup.exe",
         ] {
             assert!(
-                parse_release(&release_json(name, URL, Some(DIGEST))).is_err(),
+                parse_release(&release_json(name, &url, Some(DIGEST))).is_err(),
                 "{name}"
             );
         }
