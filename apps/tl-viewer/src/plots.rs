@@ -1,11 +1,11 @@
 //! Channel and time-delta plots with linked x axes.
 
-use eframe::egui::{self, Id};
-use egui_plot::{Line, Plot, PlotPoint, PlotPoints, PlotUi};
+use eframe::egui::{self, Align2, Color32, Id, Stroke};
+use egui_plot::{Line, Plot, PlotPoint, PlotPoints, PlotUi, Polygon, Text, VLine};
 use tl_analysis::series::{decimate, nearest_index, time_delta, time_delta_over_time};
 use tl_analysis::{Channel, Run, fastest_finished};
 
-use crate::corners::step_corner;
+use crate::corners::{CornerMark, corner_marks, step_corner};
 use crate::labels::channel_label;
 use crate::{Shown, Viewer, XAxis, x_axis};
 
@@ -54,6 +54,16 @@ impl Viewer {
             ui.ctx().request_repaint();
         }
 
+        // Corner markers, once per frame, on the reference run's axis.
+        let marks = match (&self.corners, delta_reference(&runs)) {
+            (Some(set), Some(i)) => corner_marks(&set.list, runs[i].run, axis),
+            _ => Vec::new(),
+        };
+        let selected = self
+            .selected_corner
+            .and_then(|i| self.corners.as_ref()?.list.get(i))
+            .map(|c| c.number);
+
         let link = Id::unique("x-link");
         egui::ScrollArea::vertical()
             .id_salt("plots")
@@ -62,7 +72,9 @@ impl Viewer {
                 if let Some(reference) = delta_reference(&runs)
                     && runs.len() > 1
                 {
-                    hover = delta_plot(ui, &runs, reference, axis, link, reset, zoom);
+                    hover = delta_plot(
+                        ui, &runs, reference, axis, link, reset, zoom, &marks, selected,
+                    );
                 }
                 for name in &self.channels {
                     let Some(ci) = self.catalog.iter().position(|c| &c.name == name) else {
@@ -81,7 +93,7 @@ impl Viewer {
                         continue;
                     }
                     let (hovered_x, bounds) =
-                        channel_plot(ui, &runs, ci, ch, axis, link, reset, zoom);
+                        channel_plot(ui, &runs, ci, ch, axis, link, reset, zoom, &marks, selected);
                     view = Some(bounds);
                     hover = hovered_x.or(hover);
                 }
@@ -97,6 +109,7 @@ impl Viewer {
 
 /// Time delta of every shown run against the run at index `reference`.
 /// Returns the cursor x if the plot is hovered.
+#[allow(clippy::too_many_arguments)]
 fn delta_plot(
     ui: &mut egui::Ui,
     runs: &[Shown<'_>],
@@ -105,6 +118,8 @@ fn delta_plot(
     link: Id,
     reset: bool,
     zoom: Option<(f64, f64)>,
+    marks: &[CornerMark],
+    selected: Option<usize>,
 ) -> Option<f64> {
     let reference = &runs[reference_index];
     let full_x = full_x_range(runs, axis);
@@ -132,6 +147,7 @@ fn delta_plot(
                 });
                 pu.line(Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color));
             }
+            draw_corner_marks(pu, marks, selected, range);
             finish_plot(pu, range, full_x, zoom)
         });
     if resp.response.hovered() {
@@ -153,6 +169,8 @@ fn channel_plot(
     link: Id,
     reset: bool,
     zoom: Option<(f64, f64)>,
+    marks: &[CornerMark],
+    selected: Option<usize>,
 ) -> (Option<f64>, (f64, f64)) {
     let full_x = full_x_range(runs, axis);
     // Whole-run value range of the shown runs: zooming and
@@ -181,6 +199,7 @@ fn channel_plot(
                 let pts = decimate(xs, ys, lo, hi, buckets);
                 pu.line(Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color));
             }
+            draw_corner_marks(pu, marks, selected, range);
             finish_plot(pu, range, full_x, zoom)
         });
     let b = resp.transform.bounds();
@@ -221,6 +240,48 @@ fn linked_plot<'a>(id: impl egui::AsIdSalt, link: Id, reset: bool) -> Plot<'a> {
         .allow_drag([true, false])
         .y_axis_min_width(60.0);
     if reset { plot.reset() } else { plot }
+}
+
+/// Labels are drawn only when at most this many corners are in view.
+const MAX_CORNER_LABELS: usize = 40;
+
+/// Corner markers: a dim line at every apex, `T{n}` labels near the top when
+/// few corners are in view, and a band over the selected corner. The items
+/// stay inside `y_range` (the fixed y axis), so they do not change it.
+fn draw_corner_marks(
+    pu: &mut PlotUi<'_>,
+    marks: &[CornerMark],
+    selected: Option<usize>,
+    y_range: Option<(f32, f32)>,
+) {
+    let Some((lo, hi)) = y_range else { return };
+    let (lo, hi) = (f64::from(lo), f64::from(hi));
+    let view = pu.plot_bounds();
+    let in_view = |m: &&CornerMark| (view.min()[0]..=view.max()[0]).contains(&m.x_apex);
+    let visible = marks.iter().filter(in_view).count();
+    for m in marks {
+        pu.vline(VLine::new("", m.x_apex).color(Color32::from_gray(90)));
+    }
+    if visible <= MAX_CORNER_LABELS {
+        for m in marks.iter().filter(in_view) {
+            let at = PlotPoint::new(m.x_apex, hi);
+            pu.text(Text::new("", at, format!("T{}", m.number)).anchor(Align2::CENTER_TOP));
+        }
+    }
+    if let Some(m) = selected.and_then(|n| marks.iter().find(|m| m.number == n)) {
+        let band = vec![
+            [m.x_start, lo],
+            [m.x_end, lo],
+            [m.x_end, hi],
+            [m.x_start, hi],
+        ];
+        let tint = Color32::from_white_alpha(25);
+        pu.polygon(
+            Polygon::new("", PlotPoints::new(band))
+                .fill_color(tint)
+                .stroke(Stroke::new(1.0, tint)),
+        );
+    }
 }
 
 /// Common end of every linked plot: fixed y range, the full x range while

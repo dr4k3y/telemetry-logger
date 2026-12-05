@@ -361,11 +361,12 @@ impl Viewer {
         let axis = self.settings.axis;
         let runs = self.shown_runs();
         let (hover_x, view_x) = (self.hover_x, self.view_x);
+        let (corners, selected) = (self.corners.as_ref(), self.selected_corner);
         egui::ScrollArea::vertical().id_salt("info").show(ui, |ui| {
             if self.settings.show_map {
-                map_plot(ui, &runs, axis, hover_x);
+                map_plot(ui, &runs, axis, hover_x, corners, selected);
                 ui.add_space(4.0);
-                zoom_map_plot(ui, &runs, axis, hover_x, view_x);
+                zoom_map_plot(ui, &runs, axis, hover_x, view_x, corners, selected);
                 ui.separator();
             }
             values_or_help(ui, &runs, axis, hover_x, &self.channels, &self.catalog);
