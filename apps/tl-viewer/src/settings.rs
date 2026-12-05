@@ -7,9 +7,9 @@ use std::process::Command;
 
 use eframe::egui::{self, Color32, RichText};
 use tl_capture::output::check_writable;
-use tl_logger::Config;
-use tl_logger::config::ZSTD_LEVEL_RANGE;
-use tl_logger::overlay_process::overlay_exe;
+use tl_settings::Config;
+use tl_settings::config::ZSTD_LEVEL_RANGE;
+use tl_settings::overlay_exe;
 use tl_win::ui::NamedEvent;
 
 use crate::overlays_tab::{self, Action, OverlaysTab};
@@ -90,7 +90,7 @@ impl SettingsWindow {
         self.open();
         self.tab = Tab::Overlays;
         let d = &mut self.draft.overlays.delta;
-        d.reference = tl_logger::overlay_config::ReferenceMode::File;
+        d.reference = tl_settings::overlay_config::ReferenceMode::File;
         d.reference_file = Some(path);
         self.message = Some(Message::Info("Reference chosen; Save to use it.".into()));
     }
@@ -147,7 +147,7 @@ impl SettingsWindow {
                     Action::SaveAndPreview => {
                         outcome = self.save();
                         if matches!(outcome, Outcome::Saved { .. }) {
-                            self.show_overlay(tl_logger::OVERLAY_PREVIEW_EVENT, "--preview");
+                            self.show_overlay(tl_settings::OVERLAY_PREVIEW_EVENT, "--preview");
                         }
                     }
                     Action::ToggleEdit => self.toggle_edit(),
@@ -229,10 +229,10 @@ impl SettingsWindow {
 
     fn toggle_edit(&mut self) {
         if self.overlays.is_editing() {
-            let _ = NamedEvent::signal(tl_logger::OVERLAY_EDIT_END_EVENT);
+            let _ = NamedEvent::signal(tl_settings::OVERLAY_EDIT_END_EVENT);
             self.overlays.set_editing(false);
         } else {
-            self.show_overlay(tl_logger::OVERLAY_EDIT_EVENT, "--edit");
+            self.show_overlay(tl_settings::OVERLAY_EDIT_EVENT, "--edit");
             self.overlays.set_editing(true);
             self.message = Some(Message::Info(
                 "Drag the overlay with the mouse; Ctrl + wheel changes its size.".into(),
@@ -410,7 +410,7 @@ impl SettingsWindow {
             self.message = Some(Message::Error(format!("{e:#}")));
             return Outcome::None;
         }
-        let text = match tl_logger::notify_settings_changed() {
+        let text = match tl_settings::notify_settings_changed() {
             Ok(true) => {
                 "Saved. The logger applied them; a new folder is used from the next recording."
             }
@@ -430,7 +430,7 @@ fn poll_value(ui: &mut egui::Ui, value: &mut Option<u64>, default: std::time::Du
     ui.horizontal(|ui| {
         ui.add(
             egui::DragValue::new(&mut v)
-                .range(tl_logger::config::POLL_US_RANGE)
+                .range(tl_settings::config::POLL_US_RANGE)
                 .suffix(" µs"),
         );
         if v == default_us {

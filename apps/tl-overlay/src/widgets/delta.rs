@@ -2,8 +2,8 @@
 //! line with the reference, the predicted time and the result at the finish.
 
 use tl_live::DeltaView;
-use tl_logger::overlay_config::DeltaOverlay;
-use tl_logger::overlay_config::delta_layout::{BAR_GAP, BAR_H, INFO_H, MAIN_H, PAD};
+use tl_settings::overlay_config::DeltaOverlay;
+use tl_settings::overlay_config::delta_layout::{BAR_GAP, BAR_H, INFO_H, MAIN_H, PAD};
 use tl_win::overlay::{Align, Canvas, Rgb};
 
 use super::{BACKGROUND, BEST, DIM, EDIT, GAIN, LOSS, TEXT, format_time};

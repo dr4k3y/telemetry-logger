@@ -36,7 +36,7 @@ pub fn matches_game(f: &FileEntry, game: Option<&str>) -> bool {
 
 /// Recordings folder configured in the logger (falls back to its default).
 pub fn logger_output_dir() -> PathBuf {
-    tl_logger::Config::load(&tl_logger::Config::default_path())
+    tl_settings::Config::load(&tl_settings::Config::default_path())
         .unwrap_or_default()
         .output
         .dir

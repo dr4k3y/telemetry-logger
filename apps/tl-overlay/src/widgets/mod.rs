@@ -1,7 +1,7 @@
 //! Overlay widgets. Each one turns what is known into a [`Frame`]-like
 //! description (pure, compared to skip redrawing when nothing changed) and
 //! paints it into a canvas of its own window. A new overlay is a new module
-//! here plus its section in `tl_logger::overlay_config`.
+//! here plus its section in `tl_settings::overlay_config`.
 
 pub mod delta;
 

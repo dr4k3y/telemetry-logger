@@ -13,7 +13,7 @@ tl-analysis.workspace = true
 tl-capture.workspace = true
 tl-games.workspace = true
 tl-live.workspace = true
-tl-logger = { path = "../tl-logger" }
+tl-settings.workspace = true
 tl-win.workspace = true
 
 [build-dependencies]

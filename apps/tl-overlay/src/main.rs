@@ -27,7 +27,7 @@ fn main() {
     use std::path::PathBuf;
 
     use clap::Parser;
-    use tl_logger::applog::{AppLog, log_panics};
+    use tl_settings::applog::{AppLog, log_panics};
     use tl_win::ui::{MessageKind, NamedEvent, SingleInstance, message_box};
 
     log_panics(AppLog::path_for("overlay"));
@@ -59,7 +59,7 @@ fn main() {
             return;
         }
     };
-    let instance = match SingleInstance::acquire(tl_logger::OVERLAY_MUTEX) {
+    let instance = match SingleInstance::acquire(tl_settings::OVERLAY_MUTEX) {
         Ok(i) => i,
         Err(e) => {
             message_box("Telemetry overlay", &format!("{e}"), MessageKind::Error);
@@ -69,15 +69,17 @@ fn main() {
     let Some(_instance) = instance else {
         // Already running: pass the request on to it.
         if args.edit {
-            let _ = NamedEvent::signal(tl_logger::OVERLAY_EDIT_EVENT);
+            let _ = NamedEvent::signal(tl_settings::OVERLAY_EDIT_EVENT);
         } else if args.preview {
-            let _ = NamedEvent::signal(tl_logger::OVERLAY_PREVIEW_EVENT);
+            let _ = NamedEvent::signal(tl_settings::OVERLAY_PREVIEW_EVENT);
         }
         // Tells the logger (if it started us) to try again later.
-        std::process::exit(tl_logger::OVERLAY_EXIT_ALREADY_RUNNING);
+        std::process::exit(tl_settings::OVERLAY_EXIT_ALREADY_RUNNING);
     };
     let opts = app::Options {
-        config: args.config.unwrap_or_else(tl_logger::Config::default_path),
+        config: args
+            .config
+            .unwrap_or_else(tl_settings::Config::default_path),
         sim: args.sim,
         parent: args.parent,
         preview: args.preview,
