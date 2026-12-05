@@ -4,7 +4,8 @@
 //! - shared crates never depend on a game crate,
 //! - a game crate never depends on another game crate,
 //! - apps reach games only through `tl-games` (`tl-dev`, the ACR probing
-//!   tool, is the one exception).
+//!   tool, is the one exception),
+//! - apps never depend on another app; shared code goes into a crate.
 
 use std::path::{Path, PathBuf};
 
@@ -101,5 +102,18 @@ fn games_stay_independent() {
             games.is_empty() || GAME_TOOLS.contains(&name.as_str()),
             "app {name} depends on {games:?} directly; use tl-games"
         );
+    }
+}
+
+#[test]
+fn apps_do_not_depend_on_apps() {
+    let apps = manifests("apps");
+    for (name, manifest) in &apps {
+        for dep in dependencies(manifest) {
+            assert!(
+                !apps.iter().any(|(app, _)| app == &dep),
+                "app {name} depends on app {dep}; move the shared code into a crate"
+            );
+        }
     }
 }

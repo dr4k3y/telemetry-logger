@@ -9,8 +9,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, StrokeKind};
-use tl_logger::Config;
-use tl_logger::overlay_config::{
+use tl_settings::Config;
+use tl_settings::overlay_config::{
     BAR_RANGE_S, DeltaOverlay, OPACITY_RANGE, ReferenceMode, SCALE_RANGE, fractions, place,
 };
 use tl_win::overlay::{Monitor, monitors};

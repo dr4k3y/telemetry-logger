@@ -19,7 +19,7 @@ shared crates:   tl-capture   tl-analysis   tl-live   tl-format   tl-win
 | Shared (`tl-win`, `tl-format`, `tl-capture`, `tl-analysis`, `tl-live`) | other shared crates | any game crate |
 | Game (`tl-acr`, ...) | shared crates | other game crates |
 | Registry (`tl-games`, `tl-settings`) | shared and game crates | apps |
-| Apps (`tl-logger`, `tl-viewer`, `tl-overlay`) | shared crates, `tl-games` | game crates directly |
+| Apps (`tl-logger`, `tl-viewer`, `tl-overlay`) | shared crates, `tl-games`, `tl-settings` | game crates directly, other apps |
 
 `crates/tl-games/tests/architecture.rs` checks these rules from the `Cargo.toml` files, so `cargo test` fails when they are broken. `tl-dev` is the one exception: it holds ACR diagnostics and uses `tl-acr` directly.
 

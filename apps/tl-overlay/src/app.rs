@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use tl_capture::OutputConfig;
 use tl_live::{DeltaView, FollowEvent, LiveFollower, LiveSource, RefSource};
-use tl_logger::Config;
-use tl_logger::applog::AppLog;
-use tl_logger::overlay_config::{DeltaOverlay, ReferenceMode, fractions, place};
+use tl_settings::Config;
+use tl_settings::applog::AppLog;
+use tl_settings::overlay_config::{DeltaOverlay, ReferenceMode, fractions, place};
 use tl_win::ProcessWatch;
 use tl_win::overlay::{Canvas, Monitor, OverlayWindow, WindowEvent, monitors};
 use tl_win::ui::{LoopEvent, NamedEvent, ThreadTimer, Waker, run_message_loop};
@@ -112,11 +112,11 @@ pub fn run(opts: Options) -> Result<()> {
     let waker = Waker::for_current_thread();
     let flags = Flags::default();
     for (name, flag) in [
-        (tl_logger::OVERLAY_SETTINGS_EVENT, &flags.settings),
-        (tl_logger::OVERLAY_QUIT_EVENT, &flags.quit),
-        (tl_logger::OVERLAY_PREVIEW_EVENT, &flags.preview),
-        (tl_logger::OVERLAY_EDIT_EVENT, &flags.edit),
-        (tl_logger::OVERLAY_EDIT_END_EVENT, &flags.edit_end),
+        (tl_settings::OVERLAY_SETTINGS_EVENT, &flags.settings),
+        (tl_settings::OVERLAY_QUIT_EVENT, &flags.quit),
+        (tl_settings::OVERLAY_PREVIEW_EVENT, &flags.preview),
+        (tl_settings::OVERLAY_EDIT_EVENT, &flags.edit),
+        (tl_settings::OVERLAY_EDIT_END_EVENT, &flags.edit_end),
     ] {
         NamedEvent::watch(name, flag.clone(), waker.clone())
             .with_context(|| format!("cannot create event {name}"))?;
@@ -306,8 +306,8 @@ impl App {
             }
             WindowEvent::Scale(step) => {
                 self.cfg.scale = (self.cfg.scale + step as f32 * SCALE_STEP).clamp(
-                    *tl_logger::overlay_config::SCALE_RANGE.start(),
-                    *tl_logger::overlay_config::SCALE_RANGE.end(),
+                    *tl_settings::overlay_config::SCALE_RANGE.start(),
+                    *tl_settings::overlay_config::SCALE_RANGE.end(),
                 );
                 self.save_placement();
             }
@@ -318,7 +318,7 @@ impl App {
 
     fn save_placement(&mut self) {
         let c = &self.cfg;
-        match tl_logger::overlay_config::save_delta_placement(
+        match tl_settings::overlay_config::save_delta_placement(
             &self.opts.config,
             c.monitor,
             c.x,
@@ -328,7 +328,7 @@ impl App {
             Ok(()) => {
                 // The logger reloads too, and starts the overlay if this one
                 // was only started for placing it.
-                let _ = tl_logger::notify_settings_changed();
+                let _ = tl_settings::notify_settings_changed();
                 // Our own reload would only read back what we just wrote.
                 self.flags.settings.store(false, Ordering::Release);
             }
@@ -453,7 +453,7 @@ fn tick_ms(edit_or_preview: bool, driving: bool, enabled: bool, active: bool) ->
     }
 }
 
-fn area(m: &Monitor) -> tl_logger::overlay_config::Area {
+fn area(m: &Monitor) -> tl_settings::overlay_config::Area {
     (m.rect.left, m.rect.top, m.rect.width(), m.rect.height())
 }
 

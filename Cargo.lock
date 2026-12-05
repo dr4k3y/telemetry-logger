@@ -2722,7 +2722,7 @@ dependencies = [
  "tl-capture",
  "tl-games",
  "tl-live",
- "tl-logger",
+ "tl-settings",
  "tl-win",
  "winresource",
 ]
@@ -2756,7 +2756,7 @@ dependencies = [
  "tl-format",
  "tl-games",
  "tl-live",
- "tl-logger",
+ "tl-settings",
  "tl-win",
  "ureq",
  "winresource",
