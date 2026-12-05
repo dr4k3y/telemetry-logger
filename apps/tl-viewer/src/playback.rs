@@ -13,8 +13,8 @@ use crate::{Viewer, XAxis, x_axis};
 /// Playback speeds offered in the selector.
 const SPEEDS: [f64; 5] = [0.25, 0.5, 1.0, 2.0, 4.0];
 /// Place of the playhead in the view, as a fraction of its width from the
-/// left: most of the view shows what is coming.
-const PLAYHEAD_AT: f64 = 0.25;
+/// left (the middle).
+pub(crate) const PLAYHEAD_AT: f64 = 0.5;
 /// Longest frame step (s): a stalled frame does not make the playhead jump.
 const MAX_STEP_S: f64 = 0.1;
 

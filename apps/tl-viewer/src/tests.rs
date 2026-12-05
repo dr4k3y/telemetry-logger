@@ -242,12 +242,12 @@ fn corner_marks_follow_the_axis() {
 
 #[test]
 fn playback_view_keeps_the_playhead_in_place() {
-    use crate::playback::follow_view;
-    // The playhead sits at a quarter of a view of the same width, wherever it is.
+    use crate::playback::{PLAYHEAD_AT, follow_view};
+    // The playhead sits at the same place of a view of the same width, wherever it is.
     for x in [12.0, 19.5, 5.0, 100.0] {
         let (lo, hi) = follow_view((10.0, 20.0), x).unwrap();
         assert!((hi - lo - 10.0).abs() < 1e-9);
-        assert!((x - lo - 2.5).abs() < 1e-9);
+        assert!((x - lo - PLAYHEAD_AT * 10.0).abs() < 1e-9);
     }
     assert_eq!(follow_view((10.0, 10.0), 50.0), None);
 }

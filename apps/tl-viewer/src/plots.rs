@@ -56,6 +56,10 @@ impl Viewer {
         let runs = self.shown_runs();
         let mut hover = None;
         let mut view = None;
+        // Range of the plot under the pointer: it may have been zoomed in this
+        // frame, before the other plots follow it (during playback they get
+        // the old range in this frame).
+        let mut active_view = None;
         if reset || zoom.is_some() {
             ui.ctx().request_repaint();
         }
@@ -83,7 +87,9 @@ impl Viewer {
                 if let Some(reference) = delta_reference(&runs)
                     && runs.len() > 1
                 {
-                    hover = delta_plot(ui, &runs, reference, axis, link, reset, zoom, &marks);
+                    let out = delta_plot(ui, &runs, reference, axis, link, reset, zoom, &marks);
+                    hover = out.hover;
+                    active_view = out.active.then_some(out.view);
                 }
                 for name in &self.channels {
                     let Some(ci) = self.catalog.iter().position(|c| &c.name == name) else {
@@ -101,10 +107,12 @@ impl Viewer {
                         });
                         continue;
                     }
-                    let (hovered_x, bounds) =
-                        channel_plot(ui, &runs, ci, ch, axis, link, reset, zoom, &marks);
-                    view = Some(bounds);
-                    hover = hovered_x.or(hover);
+                    let out = channel_plot(ui, &runs, ci, ch, axis, link, reset, zoom, &marks);
+                    view = Some(out.view);
+                    if out.active {
+                        active_view = Some(out.view);
+                    }
+                    hover = out.hover.or(hover);
                 }
             });
         let play_x = marks.play_x;
@@ -119,14 +127,34 @@ impl Viewer {
         } else if hover.is_some() || !ui.ctx().is_pointer_over_egui() {
             self.hover_x = hover.or(play_x);
         }
-        if view.is_some() {
-            self.view_x = view;
+        if let Some(v) = active_view.or(view) {
+            self.view_x = Some(v);
+        }
+    }
+}
+
+/// What a linked plot reports back to [`Viewer::central`].
+struct PlotOut {
+    /// Cursor x if the plot is hovered.
+    hover: Option<f64>,
+    /// Visible x range.
+    view: (f64, f64),
+    /// The pointer is over the plot, so it may have been zoomed or panned.
+    active: bool,
+}
+
+impl PlotOut {
+    fn new(resp: &egui_plot::PlotResponse<Option<f64>>) -> Self {
+        let b = resp.transform.bounds();
+        Self {
+            hover: resp.inner.filter(|_| resp.response.hovered()),
+            view: (b.min()[0], b.max()[0]),
+            active: resp.response.contains_pointer(),
         }
     }
 }
 
 /// Time delta of every shown run against the run at index `reference`.
-/// Returns the cursor x if the plot is hovered.
 #[allow(clippy::too_many_arguments)]
 fn delta_plot(
     ui: &mut egui::Ui,
@@ -137,7 +165,7 @@ fn delta_plot(
     reset: bool,
     zoom: Option<(f64, f64)>,
     marks: &Marks<'_>,
-) -> Option<f64> {
+) -> PlotOut {
     let reference = &runs[reference_index];
     let full_x = full_x_range(runs, axis);
     let resp = linked_plot("delta", link, reset)
@@ -167,15 +195,10 @@ fn delta_plot(
             draw_marks(pu, marks, range);
             finish_plot(pu, range, full_x, zoom)
         });
-    if resp.response.hovered() {
-        resp.inner
-    } else {
-        None
-    }
+    PlotOut::new(&resp)
 }
 
-/// Plot of channel `ci` (`ch`) for every shown run. Returns the cursor x if
-/// the plot is hovered, and the visible x range.
+/// Plot of channel `ci` (`ch`) for every shown run.
 #[allow(clippy::too_many_arguments)]
 fn channel_plot(
     ui: &mut egui::Ui,
@@ -187,7 +210,7 @@ fn channel_plot(
     reset: bool,
     zoom: Option<(f64, f64)>,
     marks: &Marks<'_>,
-) -> (Option<f64>, (f64, f64)) {
+) -> PlotOut {
     let full_x = full_x_range(runs, axis);
     // Whole-run value range of the shown runs: zooming and
     // panning never change the y axis.
@@ -218,13 +241,7 @@ fn channel_plot(
             draw_marks(pu, marks, range);
             finish_plot(pu, range, full_x, zoom)
         });
-    let b = resp.transform.bounds();
-    let hover = if resp.response.hovered() {
-        resp.inner
-    } else {
-        None
-    };
-    (hover, (b.min()[0], b.max()[0]))
+    PlotOut::new(&resp)
 }
 
 /// x range covering every shown run. Every plot uses it while auto-bounded

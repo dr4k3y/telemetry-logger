@@ -127,7 +127,7 @@ The viewer finds the corners of the track from the driven line. The numbering ca
 
 - It switches the x axis to time and keeps the part of the run in view.
 - A yellow line marks the playhead on every plot. The cursor values and the cars on the maps follow it.
-- It works at any zoom. The playhead stays at a quarter of the view from the left, and the view scrolls under it, keeping its width. Zooming during playback is fine; panning is undone while it plays.
+- It works at any zoom. The playhead stays in the middle of the view, and the view scrolls under it. Zooming in and out during playback works and keeps the playhead in place; panning is undone while it plays.
 - Click a plot to move the playhead. Picking a corner moves it to the start of the corner, so a corner can be played again.
 
 ## Overlay (time delta)
