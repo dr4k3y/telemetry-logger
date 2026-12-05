@@ -45,6 +45,22 @@ impl GameProcess {
         }
     }
 
+    /// The producer of a game's mappings: the simulator if `simulated`,
+    /// otherwise the running game `exe` (`Ok(None)` if it is not running).
+    /// Games with shared mapping names (AC1/ACC) need the exe check, so
+    /// the real game is never taken for the simulator.
+    pub fn producer(
+        simulated: bool,
+        exe: &'static str,
+        sim_pid_mapping: &str,
+    ) -> io::Result<Option<Self>> {
+        if simulated {
+            Ok(Some(Self::simulator(sim_pid_mapping)))
+        } else {
+            Self::find(exe)
+        }
+    }
+
     /// Whether the process is still running. Costs one system call with a
     /// handle; otherwise every [`SCAN_EVERY`]th call scans the process list.
     pub fn alive(&mut self) -> bool {
@@ -72,6 +88,15 @@ pub fn fnv1a<'a>(bytes: impl IntoIterator<Item = &'a u8>) -> u64 {
     bytes.into_iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     })
+}
+
+/// Turns a missing mapping (`NotFound`) into `Ok(None)`. Other errors stay errors.
+pub fn not_found_as_none<T>(r: io::Result<T>) -> io::Result<Option<T>> {
+    match r {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(test)]
@@ -112,6 +137,16 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn not_found_is_none_and_other_errors_stay() {
+        assert_eq!(not_found_as_none(Ok(7)).unwrap(), Some(7));
+        let missing = io::Error::from(io::ErrorKind::NotFound);
+        assert_eq!(not_found_as_none::<u8>(Err(missing)).unwrap(), None);
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        let err = not_found_as_none::<u8>(Err(denied)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]

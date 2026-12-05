@@ -3,6 +3,42 @@
 
 use std::path::PathBuf;
 
+use tl_format::meta;
+
+/// Steam build id of a game, looked up once (the lookup reads files).
+#[derive(Debug, Default)]
+pub struct BuildId(Option<Option<String>>);
+
+impl BuildId {
+    /// Look the build id up, unless that was done already.
+    #[cfg(windows)]
+    pub fn lookup(&mut self, app_id: u32) {
+        if self.0.is_none() {
+            self.0 = Some(find_build_id(app_id));
+        }
+    }
+
+    /// The build id, if it was found.
+    pub fn get(&self) -> Option<&str> {
+        self.0.as_ref()?.as_deref()
+    }
+}
+
+/// The GAME and LAYOUT metadata entries.
+pub fn game_meta(game: &str, layout: &str) -> Vec<(String, String)> {
+    vec![
+        (meta::GAME.to_string(), game.to_string()),
+        (meta::LAYOUT.to_string(), layout.to_string()),
+    ]
+}
+
+/// Add the GAME_BUILD entry when the build id is known.
+pub fn push_build(meta_entries: &mut Vec<(String, String)>, build: &BuildId) {
+    if let Some(build) = build.get() {
+        meta_entries.push((meta::GAME_BUILD.to_string(), build.to_string()));
+    }
+}
+
 /// Build id of Steam app `app_id`, from `appmanifest_<id>.acf` in any Steam library.
 #[cfg(windows)]
 pub fn find_build_id(app_id: u32) -> Option<String> {
@@ -35,6 +71,31 @@ pub fn vdf_values<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_id_default_is_unknown() {
+        let build = BuildId::default();
+        assert_eq!(build.get(), None);
+        let mut meta_entries = game_meta("acr", "acr-layout");
+        push_build(&mut meta_entries, &build);
+        assert_eq!(meta_entries.len(), 2, "no GAME_BUILD without a build id");
+    }
+
+    #[test]
+    fn meta_entries_in_order() {
+        let build = BuildId(Some(Some("26756580".to_string())));
+        assert_eq!(build.get(), Some("26756580"));
+        let mut meta_entries = game_meta("lmu", "lmu-layout");
+        push_build(&mut meta_entries, &build);
+        assert_eq!(
+            meta_entries,
+            [
+                (meta::GAME.to_string(), "lmu".to_string()),
+                (meta::LAYOUT.to_string(), "lmu-layout".to_string()),
+                (meta::GAME_BUILD.to_string(), "26756580".to_string()),
+            ]
+        );
+    }
 
     #[test]
     fn parses_manifest_and_library_folders() {

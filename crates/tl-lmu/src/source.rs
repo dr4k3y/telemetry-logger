@@ -15,7 +15,8 @@
 use std::io;
 use std::time::Duration;
 
-use tl_capture::process::{GameProcess, fnv1a};
+use tl_capture::process::{GameProcess, fnv1a, not_found_as_none};
+use tl_capture::steam::{BuildId, game_meta, push_build};
 use tl_capture::{GameSource, Observation, PageDesc, Phase, Polling};
 use tl_win::SharedMapping;
 use tl_win::time::duration_to_qpc;
@@ -105,7 +106,7 @@ pub struct LmuSource {
     next_session_check: i64,
     /// Last telemetry `mElapsedTime` seen by `observe` and when it changed.
     observed_et: Option<(u64, i64)>,
-    build_id: Option<Option<String>>,
+    build_id: BuildId,
     /// Second copy for the consistency check (allocated once).
     scratch: Vec<u8>,
     torn_copies: u64,
@@ -134,7 +135,7 @@ impl LmuSource {
             session_key: None,
             next_session_check: i64::MIN,
             observed_et: None,
-            build_id: None,
+            build_id: BuildId::default(),
             scratch: vec![0; size_of::<Telemetry>().max(size_of::<ScoringFrame>())],
             torn_copies: 0,
         }
@@ -263,21 +264,23 @@ impl GameSource for LmuSource {
     }
 
     fn attach(&mut self) -> io::Result<bool> {
-        let map = match SharedMapping::open_read(self.names.mapping(), LAYOUT_SIZE) {
-            Ok(map) => map,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(e),
+        let Some(map) =
+            not_found_as_none(SharedMapping::open_read(self.names.mapping(), LAYOUT_SIZE))?
+        else {
+            return Ok(false);
         };
-        self.process = Some(match self.names {
-            Names::Game => match GameProcess::find(PROCESS_NAME)? {
-                Some(p) => p,
-                None => return Ok(false),
-            },
-            Names::Simulator => GameProcess::simulator(crate::SIM_PID_MAPPING),
-        });
+        let Some(process) = GameProcess::producer(
+            self.names == Names::Simulator,
+            PROCESS_NAME,
+            crate::SIM_PID_MAPPING,
+        )?
+        else {
+            return Ok(false);
+        };
+        self.process = Some(process);
         self.map = Some(map);
-        if self.build_id.is_none() && self.names == Names::Game {
-            self.build_id = Some(tl_capture::steam::find_build_id(STEAM_APP_ID));
+        if self.names == Names::Game {
+            self.build_id.lookup(STEAM_APP_ID);
         }
         self.reset_change_tracking();
         self.player_slot = None;
@@ -373,10 +376,7 @@ impl GameSource for LmuSource {
 
     fn session_meta(&mut self) -> Vec<(String, String)> {
         use tl_format::meta;
-        let mut m = vec![
-            (meta::GAME.to_string(), GAME_ID.to_string()),
-            (meta::LAYOUT.to_string(), LAYOUT.to_string()),
-        ];
+        let mut m = game_meta(GAME_ID, LAYOUT);
         if let Some((s, t)) = self.player_records() {
             let model = cstr(&t.vehicle_model);
             let car = if model.is_empty() {
@@ -395,9 +395,7 @@ impl GameSource for LmuSource {
         }
         let version = self.map().read_i32(crate::layout::GAME_VERSION_OFFSET);
         m.push(("game_version".to_string(), version.to_string()));
-        if let Some(Some(build)) = &self.build_id {
-            m.push((meta::GAME_BUILD.to_string(), build.clone()));
-        }
+        push_build(&mut m, &self.build_id);
         m
     }
 }
