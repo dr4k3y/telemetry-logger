@@ -117,8 +117,7 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
     let n_frames = frame_count(&page_chunks);
     let mut preloaded: Vec<Vec<f32>> = wanted.iter().map(|_| column(n_frames)).collect();
     let mut chunks = Vec::new();
-    let mut frame_t: Vec<f64> = Vec::new();
-    let _ = frame_t.try_reserve_exact(n_frames);
+    let mut frame_t: Vec<f64> = column(n_frames);
     let mut telem = Vec::new();
     let mut positions = Vec::new();
     let mut scoring = Vec::new();

@@ -151,5 +151,5 @@ pub fn wstr(buf: &[u16]) -> String {
 /// Convert a temperature reported by ACR (Kelvin) to degrees Celsius.
 #[inline]
 pub fn kelvin_to_celsius(k: f32) -> f32 {
-    k - 273.15
+    k - tl_analysis::units::ZERO_CELSIUS_K as f32
 }

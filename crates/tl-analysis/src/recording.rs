@@ -177,7 +177,7 @@ pub fn frame_count(chunks: &[ChunkRef]) -> usize {
 
 /// Empty column with room for `hint` values. The hint comes from the file:
 /// if that much memory is not available the column grows as it is filled.
-pub fn column(hint: usize) -> Vec<f32> {
+pub fn column<T>(hint: usize) -> Vec<T> {
     let mut v = Vec::new();
     let _ = v.try_reserve_exact(hint);
     v
@@ -218,12 +218,6 @@ pub fn read_info(path: &Path) -> Option<FileInfo> {
     })
 }
 
-/// Stage of the recording at `path`, read from its header only (cheap enough
-/// for listing a folder).
-pub fn read_stage(path: &Path) -> Option<String> {
-    stage_key(Reader::open_path(path).ok()?.header())
-}
-
 /// Game id of the recording at `path`, read from its header only.
 pub fn read_game(path: &Path) -> Result<String> {
     let r = Reader::open_path(path)?;
@@ -231,4 +225,67 @@ pub fn read_game(path: &Path) -> Result<String> {
         .meta(tl_format::meta::GAME)
         .unwrap_or("")
         .to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tl_format::{ChunkHeader, ChunkKind, Codec};
+
+    fn chunk(count: u32, raw_len: u32) -> ChunkRef {
+        ChunkRef {
+            offset: 0,
+            header: ChunkHeader {
+                kind: ChunkKind::Frames,
+                codec: Codec::None,
+                page: 1,
+                count,
+                first_ts: 0,
+                last_ts: 0,
+                raw_len,
+                stored_len: raw_len,
+                crc: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn frame_count_is_capped_by_payload_size() {
+        // 9 bytes per frame at least (8-byte timestamp and one value byte).
+        assert_eq!(frame_count(&[chunk(10, 18)]), 2);
+        // The header count wins when the payload can hold it.
+        assert_eq!(frame_count(&[chunk(3, 900)]), 3);
+        assert_eq!(frame_count(&[chunk(3, 900), chunk(10, 18)]), 5);
+        assert_eq!(frame_count(&[]), 0);
+    }
+
+    #[test]
+    fn stage_key_trims_and_rejects_empty_track() {
+        assert_eq!(
+            stage_key_of("acr", "  Test Stage \t"),
+            Some("acr: Test Stage".to_string())
+        );
+        assert_eq!(stage_key_of("acr", ""), None);
+        assert_eq!(stage_key_of("acr", " \t "), None);
+    }
+
+    #[test]
+    fn run_time_counts_from_clock_zero() {
+        let run = |clock_zero| Run {
+            index: 0,
+            start: 5.0,
+            clock_zero,
+            dist0: 0.0,
+            stage_time: 0.0,
+            length: 0.0,
+            finished: false,
+            frames: 0..0,
+            pos: 0..0,
+            x_time: Arc::from(Vec::new()),
+            x_dist: Arc::from(Vec::new()),
+        };
+        assert_eq!(run(Some(10.0)).time_of(12.5), 2.5);
+        // Without a clock start the run counts from its first sample.
+        assert_eq!(run(None).time_of(12.5), 7.5);
+    }
 }

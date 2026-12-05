@@ -3,12 +3,11 @@
 
 use core::mem::{offset_of, size_of};
 
+use tl_analysis::units::{RAD_TO_DEG, WHEELS, ZERO_CELSIUS_K};
 use tl_analysis::{Channel, ValueKind};
 
 use crate::layout::{Telemetry, Wheel};
 
-const WHEELS: [&str; 4] = ["FL", "FR", "RL", "RR"];
-const RAD_TO_DEG: f32 = 180.0 / std::f32::consts::PI;
 const MS2_TO_G: f32 = 1.0 / 9.806_65;
 
 /// Page the channels are read from.
@@ -293,14 +292,20 @@ pub fn telemetry_channels() -> Vec<Channel> {
         .into_iter()
         .enumerate()
     {
-        b.wheel(name, w!(temperature) + i * 8, "°C", 1.0, -273.15);
+        b.wheel(
+            name,
+            w!(temperature) + i * 8,
+            "°C",
+            1.0,
+            -(ZERO_CELSIUS_K as f32),
+        );
     }
     b.wheel(
         "tire_carcass_temp",
         w!(tire_carcass_temperature),
         "°C",
         1.0,
-        -273.15,
+        -(ZERO_CELSIUS_K as f32),
     );
     for (i, name) in [
         "tire_inner_temp_l",
@@ -315,7 +320,7 @@ pub fn telemetry_channels() -> Vec<Channel> {
             w!(tire_inner_layer_temperature) + i * 8,
             "°C",
             1.0,
-            -273.15,
+            -(ZERO_CELSIUS_K as f32),
         );
     }
     b.wheel(
