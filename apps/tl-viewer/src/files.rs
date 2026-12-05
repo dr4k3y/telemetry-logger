@@ -42,9 +42,9 @@ pub fn logger_output_dir() -> PathBuf {
         .dir
 }
 
-/// `.tlr` files in `dir` and its subfolders (per-game folders), newest first.
+/// `.tlr` files in the game subfolders of `dir` (`ACR`, `LMU`), newest first.
 pub fn list(dir: &Path) -> Vec<FileEntry> {
-    let mut found: Vec<(SystemTime, PathBuf, u64)> = tl_analysis::find_recordings(dir, 2)
+    let mut found: Vec<(SystemTime, PathBuf, u64)> = tl_games::find_recordings(dir)
         .into_iter()
         .map(|(path, meta)| {
             let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);

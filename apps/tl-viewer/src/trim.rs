@@ -54,14 +54,14 @@ pub(crate) struct Trimmer {
 }
 
 impl Trimmer {
-    /// Trim every recording in `dir` and its game subfolders in the background.
+    /// Trim every recording in the game subfolders of `dir` in the background.
     pub(crate) fn start(ctx: &egui::Context, dir: &Path, zstd_level: i32) -> Self {
         let t = Self {
             state: Arc::new(Mutex::new(Progress::default())),
         };
         let (u, ctx, dir) = (t.clone(), ctx.clone(), dir.to_path_buf());
         std::thread::spawn(move || {
-            let files = tl_analysis::find_recordings(&dir, 2);
+            let files = tl_games::find_recordings(&dir);
             u.update(&ctx, |p| p.total = files.len());
             for (path, _) in files {
                 let result = tl_games::trim_recording(&path, zstd_level);
