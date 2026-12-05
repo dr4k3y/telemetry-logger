@@ -4,7 +4,7 @@
 use tl_live::DeltaView;
 use tl_settings::overlay_config::DeltaOverlay;
 use tl_settings::overlay_config::delta_layout::{BAR_GAP, BAR_H, INFO_H, MAIN_H, PAD};
-use tl_win::overlay::{Align, Canvas, Rgb};
+use tl_win::overlay::{Align, Canvas, Rect, Rgb, TextStyle};
 
 use super::{BACKGROUND, BEST, DIM, EDIT, GAIN, LOSS, TEXT, format_time};
 
@@ -129,15 +129,14 @@ pub fn paint(f: &DeltaFrame, canvas: &mut Canvas, opacity: f32) {
     let pad = u(PAD);
     let mut y = pad;
     canvas.text(
-        pad,
-        y,
-        w - 2 * pad,
-        u(MAIN_H),
+        Rect::from_size(pad, y, w - 2 * pad, u(MAIN_H)),
         &f.main,
-        u(40.0),
-        true,
-        f.main_color,
-        Align::Center,
+        TextStyle {
+            px: u(40.0),
+            bold: true,
+            color: f.main_color,
+            align: Align::Center,
+        },
     );
     y += u(MAIN_H);
     if let Some(v) = f.bar {
@@ -163,15 +162,14 @@ pub fn paint(f: &DeltaFrame, canvas: &mut Canvas, opacity: f32) {
     }
     if let Some((text, color)) = &f.info {
         canvas.text(
-            pad,
-            y,
-            w - 2 * pad,
-            u(INFO_H),
+            Rect::from_size(pad, y, w - 2 * pad, u(INFO_H)),
             text,
-            u(13.0),
-            false,
-            *color,
-            Align::Center,
+            TextStyle {
+                px: u(13.0),
+                bold: false,
+                color: *color,
+                align: Align::Center,
+            },
         );
     }
     canvas.finish(opacity, u(8.0));
