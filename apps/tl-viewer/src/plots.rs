@@ -1,5 +1,9 @@
 //! Channel and time-delta plots with linked x axes.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::path::PathBuf;
+
 use eframe::egui::{self, Align2, Color32, Id, Stroke};
 use egui_plot::{Line, Plot, PlotPoint, PlotPoints, PlotUi, Polygon, Text, VLine};
 use tl_analysis::series::{decimate, nearest_index, time_delta, time_delta_over_time};
@@ -15,6 +19,99 @@ const WHEEL_ZOOM_PER_POINT: f32 = 0.0036;
 /// Resolution of the time delta plot.
 const DELTA_STEP_M: f64 = 5.0;
 const DELTA_STEP_S: f64 = 0.05;
+
+/// Channel line key: recording path, run index, channel index, x axis.
+type ChannelKey = (PathBuf, usize, usize, XAxis);
+/// Time delta line key: (reference path, reference run index), (path, run index), x axis.
+type DeltaKey = ((PathBuf, usize), (PathBuf, usize), XAxis);
+
+/// Plot lines kept between frames: a line is computed again only when its
+/// inputs change, so moving the pointer over the plots reuses every line.
+#[derive(Default)]
+pub(crate) struct LineCache {
+    channels: HashMap<ChannelKey, CachedLine>,
+    deltas: HashMap<DeltaKey, CachedDelta>,
+}
+
+struct CachedLine {
+    /// Visible x range (bit patterns of lo and hi) and bucket count the points were made for.
+    view: (u64, u64, usize),
+    points: Vec<[f64; 2]>,
+    /// Used in the current frame.
+    used: bool,
+}
+
+struct CachedDelta {
+    points: Vec<[f64; 2]>,
+    /// Y range of `points`, `None` if there are none.
+    range: Option<(f32, f32)>,
+    /// Used in the current frame.
+    used: bool,
+}
+
+impl LineCache {
+    /// Points of a channel line for `view` (`lo`, `hi`, `buckets`). `compute`
+    /// runs only when the line is missing or was made for another view.
+    fn channel_line(
+        &mut self,
+        key: ChannelKey,
+        (lo, hi, buckets): (f64, f64, usize),
+        compute: impl FnOnce() -> Vec<[f64; 2]>,
+    ) -> Vec<[f64; 2]> {
+        let view = (lo.to_bits(), hi.to_bits(), buckets);
+        let line = match self.channels.entry(key) {
+            Entry::Occupied(entry) if entry.get().view == view => entry.into_mut(),
+            Entry::Occupied(entry) => {
+                let line = entry.into_mut();
+                line.view = view;
+                line.points = compute();
+                line
+            }
+            Entry::Vacant(entry) => entry.insert(CachedLine {
+                view,
+                points: compute(),
+                used: false,
+            }),
+        };
+        line.used = true;
+        line.points.clone()
+    }
+
+    /// Points of a time delta line and their y range. `compute` runs only
+    /// when the line is missing.
+    fn delta_line(
+        &mut self,
+        key: DeltaKey,
+        compute: impl FnOnce() -> Vec<[f64; 2]>,
+    ) -> (Vec<[f64; 2]>, Option<(f32, f32)>) {
+        let line = self.deltas.entry(key).or_insert_with(|| {
+            let points = compute();
+            let range = points.iter().fold(None, |r, p| {
+                let y = p[1] as f32;
+                merge_range(r, y, y)
+            });
+            CachedDelta {
+                points,
+                range,
+                used: false,
+            }
+        });
+        line.used = true;
+        (line.points.clone(), line.range)
+    }
+
+    /// Drop the lines not used since the last call.
+    pub(crate) fn end_frame(&mut self) {
+        self.channels.retain(|_, l| std::mem::take(&mut l.used));
+        self.deltas.retain(|_, l| std::mem::take(&mut l.used));
+    }
+
+    /// Forget every line: the open recordings or their decoded values changed.
+    pub(crate) fn clear(&mut self) {
+        self.channels.clear();
+        self.deltas.clear();
+    }
+}
 
 impl Viewer {
     pub(crate) fn central(&mut self, ui: &mut egui::Ui) {
@@ -53,6 +150,9 @@ impl Viewer {
         // zoom is applied the same way.
         let reset = std::mem::take(&mut self.reset_view);
         let zoom = std::mem::take(&mut self.zoom_to);
+        // Lines from earlier frames. Taken out of `self` so that the plots can
+        // use them while `runs` borrows it; put back after the scroll area.
+        let mut lines = std::mem::take(&mut self.lines);
         let runs = self.shown_runs();
         let mut hover = None;
         let mut view = None;
@@ -87,7 +187,9 @@ impl Viewer {
                 if let Some(reference) = delta_reference(&runs)
                     && runs.len() > 1
                 {
-                    let out = delta_plot(ui, &runs, reference, axis, link, reset, zoom, &marks);
+                    let out = delta_plot(
+                        ui, &runs, reference, axis, link, reset, zoom, &marks, &mut lines,
+                    );
                     hover = out.hover;
                     active_view = out.active.then_some(out.view);
                 }
@@ -107,7 +209,9 @@ impl Viewer {
                         });
                         continue;
                     }
-                    let out = channel_plot(ui, &runs, ci, ch, axis, link, reset, zoom, &marks);
+                    let out = channel_plot(
+                        ui, &runs, ci, ch, axis, link, reset, zoom, &marks, &mut lines,
+                    );
                     view = Some(out.view);
                     if out.active {
                         active_view = Some(out.view);
@@ -115,6 +219,8 @@ impl Viewer {
                     hover = out.hover.or(hover);
                 }
             });
+        lines.end_frame();
+        self.lines = lines;
         let play_x = marks.play_x;
         // A click on a plot moves the playhead there (time axis only).
         if axis == XAxis::Time && hover.is_some() && ui.input(|i| i.pointer.primary_clicked()) {
@@ -165,8 +271,10 @@ fn delta_plot(
     reset: bool,
     zoom: Option<(f64, f64)>,
     marks: &Marks<'_>,
+    lines: &mut LineCache,
 ) -> PlotOut {
     let reference = &runs[reference_index];
+    let reference_key = (reference.open.rec.path.clone(), reference.run.index);
     let full_x = full_x_range(runs, axis);
     let resp = linked_plot("delta", link, reset)
         .y_axis_label(format!("Δt vs {} [s]", reference.name))
@@ -178,18 +286,22 @@ fn delta_plot(
                 .filter(|&(i, _)| i != reference_index)
             {
                 let (reference, run) = (reference.run, s.run);
-                let (r, o) = (
-                    (&reference.x_dist[..], &reference.x_time[..]),
-                    (&run.x_dist[..], &run.x_time[..]),
+                let key = (
+                    reference_key.clone(),
+                    (s.open.rec.path.clone(), run.index),
+                    axis,
                 );
-                let pts = match axis {
-                    XAxis::Distance => time_delta(r, o, DELTA_STEP_M),
-                    XAxis::Time => time_delta_over_time(r, o, DELTA_STEP_S),
-                };
-                range = pts.iter().fold(range, |r, p| {
-                    let y = p[1] as f32;
-                    merge_range(r, y, y)
+                let (pts, line_range) = lines.delta_line(key, || {
+                    let (r, o) = (
+                        (&reference.x_dist[..], &reference.x_time[..]),
+                        (&run.x_dist[..], &run.x_time[..]),
+                    );
+                    match axis {
+                        XAxis::Distance => time_delta(r, o, DELTA_STEP_M),
+                        XAxis::Time => time_delta_over_time(r, o, DELTA_STEP_S),
+                    }
                 });
+                range = line_range.map_or(range, |(lo, hi)| merge_range(range, lo, hi));
                 pu.line(Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color));
             }
             draw_marks(pu, marks, range);
@@ -210,6 +322,7 @@ fn channel_plot(
     reset: bool,
     zoom: Option<(f64, f64)>,
     marks: &Marks<'_>,
+    lines: &mut LineCache,
 ) -> PlotOut {
     let full_x = full_x_range(runs, axis);
     // Whole-run value range of the shown runs: zooming and
@@ -233,9 +346,12 @@ fn channel_plot(
                 let Some(values) = s.open.data.get(&ci) else {
                     continue;
                 };
-                let xs = x_axis(s.run, axis);
-                let ys = &values[s.run.frames.clone()];
-                let pts = decimate(xs, ys, lo, hi, buckets);
+                let key = (s.open.rec.path.clone(), s.run.index, ci, axis);
+                let pts = lines.channel_line(key, (lo, hi, buckets), || {
+                    let xs = x_axis(s.run, axis);
+                    let ys = &values[s.run.frames.clone()];
+                    decimate(xs, ys, lo, hi, buckets)
+                });
                 pu.line(Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color));
             }
             draw_marks(pu, marks, range);
@@ -419,4 +535,133 @@ fn set_y_range(pu: &mut PlotUi<'_>, range: Option<(f32, f32)>) {
     let (lo, hi) = (f64::from(lo), f64::from(hi));
     let pad = if hi > lo { (hi - lo) * 0.05 } else { 1.0 };
     pu.set_plot_bounds_y(lo - pad..=hi + pad);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VIEW: (f64, f64, usize) = (0.0, 10.0, 100);
+
+    fn channel_key(run: usize) -> ChannelKey {
+        (PathBuf::from("a.tlr"), run, 0, XAxis::Distance)
+    }
+
+    fn delta_key(run: usize) -> DeltaKey {
+        (
+            (PathBuf::from("ref.tlr"), 0),
+            (PathBuf::from("a.tlr"), run),
+            XAxis::Distance,
+        )
+    }
+
+    fn points(y: f64) -> Vec<[f64; 2]> {
+        vec![[0.0, y], [1.0, y + 1.0]]
+    }
+
+    #[test]
+    fn same_key_and_view_compute_once() {
+        let mut cache = LineCache::default();
+        let mut runs = 0;
+        for _ in 0..3 {
+            let pts = cache.channel_line(channel_key(0), VIEW, || {
+                runs += 1;
+                points(1.0)
+            });
+            assert_eq!(pts, points(1.0));
+        }
+        assert_eq!(runs, 1);
+    }
+
+    #[test]
+    fn view_change_computes_again() {
+        let mut cache = LineCache::default();
+        let mut runs = 0;
+        cache.channel_line(channel_key(0), VIEW, || {
+            runs += 1;
+            points(1.0)
+        });
+        // A new x range, then a new bucket count, each gives a new line.
+        let pts = cache.channel_line(channel_key(0), (0.0, 20.0, 100), || {
+            runs += 1;
+            points(2.0)
+        });
+        assert_eq!(pts, points(2.0));
+        cache.channel_line(channel_key(0), (0.0, 20.0, 50), || {
+            runs += 1;
+            points(3.0)
+        });
+        assert_eq!(runs, 3);
+    }
+
+    #[test]
+    fn clear_computes_again() {
+        let mut cache = LineCache::default();
+        let mut runs = 0;
+        cache.channel_line(channel_key(0), VIEW, || {
+            runs += 1;
+            points(1.0)
+        });
+        cache.delta_line(delta_key(1), || {
+            runs += 1;
+            points(1.0)
+        });
+        cache.clear();
+        cache.channel_line(channel_key(0), VIEW, || {
+            runs += 1;
+            points(1.0)
+        });
+        cache.delta_line(delta_key(1), || {
+            runs += 1;
+            points(1.0)
+        });
+        assert_eq!(runs, 4);
+    }
+
+    #[test]
+    fn end_frame_drops_unused_lines() {
+        let mut cache = LineCache::default();
+        cache.channel_line(channel_key(0), VIEW, || points(1.0));
+        cache.channel_line(channel_key(1), VIEW, || points(1.0));
+        cache.delta_line(delta_key(0), || points(1.0));
+        cache.delta_line(delta_key(1), || points(1.0));
+        cache.end_frame();
+
+        // Next frame: only run 0 and its delta are used.
+        cache.channel_line(channel_key(0), VIEW, || points(1.0));
+        cache.delta_line(delta_key(0), || points(1.0));
+        cache.end_frame();
+        assert_eq!(cache.channels.len(), 1);
+        assert_eq!(cache.deltas.len(), 1);
+
+        // The kept lines are not computed again; the dropped ones are.
+        let mut runs = 0;
+        cache.channel_line(channel_key(0), VIEW, || {
+            runs += 1;
+            points(1.0)
+        });
+        cache.channel_line(channel_key(1), VIEW, || {
+            runs += 1;
+            points(1.0)
+        });
+        cache.delta_line(delta_key(0), || {
+            runs += 1;
+            points(1.0)
+        });
+        cache.delta_line(delta_key(1), || {
+            runs += 1;
+            points(1.0)
+        });
+        assert_eq!(runs, 2);
+    }
+
+    #[test]
+    fn delta_range_is_the_y_range_of_its_points() {
+        let mut cache = LineCache::default();
+        let pts = vec![[0.0, 1.0], [1.0, -2.0], [2.0, 3.0]];
+        let (_, range) = cache.delta_line(delta_key(0), || pts.clone());
+        assert_eq!(range, Some((-2.0, 3.0)));
+        let (_, range) = cache.delta_line(delta_key(1), Vec::new);
+        assert_eq!(range, None);
+    }
 }

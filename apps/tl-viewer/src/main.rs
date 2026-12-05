@@ -67,7 +67,7 @@ fn main() -> eframe::Result {
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 enum XAxis {
     Time,
     Distance,
@@ -133,6 +133,8 @@ struct Viewer {
     zoom_to: Option<(f64, f64)>,
     /// Real-time playback along the time axis.
     playback: playback::Playback,
+    /// Plot lines kept between frames (see `plots::LineCache`).
+    lines: plots::LineCache,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     /// Channels of the open game (from the first open recording).
@@ -169,6 +171,7 @@ impl Viewer {
             selected_corner: None,
             zoom_to: None,
             playback: playback::Playback::default(),
+            lines: plots::LineCache::default(),
             tx,
             rx,
             catalog: Vec::new(),
@@ -214,6 +217,7 @@ impl Viewer {
             selected_corner: None,
             zoom_to: None,
             playback: playback::Playback::default(),
+            lines: plots::LineCache::default(),
             tx,
             rx,
             catalog,
