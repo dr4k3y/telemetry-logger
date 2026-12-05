@@ -6,3 +6,6 @@
 
 # Installer output (scripts\build-installer.ps1)
 /dist
+
+# Worktrees of Claude Code subagents
+.claude/worktrees/
