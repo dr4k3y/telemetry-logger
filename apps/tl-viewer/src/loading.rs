@@ -147,7 +147,9 @@ impl Viewer {
     }
 
     pub(crate) fn receive(&mut self, ctx: &egui::Context) {
+        let mut handled = false;
         while let Ok(msg) = self.rx.try_recv() {
+            handled = true;
             match msg {
                 Msg::Opened(path, res) => {
                     let Some(pos) = self.loading.iter().position(|(p, _)| *p == path) else {
@@ -205,6 +207,11 @@ impl Viewer {
                     }
                 }
             }
+        }
+        // Lines are made from the open recordings and their decoded values,
+        // which may have changed.
+        if handled {
+            self.lines.clear();
         }
     }
 
