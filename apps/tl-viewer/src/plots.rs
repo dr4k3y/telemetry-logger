@@ -5,6 +5,7 @@ use egui_plot::{Line, Plot, PlotPoint, PlotPoints, PlotUi};
 use tl_analysis::series::{decimate, nearest_index, time_delta, time_delta_over_time};
 use tl_analysis::{Channel, Run, fastest_finished};
 
+use crate::corners::step_corner;
 use crate::labels::channel_label;
 use crate::{Shown, Viewer, XAxis, x_axis};
 
@@ -23,14 +24,33 @@ impl Viewer {
             });
             return;
         }
+        // Arrow keys step through the corners, unless a text field has focus
+        // (the channel filter). Before the flags below are taken, so a
+        // selection made in this frame applies in this frame.
+        if !ui.ctx().egui_wants_keyboard_input() {
+            let forward = ui.input(|i| {
+                (i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowRight))
+                    .then(|| i.key_pressed(egui::Key::ArrowRight))
+            });
+            let len = self.corners.as_ref().map_or(0, |c| c.list.len());
+            if let Some(forward) = forward
+                && let Some(next) = step_corner(self.selected_corner, len, forward)
+            {
+                self.select_corner(Some(next));
+            }
+        }
+        self.corner_bar(ui);
+
         let axis = self.settings.axis;
         // Reset every plot in the same frame, then repaint once more so the
-        // linked x axes settle without waiting for mouse input.
+        // linked x axes settle without waiting for mouse input. A corner
+        // zoom is applied the same way.
         let reset = std::mem::take(&mut self.reset_view);
+        let zoom = std::mem::take(&mut self.zoom_to);
         let runs = self.shown_runs();
         let mut hover = None;
         let mut view = None;
-        if reset {
+        if reset || zoom.is_some() {
             ui.ctx().request_repaint();
         }
 
@@ -42,7 +62,7 @@ impl Viewer {
                 if let Some(reference) = delta_reference(&runs)
                     && runs.len() > 1
                 {
-                    hover = delta_plot(ui, &runs, reference, axis, link, reset);
+                    hover = delta_plot(ui, &runs, reference, axis, link, reset, zoom);
                 }
                 for name in &self.channels {
                     let Some(ci) = self.catalog.iter().position(|c| &c.name == name) else {
@@ -60,7 +80,8 @@ impl Viewer {
                         });
                         continue;
                     }
-                    let (hovered_x, bounds) = channel_plot(ui, &runs, ci, ch, axis, link, reset);
+                    let (hovered_x, bounds) =
+                        channel_plot(ui, &runs, ci, ch, axis, link, reset, zoom);
                     view = Some(bounds);
                     hover = hovered_x.or(hover);
                 }
@@ -83,6 +104,7 @@ fn delta_plot(
     axis: XAxis,
     link: Id,
     reset: bool,
+    zoom: Option<(f64, f64)>,
 ) -> Option<f64> {
     let reference = &runs[reference_index];
     let full_x = full_x_range(runs, axis);
@@ -110,7 +132,7 @@ fn delta_plot(
                 });
                 pu.line(Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color));
             }
-            finish_plot(pu, range, full_x)
+            finish_plot(pu, range, full_x, zoom)
         });
     if resp.response.hovered() {
         resp.inner
@@ -121,6 +143,7 @@ fn delta_plot(
 
 /// Plot of channel `ci` (`ch`) for every shown run. Returns the cursor x if
 /// the plot is hovered, and the visible x range.
+#[allow(clippy::too_many_arguments)]
 fn channel_plot(
     ui: &mut egui::Ui,
     runs: &[Shown<'_>],
@@ -129,6 +152,7 @@ fn channel_plot(
     axis: XAxis,
     link: Id,
     reset: bool,
+    zoom: Option<(f64, f64)>,
 ) -> (Option<f64>, (f64, f64)) {
     let full_x = full_x_range(runs, axis);
     // Whole-run value range of the shown runs: zooming and
@@ -157,7 +181,7 @@ fn channel_plot(
                 let pts = decimate(xs, ys, lo, hi, buckets);
                 pu.line(Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color));
             }
-            finish_plot(pu, range, full_x)
+            finish_plot(pu, range, full_x, zoom)
         });
     let b = resp.transform.bounds();
     let hover = if resp.response.hovered() {
@@ -200,17 +224,23 @@ fn linked_plot<'a>(id: impl egui::AsIdSalt, link: Id, reset: bool) -> Plot<'a> {
 }
 
 /// Common end of every linked plot: fixed y range, the full x range while
-/// auto-bounded, wheel zoom; returns the x coordinate under the pointer.
+/// auto-bounded, the zoom to a corner, wheel zoom; returns the x coordinate
+/// under the pointer. Every linked plot gets the same zoom in the same frame.
 fn finish_plot(
     pu: &mut PlotUi<'_>,
     y_range: Option<(f32, f32)>,
     full_x: Option<(f64, f64)>,
+    zoom: Option<(f64, f64)>,
 ) -> Option<f64> {
     set_y_range(pu, y_range);
     if pu.auto_bounds().x
         && let Some(full) = full_x
     {
         pu.set_plot_bounds_x(full.0..=full.1);
+    }
+    // Applied after the auto bounds, so the corner wins.
+    if let Some((lo, hi)) = zoom {
+        pu.set_plot_bounds_x(lo..=hi);
     }
     lmb_wheel_zoom(pu);
     pu.pointer_coordinate().map(|p| p.x)

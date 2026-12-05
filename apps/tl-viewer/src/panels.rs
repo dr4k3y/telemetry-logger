@@ -47,7 +47,11 @@ impl Viewer {
             ui.radio_value(&mut self.settings.axis, XAxis::Distance, "Distance");
             ui.radio_value(&mut self.settings.axis, XAxis::Time, "Time");
             if self.settings.axis != before {
-                self.reset_view = true;
+                // With a corner selected, stay on it on the new axis.
+                match self.selected_corner.and_then(|i| self.corner_zoom(i)) {
+                    Some(range) => self.zoom_to = Some(range),
+                    None => self.reset_view = true,
+                }
                 self.view_x = None;
                 self.hover_x = None;
             }

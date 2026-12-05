@@ -5,9 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui::Color32;
-use tl_analysis::{Channel, ChannelSource, Recording, Run, ValueKind};
+use tl_analysis::{Channel, ChannelSource, Corner, Recording, Run, Turn, ValueKind};
 use tl_format::Header;
 
+use crate::corners::{corner_label, corner_x_range, step_corner};
 use crate::labels::{
     channel_label, fastest_run, file_letter, file_name, format_clock, run_label, run_name,
 };
@@ -134,4 +135,42 @@ fn decoded_channels_are_validated_and_freed() {
     // Unticking frees the values and forgets the failure (retried when ticked again).
     open.retain_channels(&HashSet::new());
     assert!(open.data.is_empty() && open.ranges.is_empty() && open.failed.is_empty());
+}
+
+#[test]
+fn corner_ranges_follow_the_axis() {
+    // The helper run has 10 m and 1 s per sample: time is distance / 10.
+    let r = run(0, 0..11, true, 0.0);
+    let c = Corner {
+        number: 3,
+        turn: Turn::Left,
+        angle_deg: 85.4,
+        entry: 30.0,
+        apex: 50.0,
+        exit: 70.0,
+        start: 25.0,
+        end: 75.0,
+        apex_pos: [0.0, 0.0],
+    };
+    assert_eq!(corner_x_range(&c, &r, XAxis::Distance), Some((25.0, 75.0)));
+    assert_eq!(corner_x_range(&c, &r, XAxis::Time), Some((2.5, 7.5)));
+    // The corner ends past the distance driven: no time range.
+    let late = Corner {
+        end: 150.0,
+        ..c.clone()
+    };
+    assert_eq!(corner_x_range(&late, &r, XAxis::Time), None);
+    assert_eq!(corner_label(&c), "T3  L 85°");
+}
+
+#[test]
+fn corner_steps_stop_at_both_ends() {
+    assert_eq!(step_corner(None, 0, true), None);
+    assert_eq!(step_corner(Some(0), 0, false), None);
+    assert_eq!(step_corner(None, 3, true), Some(0));
+    assert_eq!(step_corner(None, 3, false), Some(2));
+    assert_eq!(step_corner(Some(1), 3, true), Some(2));
+    assert_eq!(step_corner(Some(1), 3, false), Some(0));
+    assert_eq!(step_corner(Some(2), 3, true), None);
+    assert_eq!(step_corner(Some(0), 3, false), None);
 }
