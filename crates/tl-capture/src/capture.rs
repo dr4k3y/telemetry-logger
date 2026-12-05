@@ -166,11 +166,17 @@ impl Capture {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(s) = self.sampler.take() {
             s.thread().unpark();
-            let _ = s.join();
+            if s.join().is_err() {
+                self.status
+                    .update(|st| st.error = Some("sampler thread panicked".into()));
+            }
         }
         let _ = self.tx.send(Msg::Shutdown);
-        if let Some(w) = self.writer.take() {
-            let _ = w.join();
+        if let Some(w) = self.writer.take()
+            && w.join().is_err()
+        {
+            self.status
+                .update(|st| st.error = Some("writer thread panicked".into()));
         }
     }
 }

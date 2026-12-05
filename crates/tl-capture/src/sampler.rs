@@ -14,7 +14,7 @@ use tl_win::{HiResTimer, qpc_frequency, qpc_now};
 use crate::block::FrameBlock;
 use crate::events;
 use crate::session::{Decision, SessionTracker, StopReason, TrackerConfig};
-use crate::source::{GameSource, Phase, Polling};
+use crate::source::{GameSource, PageDesc, Phase, Polling};
 use crate::status::{CaptureState, SharedStatus};
 use crate::writer::{Msg, SessionEnd, SessionStart};
 
@@ -50,6 +50,14 @@ pub(crate) struct Sampler<S: GameSource> {
     flush_ticks: i64,
     last_phase: Option<Phase>,
     stats: RecStats,
+    /// QPC ticks per second.
+    freq: i64,
+    /// QPC when the game was last checked for being alive.
+    last_alive_check: i64,
+    /// QPC when the dropped-frames status was last published.
+    last_status: i64,
+    /// Physics counter seen on the previous poll.
+    last_counter: Option<i64>,
 }
 
 #[derive(Default)]
@@ -75,15 +83,7 @@ impl<S: GameSource> Sampler<S> {
             next_read: vec![0; pages.len()],
             min_ticks: pages
                 .iter()
-                .map(|p| {
-                    let rate = cfg.record_rates.iter().find(|(name, _)| *name == p.name);
-                    match rate {
-                        Some(&(_, hz)) if hz > 0 => {
-                            duration_to_qpc(p.min_interval.max(Duration::from_secs(1) / hz))
-                        }
-                        _ => duration_to_qpc(p.min_interval),
-                    }
-                })
+                .map(|p| min_interval(p, &cfg.record_rates))
                 .collect(),
             flush_ticks: duration_to_qpc(cfg.flush_interval),
             last_phase: None,
@@ -91,6 +91,10 @@ impl<S: GameSource> Sampler<S> {
                 frames: vec![0; pages.len()],
                 ..RecStats::default()
             },
+            freq: qpc_frequency(),
+            last_alive_check: 0,
+            last_status: 0,
+            last_counter: None,
             source,
             cfg,
             shared,
@@ -101,62 +105,13 @@ impl<S: GameSource> Sampler<S> {
     }
 
     pub fn run(mut self) {
-        let freq = qpc_frequency();
-        let mut last_alive_check = 0i64;
-        let mut last_status = 0i64;
-        let mut last_counter = None;
-
         while !self.shared.stop.load(Ordering::Relaxed) {
-            if !self.source.is_attached() {
-                match self.source.attach() {
-                    Ok(true) => {
-                        let game = self.source.game_id();
-                        self.shared.status.update(|s| {
-                            s.state = CaptureState::Attached;
-                            s.game = Some(game);
-                        });
-                        last_alive_check = qpc_now();
-                    }
-                    Ok(false) => {
-                        std::thread::park_timeout(self.cfg.attach_interval);
-                        continue;
-                    }
-                    Err(e) => {
-                        self.shared
-                            .status
-                            .update_quiet(|s| s.error = Some(format!("cannot attach: {e}")));
-                        std::thread::park_timeout(self.cfg.attach_interval);
-                        continue;
-                    }
-                }
+            if !self.try_attach() {
+                continue;
             }
 
             let now = qpc_now();
-            let alive = if now - last_alive_check >= freq {
-                last_alive_check = now;
-                self.source.alive()
-            } else {
-                true
-            };
-
-            let mut phase = None;
-            let mut new_step = false;
-            let decision = if alive {
-                let obs = self.source.observe(now);
-                phase = Some(obs.phase);
-                new_step = last_counter.replace(obs.physics_counter) != Some(obs.physics_counter);
-                if self.shared.auto_record.load(Ordering::Relaxed) {
-                    self.tracker.update(now, Some(obs))
-                } else {
-                    self.tracker.stop_if_recording(StopReason::Disabled)
-                }
-            } else {
-                self.source.detach();
-                self.shared
-                    .status
-                    .update(|s| s.state = CaptureState::Waiting);
-                self.tracker.update(now, None)
-            };
+            let (decision, phase, new_step) = self.decide(now);
 
             // Poll fast only while actually driving; paused or idle recordings
             // only need to notice when driving resumes.
@@ -164,44 +119,9 @@ impl<S: GameSource> Sampler<S> {
                 decision,
                 Decision::Start | Decision::Split | Decision::Continue { live: true }
             );
-            match decision {
-                Decision::Idle => {}
-                Decision::Start => {
-                    self.begin(now);
-                    self.sample(now, true);
-                }
-                Decision::Continue { live } => self.sample(now, live),
-                Decision::Split => {
-                    self.end(now, StopReason::SessionChanged);
-                    self.begin(now);
-                    self.sample(now, true);
-                }
-                Decision::Stop(reason) => self.end(now, reason),
-            }
-
-            if self.tracker.is_recording() {
-                if let Some(p) = phase
-                    && self.last_phase != Some(p)
-                {
-                    self.send_event(now, events::PHASE, events::phase_data(p));
-                    self.last_phase = Some(p);
-                    self.shared.status.update(|s| s.phase = Some(p));
-                }
-                if now - last_status >= freq {
-                    last_status = now;
-                    let dropped = self.stats.dropped;
-                    self.shared
-                        .status
-                        .update_quiet(|s| s.dropped_frames = dropped);
-                }
-            }
-            if fast {
-                // How to wait for the next step is up to the game.
-                self.source
-                    .wait_live(&self.timer, &self.cfg.polling, new_step);
-            } else if self.source.is_attached() {
-                std::thread::park_timeout(self.cfg.idle_poll_period);
-            }
+            self.apply(decision, now);
+            self.report(now, phase);
+            self.wait(fast, new_step);
         }
 
         if self.tracker.stop_if_recording(StopReason::Shutdown) != Decision::Idle {
@@ -211,6 +131,117 @@ impl<S: GameSource> Sampler<S> {
         self.shared
             .status
             .update(|s| s.state = CaptureState::Stopped);
+    }
+
+    /// Returns `false` when the game is not attached yet; the caller then
+    /// starts the next loop iteration.
+    fn try_attach(&mut self) -> bool {
+        if self.source.is_attached() {
+            return true;
+        }
+        match self.source.attach() {
+            Ok(true) => {
+                let game = self.source.game_id();
+                self.shared.status.update(|s| {
+                    s.state = CaptureState::Attached;
+                    s.game = Some(game);
+                });
+                self.last_alive_check = qpc_now();
+                true
+            }
+            Ok(false) => {
+                std::thread::park_timeout(self.cfg.attach_interval);
+                false
+            }
+            Err(e) => {
+                self.shared
+                    .status
+                    .update_quiet(|s| s.error = Some(format!("cannot attach: {e}")));
+                std::thread::park_timeout(self.cfg.attach_interval);
+                false
+            }
+        }
+    }
+
+    /// Poll the game (and the alive check, once per second) and ask the
+    /// tracker what to do. Returns the decision, the observed phase (if the
+    /// game was observed) and whether the physics counter advanced.
+    fn decide(&mut self, now: i64) -> (Decision, Option<Phase>, bool) {
+        let alive = if now - self.last_alive_check >= self.freq {
+            self.last_alive_check = now;
+            self.source.alive()
+        } else {
+            true
+        };
+
+        let mut phase = None;
+        let mut new_step = false;
+        let decision = if alive {
+            let obs = self.source.observe(now);
+            phase = Some(obs.phase);
+            new_step = self.last_counter.replace(obs.physics_counter) != Some(obs.physics_counter);
+            if self.shared.auto_record.load(Ordering::Relaxed) {
+                self.tracker.update(now, Some(obs))
+            } else {
+                self.tracker.stop_if_recording(StopReason::Disabled)
+            }
+        } else {
+            self.source.detach();
+            self.shared
+                .status
+                .update(|s| s.state = CaptureState::Waiting);
+            self.tracker.update(now, None)
+        };
+        (decision, phase, new_step)
+    }
+
+    fn apply(&mut self, decision: Decision, now: i64) {
+        match decision {
+            Decision::Idle => {}
+            Decision::Start => {
+                self.begin(now);
+                self.sample(now, true);
+            }
+            Decision::Continue { live } => self.sample(now, live),
+            Decision::Split => {
+                self.end(now, StopReason::SessionChanged);
+                self.begin(now);
+                self.sample(now, true);
+            }
+            Decision::Stop(reason) => self.end(now, reason),
+        }
+    }
+
+    /// Phase event on change, and the dropped-frames status once per second,
+    /// both only while recording.
+    fn report(&mut self, now: i64, phase: Option<Phase>) {
+        if !self.tracker.is_recording() {
+            return;
+        }
+        if let Some(p) = phase
+            && self.last_phase != Some(p)
+        {
+            self.send_event(now, events::PHASE, events::phase_data(p));
+            self.last_phase = Some(p);
+            self.shared.status.update(|s| s.phase = Some(p));
+        }
+        if now - self.last_status >= self.freq {
+            self.last_status = now;
+            let dropped = self.stats.dropped;
+            self.shared
+                .status
+                .update_quiet(|s| s.dropped_frames = dropped);
+        }
+    }
+
+    fn wait(&mut self, fast: bool, new_step: bool) {
+        if fast {
+            // How to wait for the next step is up to the game.
+            self.source
+                .wait_live(&self.timer, &self.cfg.polling, new_step);
+        } else if self.source.is_attached() {
+            std::thread::park_timeout(self.cfg.idle_poll_period);
+        }
     }
 
     fn begin(&mut self, now: i64) {
@@ -356,6 +387,18 @@ impl<S: GameSource> Sampler<S> {
     }
 }
 
+/// QPC ticks between reads of a page: its own minimum interval, or the
+/// interval of its recording rate if that is slower.
+fn min_interval(page: &PageDesc, rates: &[(&str, u32)]) -> i64 {
+    let rate = rates.iter().find(|(name, _)| *name == page.name);
+    match rate {
+        Some(&(_, hz)) if hz > 0 => {
+            duration_to_qpc(page.min_interval.max(Duration::from_secs(1) / hz))
+        }
+        _ => duration_to_qpc(page.min_interval),
+    }
+}
+
 /// Hand a non-empty block to the writer. If the writer queue is full, the
 /// block's frames are dropped (counted) and the block is kept for reuse.
 fn flush(slot: &mut Option<FrameBlock>, tx: &SyncSender<Msg>, dropped: &mut u64) {
@@ -411,6 +454,60 @@ mod tests {
         let b = slot.expect("block kept for reuse");
         assert!(b.is_empty());
         assert_eq!((b.page, b.page_size), (3, 8));
+    }
+
+    fn page(min_interval: Duration) -> PageDesc {
+        PageDesc {
+            id: 0,
+            name: "p",
+            size: 8,
+            min_interval,
+            live_only: false,
+        }
+    }
+
+    #[test]
+    fn min_interval_without_a_rate_is_the_page_interval() {
+        let p = page(Duration::from_millis(10));
+        assert_eq!(
+            min_interval(&p, &[]),
+            duration_to_qpc(Duration::from_millis(10))
+        );
+        let other = [("other", 1000)];
+        assert_eq!(
+            min_interval(&p, &other),
+            duration_to_qpc(Duration::from_millis(10))
+        );
+    }
+
+    #[test]
+    fn min_interval_with_rate_zero_is_the_page_interval() {
+        let p = page(Duration::from_millis(10));
+        let rates = [("p", 0)];
+        assert_eq!(
+            min_interval(&p, &rates),
+            duration_to_qpc(Duration::from_millis(10))
+        );
+    }
+
+    #[test]
+    fn min_interval_with_a_slower_rate_is_one_over_the_rate() {
+        let p = page(Duration::from_millis(10));
+        let rates = [("p", 10)];
+        assert_eq!(
+            min_interval(&p, &rates),
+            duration_to_qpc(Duration::from_millis(100))
+        );
+    }
+
+    #[test]
+    fn min_interval_with_a_faster_rate_is_the_page_interval() {
+        let p = page(Duration::from_millis(10));
+        let rates = [("p", 1000)];
+        assert_eq!(
+            min_interval(&p, &rates),
+            duration_to_qpc(Duration::from_millis(10))
+        );
     }
 
     #[test]

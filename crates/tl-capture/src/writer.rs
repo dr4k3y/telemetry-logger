@@ -135,81 +135,107 @@ pub(crate) fn run(
     rx: Receiver<Msg>,
     pool: SyncSender<FrameBlock>,
     status: SharedStatus,
-    mut output: OutputConfig,
+    output: OutputConfig,
     zstd_level: i32,
 ) {
     // Compression and disk I/O must never compete with the game.
     let _ = tl_win::thread::set_background_mode(true);
     let _ = tl_win::thread::set_eco_qos(true);
 
-    let mut file: Option<OpenFile> = None;
+    let mut worker = Worker {
+        file: None,
+        status,
+        pool,
+        output,
+        zstd_level,
+    };
     while let Ok(msg) = rx.recv() {
         match msg {
-            Msg::Begin(start) => {
-                if let Some(f) = file.take() {
-                    finish(f, &interrupted(), &status);
-                }
-                match OpenFile::create(&output, &start, zstd_level) {
-                    Ok((f, resolved)) => {
-                        let warning = describe(&resolved);
-                        status.update(|s| {
-                            s.current_file = Some(f.part_path.clone());
-                            s.output_dir = Some(resolved.dir.clone());
-                            s.warning = warning;
-                            s.error = None;
-                            s.bytes_written = f.writer.bytes_written();
-                            s.frames_written = 0;
-                            s.dropped_frames = 0;
-                        });
-                        file = Some(f);
-                    }
-                    Err(e) => {
-                        status.update(|s| s.error = Some(format!("cannot create recording: {e}")))
-                    }
-                }
-            }
-            Msg::Frames(block) => {
-                if let Some(f) = &mut file {
-                    match f.write_block(&block) {
-                        Ok(()) => {
-                            let bytes = f.writer.bytes_written();
-                            let n = block.len() as u64;
-                            status.update_quiet(|s| {
-                                s.bytes_written = bytes;
-                                s.frames_written += n;
-                            });
-                        }
-                        Err(e) => {
-                            // Keep the .part file: everything written so far is readable.
-                            status.update(|s| {
-                                s.error = Some(format!("write failed, recording stopped: {e}"));
-                                s.current_file = None;
-                            });
-                            file = None;
-                        }
-                    }
-                }
-                // Capacity equals the pool size, so this never fails while the sampler lives.
-                let _ = pool.try_send(block);
-            }
-            Msg::Event(event) => {
-                if let Some(f) = &mut file
-                    && let Err(e) = f.write_event(event)
-                {
-                    status.update(|s| s.error = Some(format!("write failed: {e}")));
-                }
-            }
-            Msg::End(end) => {
-                if let Some(f) = file.take() {
-                    finish(f, &end, &status);
-                }
-            }
-            Msg::SetOutput(cfg) => output = *cfg,
+            Msg::Begin(start) => worker.begin(&start),
+            Msg::Frames(block) => worker.frames(block),
+            Msg::Event(event) => worker.event(event),
+            Msg::End(end) => worker.end(&end),
+            Msg::SetOutput(cfg) => worker.output = *cfg,
             Msg::Shutdown => break,
         }
     }
-    if let Some(f) = file.take() {
-        finish(f, &interrupted(), &status);
+    if let Some(f) = worker.file.take() {
+        finish(f, &interrupted(), &worker.status);
+    }
+}
+
+/// Writer state: the open recording (if any) and what it needs to open the next one.
+struct Worker {
+    file: Option<OpenFile>,
+    status: SharedStatus,
+    pool: SyncSender<FrameBlock>,
+    output: OutputConfig,
+    zstd_level: i32,
+}
+
+impl Worker {
+    fn begin(&mut self, start: &SessionStart) {
+        if let Some(f) = self.file.take() {
+            finish(f, &interrupted(), &self.status);
+        }
+        match OpenFile::create(&self.output, start, self.zstd_level) {
+            Ok((f, resolved)) => {
+                let warning = describe(&resolved);
+                self.status.update(|s| {
+                    s.current_file = Some(f.part_path.clone());
+                    s.output_dir = Some(resolved.dir.clone());
+                    s.warning = warning;
+                    s.error = None;
+                    s.bytes_written = f.writer.bytes_written();
+                    s.frames_written = 0;
+                    s.dropped_frames = 0;
+                });
+                self.file = Some(f);
+            }
+            Err(e) => self
+                .status
+                .update(|s| s.error = Some(format!("cannot create recording: {e}"))),
+        }
+    }
+
+    fn frames(&mut self, block: FrameBlock) {
+        if let Some(f) = &mut self.file {
+            match f.write_block(&block) {
+                Ok(()) => {
+                    let bytes = f.writer.bytes_written();
+                    let n = block.len() as u64;
+                    self.status.update_quiet(|s| {
+                        s.bytes_written = bytes;
+                        s.frames_written += n;
+                    });
+                }
+                Err(e) => {
+                    // Keep the .part file: everything written so far is readable.
+                    self.status.update(|s| {
+                        s.error = Some(format!("write failed, recording stopped: {e}"));
+                        s.current_file = None;
+                    });
+                    self.file = None;
+                }
+            }
+        }
+        // Capacity equals the pool size, so this never fails while the sampler lives.
+        let _ = self.pool.try_send(block);
+    }
+
+    fn event(&mut self, event: Event) {
+        if let Some(f) = &mut self.file
+            && let Err(e) = f.write_event(event)
+        {
+            self.status
+                .update(|s| s.error = Some(format!("write failed: {e}")));
+        }
+    }
+
+    fn end(&mut self, end: &SessionEnd) {
+        if let Some(f) = self.file.take() {
+            finish(f, end, &self.status);
+        }
     }
 }
 
