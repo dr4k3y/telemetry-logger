@@ -22,6 +22,11 @@ impl AppLog {
             .join("logger.log")
     }
 
+    /// `<name>.log` next to the logger's log (e.g. `overlay.log`).
+    pub fn path_for(name: &str) -> PathBuf {
+        Self::default_path().with_file_name(format!("{name}.log"))
+    }
+
     /// Open (or create) the log. Logging is best effort: if the file cannot
     /// be opened, lines are silently discarded.
     pub fn open(path: PathBuf) -> Self {
@@ -56,5 +61,31 @@ impl AppLog {
         #[cfg(not(windows))]
         let stamp = String::new();
         let _ = writeln!(f, "{stamp} {msg}");
+    }
+}
+
+/// Write panics to the log at `path` (the programs have no console, and a
+/// release build aborts at once), then run the default handler.
+pub fn log_panics(path: PathBuf) {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        AppLog::open(path.clone()).line(&format!(
+            "PANIC in thread {}: {info}",
+            thread.name().unwrap_or("unnamed")
+        ));
+        default(info);
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_logs_sit_next_to_the_logger_log() {
+        let p = AppLog::path_for("overlay");
+        assert_eq!(p.file_name().unwrap(), "overlay.log");
+        assert_eq!(p.parent(), AppLog::default_path().parent());
     }
 }

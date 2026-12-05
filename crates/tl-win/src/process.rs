@@ -4,7 +4,7 @@ use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, 
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
-use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{INFINITE, OpenProcess, WaitForSingleObject};
 
 /// Find a running process by executable name (case-insensitive, e.g. `acr.exe`).
 ///
@@ -70,6 +70,12 @@ impl ProcessWatch {
         // SAFETY: valid handle with SYNCHRONIZE access.
         unsafe { WaitForSingleObject(self.handle, 0) == WAIT_OBJECT_0 }
     }
+
+    /// Block until the process has exited.
+    pub fn wait(&self) {
+        // SAFETY: valid handle with SYNCHRONIZE access.
+        unsafe { WaitForSingleObject(self.handle, INFINITE) };
+    }
 }
 
 impl Drop for ProcessWatch {
@@ -111,5 +117,17 @@ mod tests {
         let watch = ProcessWatch::open(child.id()).unwrap();
         child.wait().unwrap();
         assert!(watch.has_exited());
+    }
+
+    #[test]
+    fn wait_returns_when_the_process_exits() {
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/C", "exit 0"])
+            .spawn()
+            .unwrap();
+        let watch = ProcessWatch::open(child.id()).unwrap();
+        watch.wait();
+        assert!(watch.has_exited());
+        child.wait().unwrap();
     }
 }

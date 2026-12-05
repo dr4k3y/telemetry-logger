@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -14,7 +15,7 @@ use tl_games::Game;
 use tl_logger::applog::AppLog;
 use tl_logger::captures::{Captures, most_relevant};
 use tl_logger::config::{CaptureSection, GameSection};
-use tl_logger::overlay_process::OverlayProcess;
+use tl_logger::overlay_process::{OverlayProcess, RestartPolicy, format_exit_code};
 use tl_logger::{Config, INSTANCE_MUTEX, QUIT_EVENT, SETTINGS_CHANGED_EVENT, report};
 use tl_win::ui::{
     LoopEvent, MessageKind, NamedEvent, SingleInstance, ThreadTimer, Waker, message_box,
@@ -83,6 +84,11 @@ struct App {
     quit: Arc<AtomicBool>,
     /// The overlay program, while an overlay is switched on.
     overlay: Option<OverlayProcess>,
+    /// Set by the overlay's watch thread when it has exited.
+    overlay_exited: Arc<AtomicBool>,
+    overlay_policy: RestartPolicy,
+    /// When to start the overlay again, and the timer that wakes us then.
+    overlay_retry: Option<(Instant, ThreadTimer)>,
 }
 
 /// `--quit`: signal the running logger and wait until it released its
@@ -198,6 +204,9 @@ pub fn run(args: Args) -> Result<()> {
         settings_changed,
         quit,
         overlay: None,
+        overlay_exited: Arc::new(AtomicBool::new(false)),
+        overlay_policy: RestartPolicy::default(),
+        overlay_retry: None,
     };
     app.start_capture()?;
     app.update_overlay();
@@ -237,6 +246,17 @@ impl App {
                 }
                 if self.settings_changed.swap(false, Ordering::AcqRel) {
                     self.reload_config();
+                }
+                if self.overlay_exited.swap(false, Ordering::AcqRel) {
+                    self.on_overlay_exit();
+                }
+                if self
+                    .overlay_retry
+                    .as_ref()
+                    .is_some_and(|(at, _)| Instant::now() >= *at)
+                {
+                    self.overlay_retry = None;
+                    self.update_overlay();
                 }
                 self.refresh();
             }
@@ -399,7 +419,9 @@ impl App {
         if let Some(c) = &self.captures {
             c.set_output(&self.config, None);
         }
-        // The overlay reloads its own settings; only start or stop it here.
+        // The overlay reloads its own settings; only start or stop it here
+        // (and start it again even if it kept exiting before).
+        self.overlay_policy.reset();
         self.update_overlay();
         if self.config.capture.auto_record != old.capture.auto_record {
             self.items
@@ -426,6 +448,7 @@ impl App {
     fn update_overlay(&mut self) {
         let wanted = self.config.overlays.any_enabled();
         if !wanted {
+            self.overlay_retry = None;
             if let Some(o) = self.overlay.take() {
                 self.log.line("overlay stopped");
                 o.stop();
@@ -435,12 +458,52 @@ impl App {
         if self.overlay.as_mut().is_some_and(OverlayProcess::running) {
             return;
         }
-        match OverlayProcess::start(&self.config_path, self.sim) {
+        self.overlay_retry = None;
+        let (exited, waker) = (self.overlay_exited.clone(), self.waker.clone());
+        let on_exit = move || {
+            exited.store(true, Ordering::Release);
+            waker.wake();
+        };
+        match OverlayProcess::start(&self.config_path, self.sim, on_exit) {
             Ok(o) => {
-                self.log.line("overlay started");
+                self.log.line(&format!("overlay started (pid {})", o.id()));
                 self.overlay = Some(o);
             }
             Err(e) => self.log.line(&format!("cannot start the overlay: {e:#}")),
+        }
+    }
+
+    /// The overlay exited without being asked to: start it again a little
+    /// later, unless it keeps exiting.
+    fn on_overlay_exit(&mut self) {
+        // None: stopped on purpose (switched off).
+        let Some(mut o) = self.overlay.take() else {
+            return;
+        };
+        if o.running() {
+            // An older overlay exited; this one was started since.
+            self.overlay = Some(o);
+            return;
+        }
+        let code = o.exit_code();
+        let now = Instant::now();
+        match self.overlay_policy.after_exit(code, now) {
+            Some(after) => {
+                self.log.line(&format!(
+                    "overlay exited (code {}), starting it again in {} s",
+                    format_exit_code(code),
+                    after.as_secs()
+                ));
+                let ms = u32::try_from(after.as_millis()).unwrap_or(u32::MAX);
+                match ThreadTimer::start(ms) {
+                    Ok(t) => self.overlay_retry = Some((now + after, t)),
+                    Err(e) => self.log.line(&format!("cannot start a timer: {e}")),
+                }
+            }
+            None => self.log.line(&format!(
+                "overlay exited (code {}) and keeps exiting; it starts again when the settings change",
+                format_exit_code(code)
+            )),
         }
     }
 

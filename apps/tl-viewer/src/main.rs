@@ -43,6 +43,8 @@ const UNFINISHED: Color32 = Color32::from_rgb(0xf0, 0x5a, 0x5a);
 const FASTEST: Color32 = Color32::from_rgb(0xc0, 0x6c, 0xff);
 
 fn main() -> eframe::Result {
+    use tl_logger::applog::{AppLog, log_panics};
+    log_panics(AppLog::path_for("viewer"));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Telemetry viewer")

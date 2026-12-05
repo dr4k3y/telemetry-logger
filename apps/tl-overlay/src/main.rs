@@ -27,7 +27,10 @@ fn main() {
     use std::path::PathBuf;
 
     use clap::Parser;
+    use tl_logger::applog::{AppLog, log_panics};
     use tl_win::ui::{MessageKind, NamedEvent, SingleInstance, message_box};
+
+    log_panics(AppLog::path_for("overlay"));
 
     #[derive(Parser)]
     #[command(version, about = "In-game time delta overlay")]
@@ -70,7 +73,8 @@ fn main() {
         } else if args.preview {
             let _ = NamedEvent::signal(tl_logger::OVERLAY_PREVIEW_EVENT);
         }
-        return;
+        // Tells the logger (if it started us) to try again later.
+        std::process::exit(tl_logger::OVERLAY_EXIT_ALREADY_RUNNING);
     };
     let opts = app::Options {
         config: args.config.unwrap_or_else(tl_logger::Config::default_path),

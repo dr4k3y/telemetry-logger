@@ -20,8 +20,10 @@ mod tray;
 #[cfg(windows)]
 fn main() {
     use clap::Parser;
+    use tl_logger::applog::{AppLog, log_panics};
     use tl_win::ui::{MessageKind, message_box};
 
+    log_panics(AppLog::default_path());
     // No console: show argument and startup errors in a message box.
     let args = match tray::Args::try_parse() {
         Ok(a) => a,

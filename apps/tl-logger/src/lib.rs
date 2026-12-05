@@ -44,6 +44,10 @@ pub const OVERLAY_EDIT_END_EVENT: &str = "Local\\telemetry_logger_overlay_edit_e
 /// Named mutex held by the running overlay.
 pub const OVERLAY_MUTEX: &str = "Local\\telemetry_logger_overlay";
 
+/// Exit code of `tl-overlay` when another overlay was already running (it
+/// passed its request on to that one). The logger tries again a little later.
+pub const OVERLAY_EXIT_ALREADY_RUNNING: i32 = 3;
+
 /// Tell a running logger (and overlay) that the settings file changed.
 /// Returns `false` if no logger is running (it reads the settings when it
 /// starts).

@@ -484,6 +484,9 @@ impl Canvas {
         color: Rgb,
         align: Align,
     ) {
+        if text.is_empty() {
+            return;
+        }
         let font = self.font(px, bold);
         let mut r = RECT {
             left: x,
@@ -497,7 +500,9 @@ impl Canvas {
             Align::Center => DT_CENTER,
             Align::Right => DT_RIGHT,
         };
-        // SAFETY: valid DC and font; the text buffer outlives the call.
+        // SAFETY: valid DC and font; the text buffer is not empty (DrawTextW
+        // reads the first character even when the count is 0, and an empty
+        // Vec has a dangling pointer) and outlives the call.
         unsafe {
             let prev = SelectObject(self.dc, font);
             SetTextColor(self.dc, color.colorref());
@@ -637,5 +642,24 @@ mod tests {
         let mid = (10 * 40 + 2) * 4;
         assert_eq!(px[mid + 3], 128);
         assert!(monitors().iter().filter(|m| m.primary).count() <= 1);
+    }
+
+    #[test]
+    fn empty_text_draws_nothing() {
+        let mut c = Canvas::new(40, 20).unwrap();
+        c.fill_rect(0, 0, 40, 20, Rgb(200, 100, 50));
+        // SAFETY: flush GDI before reading the 40 * 20 pixels.
+        let before = unsafe {
+            GdiFlush();
+            std::slice::from_raw_parts(c.bits, 40 * 20 * 4).to_vec()
+        };
+        // Crashed inside DrawTextW before empty text was skipped.
+        c.text(0, 0, 40, 20, "", 14, false, Rgb(255, 255, 255), Align::Left);
+        // SAFETY: as above.
+        let after = unsafe {
+            GdiFlush();
+            std::slice::from_raw_parts(c.bits, 40 * 20 * 4).to_vec()
+        };
+        assert_eq!(before, after);
     }
 }

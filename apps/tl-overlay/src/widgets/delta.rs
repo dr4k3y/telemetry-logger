@@ -95,7 +95,9 @@ pub fn frame(view: &DeltaView, cfg: &DeltaOverlay, unit: f32, edit: bool) -> Del
         {
             parts.push(format!("pred {}", format_time(p)));
         }
-        Some((parts.join("   "), DIM))
+        // Nothing to say yet (e.g. no reference and the reference is not
+        // shown): no line rather than an empty one.
+        (!parts.is_empty()).then(|| (parts.join("   "), DIM))
     } else {
         None
     };
@@ -220,6 +222,26 @@ mod tests {
         assert!(bare.info.is_none() && bare.bar.is_none());
         let big = frame(&view(Some(0.1)), &cfg, 2.0, false);
         assert_eq!(big.width, 2 * bare.width);
+    }
+
+    #[test]
+    fn no_empty_info_line() {
+        let nothing = DeltaView {
+            delta: None,
+            predicted: None,
+            reference: None,
+            final_delta: None,
+            new_best: false,
+        };
+        let cfg = DeltaOverlay {
+            show_reference: false,
+            ..DeltaOverlay::default()
+        };
+        let f = frame(&nothing, &cfg, 1.0, false);
+        assert_eq!(f.info, None);
+        // The size stays the same, so the overlay does not jump.
+        let shown = frame(&nothing, &DeltaOverlay::default(), 1.0, false);
+        assert_eq!((f.width, f.height), (shown.width, shown.height));
     }
 
     #[test]

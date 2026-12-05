@@ -117,7 +117,7 @@ pub fn run(opts: Options) -> Result<()> {
             .with_context(|| format!("cannot create event {name}"))?;
     }
     tl_win::overlay::use_per_monitor_dpi();
-    let mut log = AppLog::open(AppLog::default_path().with_file_name("overlay.log"));
+    let mut log = AppLog::open(AppLog::path_for("overlay"));
     log.line(&format!(
         "started {} (config {})",
         env!("CARGO_PKG_VERSION"),
