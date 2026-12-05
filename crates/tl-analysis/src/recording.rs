@@ -9,6 +9,7 @@ use anyhow::Result;
 use tl_format::{ChunkRef, Event, Header, Reader};
 
 use crate::channel::Channel;
+use crate::trim::TrimPlan;
 
 /// Channel index (into [`Recording::channels`]) and its value at every frame.
 pub type Columns = Vec<(usize, Vec<f32>)>;
@@ -30,6 +31,18 @@ pub trait GameDecoder: Sync {
     /// Open a recording of this game and decode the channels named in
     /// `preload` in the same pass (unknown names are skipped).
     fn open(&self, path: &Path, preload: &[String]) -> Result<(Recording, Columns)>;
+
+    /// Whether the game can remove unfinished runs from a recording (see
+    /// [`GameDecoder::trim_plan`]).
+    fn trims_runs(&self) -> bool {
+        false
+    }
+
+    /// Which parts of the recording hold finished runs. `None` keeps every
+    /// run; a file with no finished run is still deleted by [`crate::trim_file`].
+    fn trim_plan(&self, _rec: &Recording) -> Option<TrimPlan> {
+        None
+    }
 }
 
 /// One run: a stage attempt (rally) or a lap (circuit).

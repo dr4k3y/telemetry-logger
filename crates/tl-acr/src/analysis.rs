@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use tl_analysis::series::{interpolate, running_max};
 use tl_analysis::{
-    ChannelSource, Columns, GameDecoder, Preloader, Recording, Run, check_game, page_id,
+    ChannelSource, Columns, GameDecoder, Preloader, Recording, Run, TrimPlan, check_game, page_id,
 };
 use tl_format::{ChunkKind, Reader};
 
@@ -36,6 +36,35 @@ impl GameDecoder for AcrDecoder {
 
     fn open(&self, path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
         open(path, preload)
+    }
+
+    fn trims_runs(&self) -> bool {
+        true
+    }
+
+    /// Each finished run keeps its frames up to the next run's start. That
+    /// keeps the frames after the finish line (the stopped clock is how a
+    /// finish is detected) and drops the next run's restart sample.
+    fn trim_plan(&self, rec: &Recording) -> Option<TrimPlan> {
+        let keep = rec
+            .runs
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.finished)
+            .map(|(i, r)| {
+                let from = if i == 0 { f64::NEG_INFINITY } else { r.start };
+                let to = rec.runs.get(i + 1).map_or(f64::INFINITY, |n| n.start);
+                from..to
+            })
+            .collect();
+        let filtered_pages = [Page::Physics, Page::Graphics]
+            .iter()
+            .filter_map(|p| page_id(&rec.header, p.name(), p.size()).ok())
+            .collect();
+        Some(TrimPlan {
+            keep,
+            filtered_pages,
+        })
     }
 }
 
