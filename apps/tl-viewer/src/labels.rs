@@ -2,25 +2,20 @@
 
 use std::path::Path;
 
-use tl_analysis::{Channel, Run};
+use tl_analysis::{Channel, Run, fastest_finished};
 
 use crate::loading::Open;
 
 /// Recording and run index of the fastest finished run of all open recordings.
 pub(crate) fn fastest_run(opens: &[Open]) -> Option<(usize, usize)> {
-    opens
-        .iter()
-        .enumerate()
-        .flat_map(|(fi, o)| {
-            o.rec
-                .runs
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| r.finished)
-                .map(move |(i, r)| ((fi, i), r.stage_time))
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(k, _)| k)
+    let runs = opens.iter().enumerate().flat_map(|(fi, o)| {
+        o.rec
+            .runs
+            .iter()
+            .enumerate()
+            .map(move |(i, r)| ((fi, i), r))
+    });
+    fastest_finished(runs, |x| x.1).map(|(k, _)| k)
 }
 
 pub(crate) fn run_label(name: &str, run: &Run) -> String {

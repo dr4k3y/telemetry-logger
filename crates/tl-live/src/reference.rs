@@ -1,7 +1,7 @@
 //! Reference runs: time along the distance of a completed run.
 
 use tl_analysis::series::time_at_distance;
-use tl_analysis::{Recording, Run};
+use tl_analysis::{Recording, Run, fastest_finished};
 
 /// Samples closer than this along the distance are not kept.
 const MIN_STEP_M: f64 = 0.5;
@@ -80,11 +80,10 @@ impl RefLap {
 }
 
 /// The fastest run of `rec` that reached the finish line (or completed lap).
+/// Runs without a stage time are left out first: a run that never started
+/// its clock cannot be a reference.
 pub fn best_finished_run(rec: &Recording) -> Option<&Run> {
-    rec.runs
-        .iter()
-        .filter(|r| r.finished && r.stage_time > 0.0)
-        .min_by(|a, b| a.stage_time.total_cmp(&b.stage_time))
+    fastest_finished(rec.runs.iter().filter(|r| r.stage_time > 0.0), |r| *r)
 }
 
 #[cfg(test)]

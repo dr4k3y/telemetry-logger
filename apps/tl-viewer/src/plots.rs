@@ -3,7 +3,7 @@
 use eframe::egui::{self, Id};
 use egui_plot::{Line, Plot, PlotPoint, PlotPoints, PlotUi};
 use tl_analysis::series::{decimate, nearest_index, time_delta, time_delta_over_time};
-use tl_analysis::{Channel, Run};
+use tl_analysis::{Channel, Run, fastest_finished};
 
 use crate::labels::channel_label;
 use crate::{Shown, Viewer, XAxis, x_axis};
@@ -219,10 +219,7 @@ fn finish_plot(
 /// Index (in `runs`) of the run the time delta is measured against: the
 /// fastest finished run if any is shown, else the first shown run.
 pub(crate) fn delta_reference(runs: &[Shown<'_>]) -> Option<usize> {
-    runs.iter()
-        .enumerate()
-        .filter(|(_, s)| s.run.finished)
-        .min_by(|a, b| a.1.run.stage_time.total_cmp(&b.1.run.stage_time))
+    fastest_finished(runs.iter().enumerate(), |x| x.1.run)
         .map(|(i, _)| i)
         .or((!runs.is_empty()).then_some(0))
 }

@@ -8,7 +8,6 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use tl_live::{RefLap, RefSource, SavedRef, best_finished_run};
-use tl_win::ui::Waker;
 
 /// What to load.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,8 +36,8 @@ pub struct Loader {
 }
 
 impl Loader {
-    /// Start the thread; `waker` wakes the message loop when a result is ready.
-    pub fn start(waker: Waker) -> std::io::Result<Self> {
+    /// Start the thread; `wake` wakes the message loop when a result is ready.
+    pub fn start(wake: impl Fn() + Send + 'static) -> std::io::Result<Self> {
         let (tx, requests) = channel::<(u64, Request)>();
         let (results, rx) = channel();
         std::thread::Builder::new()
@@ -57,7 +56,7 @@ impl Loader {
                     if results.send((id, loaded)).is_err() {
                         return;
                     }
-                    waker.wake();
+                    wake();
                 }
             })?;
         Ok(Self {
@@ -162,8 +161,10 @@ impl Cache {
     }
 
     fn fastest_in(&mut self, dir: &Path, stage: &str) -> Loaded {
-        let mut files = Vec::new();
-        collect(dir, 1, &mut files);
+        let files: Vec<PathBuf> = tl_analysis::find_recordings(dir, 1)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
         let mut best: Option<(PathBuf, RefLap)> = None;
         let mut read = 0;
         for path in files {
@@ -205,19 +206,70 @@ impl Cache {
     }
 }
 
-/// `.tlr` files in `dir` and down to `depth` levels of subfolders.
-fn collect(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            if depth > 0 {
-                collect(&p, depth - 1, out);
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn newest_request_wins() {
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        let a = dir.join(format!("missing-a-{pid}.tlr"));
+        let b = dir.join(format!("missing-b-{pid}.tlr"));
+        let (wake_tx, wake_rx) = channel();
+        let mut loader = Loader::start(move || {
+            let _ = wake_tx.send(());
+        })
+        .unwrap();
+        loader.request(Request::File(a));
+        loader.request(Request::File(b));
+
+        // The first wake may belong to request a, which is then dropped.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let loaded = loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            wake_rx.recv_timeout(left).expect("no result for request b");
+            if let Some(loaded) = loader.try_recv() {
+                break loaded;
             }
-        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("tlr")) {
-            out.push(p);
-        }
+        };
+        assert!(loaded.note.contains("missing-b"), "{}", loaded.note);
+        assert!(!loaded.note.contains("missing-a"), "{}", loaded.note);
+    }
+
+    #[test]
+    fn cached_best_is_used_until_the_file_changes() {
+        let path =
+            std::env::temp_dir().join(format!("tl-overlay-cache-{}.tlr", std::process::id()));
+        std::fs::write(&path, b"not a recording").unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let lap = RefLap::from_samples([(0.0, 0.0), (10.0, 100.0)], 10.0).unwrap();
+        let mut cache = Cache::default();
+        cache.files.insert(
+            path.clone(),
+            (
+                meta.len(),
+                meta.modified().ok(),
+                Some(("stage".to_string(), lap.clone())),
+            ),
+        );
+        // The file is not a recording, so this only works from the cache.
+        assert_eq!(
+            cache.best_of(&path).unwrap(),
+            Some(("stage".to_string(), lap))
+        );
+
+        // A new size makes the entry stale: the file is read and fails.
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b" more")
+            .unwrap();
+        assert!(cache.best_of(&path).is_err());
+        let _ = std::fs::remove_file(&path);
     }
 }

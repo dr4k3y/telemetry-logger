@@ -5,7 +5,7 @@ use std::io::{self, BufWriter};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, SyncSender};
 
-use tl_format::{Event, Header, PageInfo, Writer};
+use tl_format::{EXTENSION, Event, Header, PageInfo, Writer};
 
 use crate::block::FrameBlock;
 use crate::output::{NameFields, OutputConfig, ResolvedDir, render_name, unique_path};
@@ -71,7 +71,7 @@ impl OpenFile {
                 track: meta(tl_format::meta::TRACK),
             },
         );
-        let final_path = unique_path(&resolved.dir, &name, "tlr");
+        let final_path = unique_path(&resolved.dir, &name, EXTENSION);
         let part_path = final_path.with_extension("tlr.part");
 
         let file = File::create_new(&part_path)?;

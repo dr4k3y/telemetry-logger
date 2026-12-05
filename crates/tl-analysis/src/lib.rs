@@ -12,6 +12,6 @@ pub mod units;
 pub use channel::{Channel, ValueKind};
 pub use decode::{Preloader, check_game, page_id};
 pub use recording::{
-    ChannelSource, Columns, FileInfo, GameDecoder, Recording, Run, column, frame_count, read_game,
-    read_info, stage_key_of,
+    ChannelSource, Columns, FileInfo, GameDecoder, Recording, Run, column, fastest_finished,
+    find_recordings, frame_count, read_game, read_info, stage_key_of,
 };
