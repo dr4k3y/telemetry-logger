@@ -103,10 +103,7 @@ impl Viewer {
             update::State::Failed(e) => {
                 if ui
                     .button(RichText::new(current).color(Color32::ORANGE))
-                    .on_hover_text(format!(
-                        "{e}
-Click to check again."
-                    ))
+                    .on_hover_text(format!("{e}\nClick to check again."))
                     .clicked()
                 {
                     self.updater.check(ui.ctx());
@@ -119,8 +116,7 @@ Click to check again."
                 if ui
                     .add(egui::Button::new(text).fill(Color32::from_rgb(0x3c, 0xc8, 0x6e)))
                     .on_hover_text(format!(
-                        "Download {} and install it (the viewer and the logger are closed                          and started again; settings and recordings are kept).
-{}",
+                        "Download {} and install it (the viewer and the logger are closed and started again; settings and recordings are kept).\n{}",
                         r.asset, r.url
                     ))
                     .clicked()
@@ -142,6 +138,15 @@ Click to check again."
     }
 
     pub(crate) fn side_panel(&mut self, ui: &mut egui::Ui) {
+        self.recordings_list(ui);
+        ui.separator();
+        self.runs_list(ui);
+        ui.separator();
+        self.channels_tree(ui);
+    }
+
+    /// Folder buttons, game selector and the list of recordings.
+    fn recordings_list(&mut self, ui: &mut egui::Ui) {
         ui.heading("Recordings");
         ui.horizontal(|ui| {
             if ui.button("Folder...").clicked()
@@ -225,8 +230,10 @@ Click to check again."
         if let Some(p) = reference {
             self.settings_window.open_overlay_reference(p);
         }
+    }
 
-        ui.separator();
+    /// Runs of the open recordings: check boxes, colours and the fastest run.
+    fn runs_list(&mut self, ui: &mut egui::Ui) {
         let noun = self.run_noun;
         ui.heading(format!("{noun}s"));
         if self.opens.is_empty() {
@@ -291,37 +298,31 @@ Click to check again."
                 "Use + next to a recording of the same stage to compare runs from several files.",
             );
         }
+    }
 
-        ui.separator();
+    /// Channel filter and the channels, grouped by field.
+    fn channels_tree(&mut self, ui: &mut egui::Ui) {
         ui.heading("Channels");
         ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("filter"));
-        let filter = self.filter.to_lowercase();
         egui::ScrollArea::vertical()
             .id_salt("channels")
             .show(ui, |ui| {
-                let mut i = 0;
-                while i < self.catalog.len() {
-                    let field = self.catalog[i].group;
-                    let end = i + self.catalog[i..]
-                        .iter()
-                        .take_while(|c| c.group == field)
-                        .count();
-                    let group: Vec<usize> = (i..end)
-                        .filter(|&k| filter.is_empty() || self.catalog[k].name.contains(&filter))
-                        .collect();
-                    if group.len() == 1 && end - i == 1 {
-                        channel_checkbox(ui, &mut self.channels, &self.catalog[i]);
-                    } else if !group.is_empty() {
+                for (field, group) in group_channels(&self.catalog, &self.filter) {
+                    // A field with one channel is shown without a header.
+                    if let &[k] = group.as_slice()
+                        && alone(&self.catalog, k)
+                    {
+                        channel_checkbox(ui, &mut self.channels, &self.catalog[k]);
+                    } else {
                         egui::CollapsingHeader::new(field)
                             .id_salt(field)
-                            .default_open(!filter.is_empty())
+                            .default_open(!self.filter.is_empty())
                             .show(ui, |ui| {
                                 for k in group {
                                     channel_checkbox(ui, &mut self.channels, &self.catalog[k]);
                                 }
                             });
                     }
-                    i = end;
                 }
             });
     }
@@ -366,6 +367,35 @@ Click to check again."
             values_or_help(ui, &runs, axis, hover_x, &self.channels, &self.catalog);
         });
     }
+}
+
+/// Channels of `catalog` grouped by field, in catalog order. Each entry holds
+/// the indices of the channels that match `filter` (case-insensitive; an
+/// empty filter matches all). Fields without a match are left out.
+fn group_channels(catalog: &[Channel], filter: &str) -> Vec<(&'static str, Vec<usize>)> {
+    let filter = filter.to_lowercase();
+    let mut groups = Vec::new();
+    let mut i = 0;
+    while i < catalog.len() {
+        let field = catalog[i].group;
+        let end = i + catalog[i..].iter().take_while(|c| c.group == field).count();
+        let group: Vec<usize> = (i..end)
+            .filter(|&k| filter.is_empty() || catalog[k].name.to_lowercase().contains(&filter))
+            .collect();
+        if !group.is_empty() {
+            groups.push((field, group));
+        }
+        i = end;
+    }
+    groups
+}
+
+/// True if channel `k` is the only channel of its field in `catalog`.
+fn alone(catalog: &[Channel], k: usize) -> bool {
+    let field = catalog[k].group;
+    let before = k > 0 && catalog[k - 1].group == field;
+    let after = catalog.get(k + 1).is_some_and(|c| c.group == field);
+    !before && !after
 }
 
 pub(crate) fn values_or_help(
@@ -431,4 +461,43 @@ pub(crate) fn cursor_values(
             ui.end_row();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::group_channels;
+    use tl_analysis::{Channel, ValueKind};
+
+    fn channel(group: &'static str, name: &str) -> Channel {
+        Channel {
+            page: "p",
+            group,
+            name: name.into(),
+            offset: 0,
+            kind: ValueKind::F32,
+            unit: "",
+            scale: 1.0,
+            add: 0.0,
+        }
+    }
+
+    #[test]
+    fn channels_are_grouped_by_field_and_filtered() {
+        let catalog = [
+            channel("a", "x"),
+            channel("b", "y1"),
+            channel("b", "Y2"),
+            channel("c", "Zed"),
+        ];
+        assert_eq!(
+            group_channels(&catalog, ""),
+            vec![("a", vec![0]), ("b", vec![1, 2]), ("c", vec![3])]
+        );
+        assert_eq!(group_channels(&catalog, "y"), vec![("b", vec![1, 2])]);
+        // The name "Y2" matches a lower case filter and an upper case one.
+        assert_eq!(group_channels(&catalog, "y2"), vec![("b", vec![2])]);
+        assert_eq!(group_channels(&catalog, "Y2"), vec![("b", vec![2])]);
+        assert_eq!(group_channels(&catalog, "zed"), vec![("c", vec![3])]);
+        assert!(group_channels(&catalog, "nothing").is_empty());
+    }
 }

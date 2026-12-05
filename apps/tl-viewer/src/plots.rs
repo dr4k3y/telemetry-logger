@@ -2,8 +2,8 @@
 
 use eframe::egui::{self, Id};
 use egui_plot::{Line, Plot, PlotPoint, PlotPoints, PlotUi};
-use tl_analysis::Run;
 use tl_analysis::series::{decimate, nearest_index, time_delta, time_delta_over_time};
+use tl_analysis::{Channel, Run};
 
 use crate::labels::channel_label;
 use crate::{Shown, Viewer, XAxis, x_axis};
@@ -33,60 +33,16 @@ impl Viewer {
         if reset {
             ui.ctx().request_repaint();
         }
-        // Same x range for every plot when showing everything (initially, after a
-        // reset or double click): otherwise each plot would fit its own data.
-        let full_x = runs
-            .iter()
-            .filter_map(|r| {
-                let xs = x_axis(r.run, axis);
-                Some((*xs.first()?, *xs.last()?))
-            })
-            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
 
         let link = Id::unique("x-link");
         egui::ScrollArea::vertical()
             .id_salt("plots")
             .show(ui, |ui| {
                 // Time lost (+) or gained (-) against the first shown run.
-                let reference = delta_reference(&runs);
-                let others: Vec<&Shown<'_>> = runs
-                    .iter()
-                    .enumerate()
-                    .filter(|&(i, _)| Some(i) != reference)
-                    .map(|(_, s)| s)
-                    .collect();
-                if let Some(reference) = reference.map(|i| &runs[i])
-                    && !others.is_empty()
+                if let Some(reference) = delta_reference(&runs)
+                    && runs.len() > 1
                 {
-                    let resp = linked_plot("delta", link, reset)
-                        .y_axis_label(format!("Δt vs {} [s]", reference.name))
-                        .show(ui, |pu| {
-                            let mut range = None;
-                            for s in others {
-                                let (reference, run) = (reference.run, s.run);
-                                let (r, o) = (
-                                    (&reference.x_dist[..], &reference.x_time[..]),
-                                    (&run.x_dist[..], &run.x_time[..]),
-                                );
-                                let pts = match axis {
-                                    XAxis::Distance => time_delta(r, o, DELTA_STEP_M),
-                                    XAxis::Time => time_delta_over_time(r, o, DELTA_STEP_S),
-                                };
-                                range = pts.iter().fold(range, |r, p| {
-                                    let y = p[1] as f32;
-                                    Some(
-                                        r.map_or((y, y), |(a, b): (f32, f32)| (a.min(y), b.max(y))),
-                                    )
-                                });
-                                pu.line(
-                                    Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color),
-                                );
-                            }
-                            finish_plot(pu, range, full_x)
-                        });
-                    if resp.response.hovered() {
-                        hover = resp.inner;
-                    }
+                    hover = delta_plot(ui, &runs, reference, axis, link, reset);
                 }
                 for name in &self.channels {
                     let Some(ci) = self.catalog.iter().position(|c| &c.name == name) else {
@@ -104,42 +60,9 @@ impl Viewer {
                         });
                         continue;
                     }
-                    let label = channel_label(ch);
-                    // Whole-run value range of the shown runs: zooming and
-                    // panning never change the y axis.
-                    let range = runs
-                        .iter()
-                        .filter_map(|s| s.open.ranges.get(&ci).map(|r| r[s.run.index]))
-                        .filter(|(a, b)| a <= b)
-                        .reduce(|x, y| (x.0.min(y.0), x.1.max(y.1)));
-                    let resp = linked_plot(("channel", ci), link, reset)
-                        .y_axis_label(label)
-                        .show(ui, |pu| {
-                            let b = pu.plot_bounds();
-                            let (lo, hi) = if pu.auto_bounds().x || b.width() <= 0.0 {
-                                (f64::NEG_INFINITY, f64::INFINITY)
-                            } else {
-                                (b.min()[0], b.max()[0])
-                            };
-                            let buckets = pu.response().rect.width().max(100.0) as usize;
-                            for s in &runs {
-                                let Some(values) = s.open.data.get(&ci) else {
-                                    continue;
-                                };
-                                let xs = x_axis(s.run, axis);
-                                let ys = &values[s.run.frames.clone()];
-                                let pts = decimate(xs, ys, lo, hi, buckets);
-                                pu.line(
-                                    Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color),
-                                );
-                            }
-                            finish_plot(pu, range, full_x)
-                        });
-                    let b = resp.transform.bounds();
-                    view = Some((b.min()[0], b.max()[0]));
-                    if resp.response.hovered() {
-                        hover = resp.inner.or(hover);
-                    }
+                    let (hovered_x, bounds) = channel_plot(ui, &runs, ci, ch, axis, link, reset);
+                    view = Some(bounds);
+                    hover = hovered_x.or(hover);
                 }
             });
         if hover.is_some() || !ui.ctx().is_pointer_over_egui() {
@@ -149,6 +72,117 @@ impl Viewer {
             self.view_x = view;
         }
     }
+}
+
+/// Time delta of every shown run against the run at index `reference`.
+/// Returns the cursor x if the plot is hovered.
+fn delta_plot(
+    ui: &mut egui::Ui,
+    runs: &[Shown<'_>],
+    reference_index: usize,
+    axis: XAxis,
+    link: Id,
+    reset: bool,
+) -> Option<f64> {
+    let reference = &runs[reference_index];
+    let full_x = full_x_range(runs, axis);
+    let resp = linked_plot("delta", link, reset)
+        .y_axis_label(format!("Δt vs {} [s]", reference.name))
+        .show(ui, |pu| {
+            let mut range = None;
+            for (_, s) in runs
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != reference_index)
+            {
+                let (reference, run) = (reference.run, s.run);
+                let (r, o) = (
+                    (&reference.x_dist[..], &reference.x_time[..]),
+                    (&run.x_dist[..], &run.x_time[..]),
+                );
+                let pts = match axis {
+                    XAxis::Distance => time_delta(r, o, DELTA_STEP_M),
+                    XAxis::Time => time_delta_over_time(r, o, DELTA_STEP_S),
+                };
+                range = pts.iter().fold(range, |r, p| {
+                    let y = p[1] as f32;
+                    merge_range(r, y, y)
+                });
+                pu.line(Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color));
+            }
+            finish_plot(pu, range, full_x)
+        });
+    if resp.response.hovered() {
+        resp.inner
+    } else {
+        None
+    }
+}
+
+/// Plot of channel `ci` (`ch`) for every shown run. Returns the cursor x if
+/// the plot is hovered, and the visible x range.
+fn channel_plot(
+    ui: &mut egui::Ui,
+    runs: &[Shown<'_>],
+    ci: usize,
+    ch: &Channel,
+    axis: XAxis,
+    link: Id,
+    reset: bool,
+) -> (Option<f64>, (f64, f64)) {
+    let full_x = full_x_range(runs, axis);
+    // Whole-run value range of the shown runs: zooming and
+    // panning never change the y axis.
+    let range = runs
+        .iter()
+        .filter_map(|s| s.open.ranges.get(&ci).map(|r| r[s.run.index]))
+        .filter(|(a, b)| a <= b)
+        .fold(None, |r, (a, b)| merge_range(r, a, b));
+    let resp = linked_plot(("channel", ci), link, reset)
+        .y_axis_label(channel_label(ch))
+        .show(ui, |pu| {
+            let b = pu.plot_bounds();
+            let (lo, hi) = if pu.auto_bounds().x || b.width() <= 0.0 {
+                (f64::NEG_INFINITY, f64::INFINITY)
+            } else {
+                (b.min()[0], b.max()[0])
+            };
+            let buckets = pu.response().rect.width().max(100.0) as usize;
+            for s in runs {
+                let Some(values) = s.open.data.get(&ci) else {
+                    continue;
+                };
+                let xs = x_axis(s.run, axis);
+                let ys = &values[s.run.frames.clone()];
+                let pts = decimate(xs, ys, lo, hi, buckets);
+                pu.line(Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color));
+            }
+            finish_plot(pu, range, full_x)
+        });
+    let b = resp.transform.bounds();
+    let hover = if resp.response.hovered() {
+        resp.inner
+    } else {
+        None
+    };
+    (hover, (b.min()[0], b.max()[0]))
+}
+
+/// x range covering every shown run. Every plot uses it while auto-bounded
+/// (initially, after a reset or double click), so they do not each fit their
+/// own data.
+fn full_x_range(runs: &[Shown<'_>], axis: XAxis) -> Option<(f64, f64)> {
+    runs.iter()
+        .filter_map(|r| {
+            let xs = x_axis(r.run, axis);
+            Some((*xs.first()?, *xs.last()?))
+        })
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+}
+
+/// Widens the y range `acc` to cover `lo..=hi`. `None` starts a new range.
+fn merge_range(acc: Option<(f32, f32)>, lo: f32, hi: f32) -> Option<(f32, f32)> {
+    Some(acc.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))))
 }
 
 /// A plot of the stack: fixed height, x axis and cursor linked to the other
