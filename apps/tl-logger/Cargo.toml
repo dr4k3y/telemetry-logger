@@ -18,12 +18,10 @@ path = "src/bin/cli.rs"
 anyhow.workspace = true
 clap.workspace = true
 ctrlc.workspace = true
-dirs.workspace = true
-serde.workspace = true
 tl-games.workspace = true
 tl-capture.workspace = true
+tl-settings.workspace = true
 tl-win.workspace = true
-toml.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 tray-icon.workspace = true

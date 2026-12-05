@@ -20,6 +20,9 @@ const SHARED_CRATES: &[&str] = &[
 ];
 /// Apps allowed to use a game crate directly (developer tools for that game).
 const GAME_TOOLS: &[&str] = &["tl-dev"];
+/// Registry crates: they list or wrap the games, so they may use game crates
+/// through `tl-games`.
+const REGISTRY_CRATES: &[&str] = &["tl-games", "tl-settings"];
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -82,8 +85,8 @@ fn games_stay_independent() {
         } else if GAME_CRATES.contains(&name.as_str()) {
             assert!(games.is_empty(), "game crate {name} depends on {games:?}");
         } else {
-            assert_eq!(
-                name, "tl-games",
+            assert!(
+                REGISTRY_CRATES.contains(&name.as_str()),
                 "unexpected crate {name}: classify it here"
             );
         }

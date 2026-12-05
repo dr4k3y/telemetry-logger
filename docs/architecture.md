@@ -5,7 +5,7 @@ Every game lives in its own crate. A change for one game (layout fixes, polling,
 ```text
 apps:            tl-logger ──starts──> tl-overlay      tl-viewer       tl-dev (ACR tools)
                      \                    |             /                |
-registry:              tl-games  (list of games)                        |
+registry:              tl-games  (list of games)   tl-settings  (settings) |
                      /     |      \                                      |
 game crates:     tl-acr   tl-lmu   ...   <-------------------------------+
                     |      |
@@ -18,7 +18,7 @@ shared crates:   tl-capture   tl-analysis   tl-live   tl-format   tl-win
 |---|---|---|
 | Shared (`tl-win`, `tl-format`, `tl-capture`, `tl-analysis`, `tl-live`) | other shared crates | any game crate |
 | Game (`tl-acr`, ...) | shared crates | other game crates |
-| Registry (`tl-games`) | shared and game crates | apps |
+| Registry (`tl-games`, `tl-settings`) | shared and game crates | apps |
 | Apps (`tl-logger`, `tl-viewer`, `tl-overlay`) | shared crates, `tl-games` | game crates directly |
 
 `crates/tl-games/tests/architecture.rs` checks these rules from the `Cargo.toml` files, so `cargo test` fails when they are broken. `tl-dev` is the one exception: it holds ACR diagnostics and uses `tl-acr` directly.
@@ -44,7 +44,8 @@ The overlay is its own program (`apps/tl-overlay`), started and stopped by the l
 |---|---|---|
 | Live timing, reference runs, delta against the fastest known run (`DeltaTracker`) | `crates/tl-live` | yes, tested without Windows |
 | Click-through topmost window, GDI canvas, monitors, edit mode (dragging) | `crates/tl-win/src/overlay.rs` | yes |
-| Settings (`[overlays.<name>]`), placement maths, process control | `apps/tl-logger/src/overlay_config.rs`, `overlay_process.rs` | yes |
+| Settings (`[overlays.<name>]`), placement maths | `crates/tl-settings/src/overlay_config.rs` | yes |
+| Process control | `apps/tl-logger/src/overlay_process.rs` | yes |
 | Widgets (what is drawn), message loop, loading references in the background | `apps/tl-overlay` | yes |
 | Settings UI (Overlays tab) | `apps/tl-viewer/src/overlays_tab.rs` | yes |
 

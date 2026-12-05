@@ -4,7 +4,7 @@
 //! exits by itself, the logger is told and starts it again
 //! ([`RestartPolicy`]).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -12,15 +12,11 @@ use anyhow::{Context, Result};
 use tl_win::ProcessWatch;
 use tl_win::ui::NamedEvent;
 
-use crate::{OVERLAY_EXE, OVERLAY_EXIT_ALREADY_RUNNING, OVERLAY_QUIT_EVENT, sibling_exe};
+use crate::{OVERLAY_EXIT_ALREADY_RUNNING, OVERLAY_QUIT_EVENT};
+pub use tl_settings::overlay_exe;
 
 /// How long the overlay gets to exit after being asked.
 const QUIT_WAIT: Duration = Duration::from_secs(2);
-
-/// `tl-overlay.exe` next to the running program, if installed.
-pub fn overlay_exe() -> Option<PathBuf> {
-    sibling_exe(OVERLAY_EXE)
-}
 
 /// A running overlay started by this process.
 pub struct OverlayProcess {
