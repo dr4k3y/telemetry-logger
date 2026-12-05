@@ -153,25 +153,23 @@ impl OverlaysTab {
                     m.rect.height()
                 )
             };
-            let current = self
-                .monitors
-                .get(d.monitor)
-                .map_or(format!("{} (not connected)", d.monitor + 1), |m| {
-                    label(d.monitor, m)
-                });
+            let current = self.monitors.get(d.placement.monitor).map_or(
+                format!("{} (not connected)", d.placement.monitor + 1),
+                |m| label(d.placement.monitor, m),
+            );
             egui::ComboBox::from_id_salt("overlay_monitor")
                 .selected_text(current)
                 .show_ui(ui, |ui| {
                     for (i, m) in self.monitors.iter().enumerate() {
-                        ui.selectable_value(&mut d.monitor, i, label(i, m));
+                        ui.selectable_value(&mut d.placement.monitor, i, label(i, m));
                     }
                 });
             ui.end_row();
 
             ui.label("Position");
             ui.horizontal(|ui| {
-                let mut x = d.x * 100.0;
-                let mut y = d.y * 100.0;
+                let mut x = d.placement.x * 100.0;
+                let mut y = d.placement.y * 100.0;
                 ui.add(
                     egui::DragValue::new(&mut x)
                         .range(0.0..=100.0)
@@ -186,8 +184,8 @@ impl OverlaysTab {
                         .prefix("Y ")
                         .suffix(" %"),
                 );
-                d.x = x / 100.0;
-                d.y = y / 100.0;
+                d.placement.x = x / 100.0;
+                d.placement.y = y / 100.0;
             });
             ui.end_row();
 
@@ -202,8 +200,8 @@ impl OverlaysTab {
                     ("Bottom right", 1.0, 1.0),
                 ] {
                     if ui.small_button(text).clicked() {
-                        d.x = x;
-                        d.y = y;
+                        d.placement.x = x;
+                        d.placement.y = y;
                     }
                 }
             });
@@ -215,7 +213,7 @@ impl OverlaysTab {
 
             ui.label("Size");
             ui.add(
-                egui::Slider::new(&mut d.scale, SCALE_RANGE)
+                egui::Slider::new(&mut d.placement.scale, SCALE_RANGE)
                     .step_by(0.05)
                     .suffix("x"),
             );
@@ -276,10 +274,7 @@ impl OverlaysTab {
         self.editing = Some(Instant::now());
         if let Ok(c) = Config::load(path) {
             let saved = c.overlays.delta;
-            d.monitor = saved.monitor;
-            d.x = saved.x;
-            d.y = saved.y;
-            d.scale = saved.scale;
+            d.placement = saved.placement;
         }
     }
 
@@ -360,7 +355,7 @@ impl OverlaysTab {
     fn thumbnail(&mut self, ui: &mut egui::Ui, d: &mut DeltaOverlay) {
         let Some(m) = self
             .monitors
-            .get(d.monitor)
+            .get(d.placement.monitor)
             .or(self.monitors.first())
             .copied()
         else {
@@ -368,9 +363,7 @@ impl OverlaysTab {
             return;
         };
         let area = (0, 0, m.rect.width(), m.rect.height());
-        let (uw, uh) = d.size_units();
-        let px = d.scale * m.dpi as f32 / 96.0;
-        let size = ((uw * px).round() as i32, (uh * px).round() as i32);
+        let size = d.size_px(m.dpi);
         let k = THUMB_WIDTH / m.rect.width().max(1) as f32;
         let thumb = egui::vec2(THUMB_WIDTH, m.rect.height() as f32 * k);
         let (resp, painter) = ui.allocate_painter(thumb, Sense::drag());
@@ -382,7 +375,7 @@ impl OverlaysTab {
             Stroke::new(1.0, Color32::from_gray(90)),
             StrokeKind::Inside,
         );
-        let (x, y) = place(area, size, d.x, d.y);
+        let (x, y) = place(area, size, d.placement.x, d.placement.y);
         let mut r = egui::Rect::from_min_size(
             screen.min + egui::vec2(x as f32 * k, y as f32 * k),
             egui::vec2(size.0 as f32 * k, size.1 as f32 * k),
@@ -391,8 +384,8 @@ impl OverlaysTab {
             r = r.translate(resp.drag_delta());
             let pos = ((r.min.x - screen.min.x) / k, (r.min.y - screen.min.y) / k);
             let (fx, fy) = fractions(area, size, (pos.0.round() as i32, pos.1.round() as i32));
-            d.x = fx;
-            d.y = fy;
+            d.placement.x = fx;
+            d.placement.y = fy;
         }
         painter.rect_filled(r, 2.0, Color32::from_rgb(0x3c, 0xc8, 0x6e));
         resp.on_hover_text("Drag the green box to move the overlay on this monitor");

@@ -299,16 +299,17 @@ impl App {
                     .unwrap_or(0);
                 let Some(m) = all.get(index) else { return };
                 let (fx, fy) = fractions(area(m), size, (x, y));
-                self.cfg.monitor = index;
-                self.cfg.x = fx;
-                self.cfg.y = fy;
+                self.cfg.placement.monitor = index;
+                self.cfg.placement.x = fx;
+                self.cfg.placement.y = fy;
                 self.save_placement();
             }
             WindowEvent::Scale(step) => {
-                self.cfg.scale = (self.cfg.scale + step as f32 * SCALE_STEP).clamp(
-                    *tl_settings::overlay_config::SCALE_RANGE.start(),
-                    *tl_settings::overlay_config::SCALE_RANGE.end(),
-                );
+                self.cfg.placement.scale = (self.cfg.placement.scale + step as f32 * SCALE_STEP)
+                    .clamp(
+                        *tl_settings::overlay_config::SCALE_RANGE.start(),
+                        *tl_settings::overlay_config::SCALE_RANGE.end(),
+                    );
                 self.save_placement();
             }
             WindowEvent::Done => self.set_edit(false),
@@ -317,13 +318,9 @@ impl App {
     }
 
     fn save_placement(&mut self) {
-        let c = &self.cfg;
         match tl_settings::overlay_config::save_delta_placement(
             &self.opts.config,
-            c.monitor,
-            c.x,
-            c.y,
-            c.scale,
+            self.cfg.placement,
         ) {
             Ok(()) => {
                 // The logger reloads too, and starts the overlay if this one
@@ -358,17 +355,17 @@ impl App {
         }
         let monitor = self
             .monitors
-            .get(self.cfg.monitor)
+            .get(self.cfg.placement.monitor)
             .or_else(|| self.monitors.first())
             .copied()
             .unwrap_or(FALLBACK_MONITOR);
-        let unit = self.cfg.scale * monitor.dpi as f32 / 96.0;
+        let unit = self.cfg.unit_px(monitor.dpi);
         let frame = delta::frame(&view, &self.cfg, unit, self.edit);
         let (x, y) = place(
             area(&monitor),
             (frame.width, frame.height),
-            self.cfg.x,
-            self.cfg.y,
+            self.cfg.placement.x,
+            self.cfg.placement.y,
         );
         let same_place = |f: &DeltaFrame, sx: i32, sy: i32| {
             (sx, sy) == (x, y) && f.width == frame.width && f.height == frame.height

@@ -43,6 +43,31 @@ pub enum ReferenceMode {
     Folder,
 }
 
+/// Where the overlay is and how big.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Placement {
+    /// Monitor (0 = primary, then from left to right).
+    pub monitor: usize,
+    /// Position as a fraction of the room left on the monitor: 0 = left
+    /// (top) edge, 1 = right (bottom) edge, 0.5 = centred. Survives a change
+    /// of resolution and keeps the overlay on screen.
+    pub x: f64,
+    pub y: f64,
+    pub scale: f32,
+}
+
+impl Default for Placement {
+    fn default() -> Self {
+        Self {
+            monitor: 0,
+            x: 0.5,
+            y: 0.08,
+            scale: 1.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DeltaOverlay {
@@ -60,14 +85,9 @@ pub struct DeltaOverlay {
     pub show_predicted: bool,
     /// Result after the finish line, until the next run is under way.
     pub show_final: bool,
-    /// Monitor (0 = primary, then from left to right).
-    pub monitor: usize,
-    /// Position as a fraction of the room left on the monitor: 0 = left
-    /// (top) edge, 1 = right (bottom) edge, 0.5 = centred. Survives a change
-    /// of resolution and keeps the overlay on screen.
-    pub x: f64,
-    pub y: f64,
-    pub scale: f32,
+    /// Keys stay at the top level of `[overlays.delta]`.
+    #[serde(flatten)]
+    pub placement: Placement,
     pub opacity: f32,
 }
 
@@ -82,10 +102,7 @@ impl Default for DeltaOverlay {
             show_reference: true,
             show_predicted: true,
             show_final: true,
-            monitor: 0,
-            x: 0.5,
-            y: 0.08,
-            scale: 1.0,
+            placement: Placement::default(),
             opacity: 0.85,
         }
     }
@@ -121,14 +138,30 @@ impl DeltaOverlay {
         (WIDTH, h)
     }
 
+    /// Pixels per design unit on a monitor with `dpi`.
+    pub fn unit_px(&self, dpi: u32) -> f32 {
+        self.placement.scale * dpi as f32 / 96.0
+    }
+
+    /// Size in pixels on a monitor with `dpi`.
+    pub fn size_px(&self, dpi: u32) -> (i32, i32) {
+        let (uw, uh) = self.size_units();
+        let unit = self.unit_px(dpi);
+        ((uw * unit).round() as i32, (uh * unit).round() as i32)
+    }
+
     /// The settings with every value in its allowed range.
     pub fn clamped(&self) -> Self {
         let d = Self::default();
+        let p = Placement::default();
         Self {
             bar_range_s: clamp_or(self.bar_range_s, BAR_RANGE_S, d.bar_range_s),
-            x: clamp_or(self.x, 0.0..=1.0, d.x),
-            y: clamp_or(self.y, 0.0..=1.0, d.y),
-            scale: clamp_or(self.scale, SCALE_RANGE, d.scale),
+            placement: Placement {
+                x: clamp_or(self.placement.x, 0.0..=1.0, p.x),
+                y: clamp_or(self.placement.y, 0.0..=1.0, p.y),
+                scale: clamp_or(self.placement.scale, SCALE_RANGE, p.scale),
+                ..self.placement
+            },
             opacity: clamp_or(self.opacity, OPACITY_RANGE, d.opacity),
             ..self.clone()
         }
@@ -181,14 +214,8 @@ pub fn fractions(area: Area, size: (i32, i32), pos: (i32, i32)) -> (f64, f64) {
 
 /// Store a new position and size of the delta overlay in the settings file,
 /// changing nothing else (the viewer may have saved other settings).
-pub fn save_delta_placement(path: &Path, monitor: usize, x: f64, y: f64, scale: f32) -> Result<()> {
-    Config::edit(path, |c| {
-        let d = &mut c.overlays.delta;
-        d.monitor = monitor;
-        d.x = x;
-        d.y = y;
-        d.scale = scale;
-    })
+pub fn save_delta_placement(path: &Path, placement: Placement) -> Result<()> {
+    Config::edit(path, |c| c.overlays.delta.placement = placement)
 }
 
 #[cfg(test)]
@@ -214,16 +241,19 @@ mod tests {
     #[test]
     fn values_are_clamped() {
         let d = DeltaOverlay {
-            scale: 100.0,
+            placement: Placement {
+                scale: 100.0,
+                x: -1.0,
+                ..Placement::default()
+            },
             opacity: f32::NAN,
-            x: -1.0,
             bar_range_s: 0.0,
             ..DeltaOverlay::default()
         }
         .clamped();
-        assert_eq!(d.scale, 3.0);
+        assert_eq!(d.placement.scale, 3.0);
         assert_eq!(d.opacity, 0.85);
-        assert_eq!(d.x, 0.0);
+        assert_eq!(d.placement.x, 0.0);
         assert_eq!(d.bar_range_s, 0.2);
     }
 
@@ -237,7 +267,7 @@ mod tests {
         assert!(d.enabled);
         assert_eq!(d.reference, ReferenceMode::File);
         assert_eq!(d.reference_file.as_deref(), Some(Path::new(r"C:\a.tlr")));
-        assert_eq!(d.scale, 1.0);
+        assert_eq!(d.placement, Placement::default());
         let text = toml::to_string_pretty(&c).unwrap();
         assert!(text.contains("[overlays.delta]"), "{text}");
         let back: Config = toml::from_str(&text).unwrap();
@@ -253,19 +283,84 @@ mod tests {
         c.capture.zstd_level = 4;
         c.overlays.delta.enabled = true;
         c.save(&path).unwrap();
-        save_delta_placement(&path, 1, 0.2, 0.9, 1.5).unwrap();
+        let placement = Placement {
+            monitor: 1,
+            x: 0.2,
+            y: 0.9,
+            scale: 1.5,
+        };
+        save_delta_placement(&path, placement).unwrap();
         let back = Config::load(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(back.capture.zstd_level, 4);
         assert!(back.overlays.delta.enabled);
+        assert_eq!(back.overlays.delta.placement, placement);
+    }
+
+    #[test]
+    fn old_config_text_loads() {
+        let c: Config = toml::from_str(
+            "[overlays.delta]
+enabled = true
+monitor = 1
+x = 0.25
+y = 1
+scale = 1.5
+opacity = 0.7
+",
+        )
+        .unwrap();
+        let d = &c.overlays.delta;
+        assert!(d.enabled);
+        assert_eq!(d.placement.monitor, 1);
+        assert_eq!(d.placement.x, 0.25);
+        assert_eq!(d.placement.y, 1.0);
+        assert_eq!(d.placement.scale, 1.5);
+        assert_eq!(d.opacity, 0.7);
+    }
+
+    #[test]
+    fn missing_placement_keys_give_defaults() {
+        let c: Config = toml::from_str(
+            "[overlays.delta]
+enabled = true
+",
+        )
+        .unwrap();
+        assert_eq!(c.overlays.delta.placement, Placement::default());
+        assert_eq!(Placement::default().monitor, 0);
+        assert_eq!(Placement::default().x, 0.5);
+        assert_eq!(Placement::default().y, 0.08);
+        assert_eq!(Placement::default().scale, 1.0);
+    }
+
+    #[test]
+    fn placement_keys_stay_at_the_top_level_in_order() {
+        let text = toml::to_string(&DeltaOverlay::default()).unwrap();
+        assert!(!text.contains("[placement]"), "{text}");
+        for line in ["monitor = 0", "x = 0.5", "y = 0.08", "scale = 1.0"] {
+            assert!(text.lines().any(|l| l == line), "{line} missing in {text}");
+        }
+        let at = |key: &str| text.find(key).unwrap_or_else(|| panic!("{key} missing"));
+        assert!(at("monitor = ") < at("opacity = "), "{text}");
+    }
+
+    #[test]
+    fn size_in_pixels_follows_scale_and_dpi() {
+        let d = DeltaOverlay::default();
+        let (uw, uh) = d.size_units();
+        assert_eq!(d.size_px(96), ((uw) as i32, (uh) as i32));
+        let big = DeltaOverlay {
+            placement: Placement {
+                scale: 2.0,
+                ..Placement::default()
+            },
+            ..DeltaOverlay::default()
+        };
         assert_eq!(
-            (
-                back.overlays.delta.monitor,
-                back.overlays.delta.x,
-                back.overlays.delta.y
-            ),
-            (1, 0.2, 0.9)
+            big.size_px(144),
+            (((uw * 3.0).round()) as i32, ((uh * 3.0).round()) as i32)
         );
-        assert_eq!(back.overlays.delta.scale, 1.5);
+        assert_eq!(big.unit_px(144), 3.0);
     }
 }
