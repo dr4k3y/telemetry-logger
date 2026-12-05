@@ -166,7 +166,7 @@ pub struct CopyOutcome {
 
 impl Drop for SharedMapping {
     fn drop(&mut self) {
-        // Only unmap here. The `handle` field is closed after this runs.
+        // Only unmap here. The `_handle` field is closed after this runs.
         // SAFETY: the view was created in `open_read` and is unmapped exactly once.
         unsafe {
             UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
@@ -271,7 +271,7 @@ impl OwnedMapping {
 
 impl Drop for OwnedMapping {
     fn drop(&mut self) {
-        // Only unmap here. The `handle` field is closed after this runs.
+        // Only unmap here. The `_handle` field is closed after this runs.
         // SAFETY: the view was created in `create` and is unmapped exactly once.
         unsafe {
             UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
