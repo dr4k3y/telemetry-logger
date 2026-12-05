@@ -4,10 +4,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use tl_analysis::series::{interpolate, running_max};
-use tl_analysis::{ChannelSource, Columns, GameDecoder, Recording, Run, column, frame_count};
-use tl_format::{ChunkKind, ChunkRef, Reader};
+use tl_analysis::{
+    ChannelSource, Columns, GameDecoder, Preloader, Recording, Run, check_game, page_id,
+};
+use tl_format::{ChunkKind, Reader};
 
 use crate::runs::{GfxSample, parse_clock_units, split_runs};
 use crate::{GAME_ID, Graphics, LAYOUT, Page, page_channels, utf16_units};
@@ -48,53 +50,13 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
     let mut r =
         Reader::open_path(path).with_context(|| format!("cannot open {}", path.display()))?;
     let header = r.header().clone();
-    match (
-        header.meta(tl_format::meta::GAME),
-        header.meta(tl_format::meta::LAYOUT),
-    ) {
-        (Some(GAME_ID), Some(LAYOUT)) => {}
-        (game, layout) => bail!(
-            "unsupported recording (game {}, layout {})",
-            game.unwrap_or("?"),
-            layout.unwrap_or("?")
-        ),
-    }
-    let page_id = |page: Page| -> Result<u16> {
-        let info = header
-            .pages
-            .iter()
-            .find(|p| p.name == page.name())
-            .with_context(|| format!("no {} page in the recording", page.name()))?;
-        if info.size as usize != page.size() {
-            bail!(
-                "{} page has {} bytes, expected {}",
-                page.name(),
-                info.size,
-                page.size()
-            );
-        }
-        Ok(info.id)
-    };
-    let (phys_id, gfx_id) = (page_id(Page::Physics)?, page_id(Page::Graphics)?);
+    check_game(&header, GAME_ID, LAYOUT)?;
+    let phys_id = page_id(&header, Page::Physics.name(), Page::Physics.size())?;
+    let gfx_id = page_id(&header, Page::Graphics.name(), Page::Graphics.size())?;
 
     let channels = page_channels(Page::Physics);
-    let wanted: Vec<usize> = preload
-        .iter()
-        .filter_map(|n| channels.iter().position(|c| &c.name == n))
-        .collect();
-
     let scan = r.scan()?;
-    // Capacity of everything with one value per channel-page frame.
-    let page_chunks: Vec<ChunkRef> = scan
-        .chunks
-        .iter()
-        .filter(|c| c.header.kind == ChunkKind::Frames && c.header.page == phys_id)
-        .copied()
-        .collect();
-    let n_frames = frame_count(&page_chunks);
-    let mut preloaded: Vec<Vec<f32>> = wanted.iter().map(|_| column(n_frames)).collect();
-    let mut phys_chunks = Vec::new();
-    let mut frame_t: Vec<f64> = column(n_frames);
+    let mut preloader = Preloader::new(&channels, preload, phys_id, &scan.chunks);
     let mut gfx = Vec::new();
     let mut positions = Vec::new();
     let mut events = Vec::new();
@@ -119,12 +81,7 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
         match c.header.kind {
             ChunkKind::Frames if c.header.page == phys_id => {
                 let frames = r.read_frames(c)?;
-                frame_t.extend(frames.timestamps.iter().map(|&ts| header.seconds(ts)));
-                for (&ci, v) in wanted.iter().zip(&mut preloaded) {
-                    let ch = &channels[ci];
-                    v.extend((0..frames.len()).map(|i| ch.value(frames.frame(i))));
-                }
-                phys_chunks.push(*c);
+                preloader.add(&channels, &header, c, &frames);
             }
             ChunkKind::Frames if c.header.page == gfx_id => {
                 let frames = r.read_frames(c)?;
@@ -142,11 +99,31 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
         }
     }
 
+    let (frame_t, phys_chunks, preloaded) = preloader.finish();
     let pos_t: Vec<f64> = gfx.iter().map(|g| g.t).collect();
     let gfx_dist: Vec<f32> = gfx.iter().map(|g| g.dist).collect();
     let distance = interpolate(&pos_t, &gfx_dist, &frame_t, MAX_INTERP_GAP_S);
+    let runs = build_runs(&gfx, &frame_t, &distance);
 
-    let spans = split_runs(&gfx);
+    let rec = Recording {
+        path: path.to_path_buf(),
+        header,
+        channels,
+        frame_t,
+        pos_t,
+        positions,
+        runs,
+        events,
+        damaged_tail: scan.damaged_tail,
+        source: ChannelSource::new(path.to_path_buf(), phys_id, phys_chunks),
+    };
+    Ok((rec, preloaded))
+}
+
+/// Runs split from the graphics samples, with their channel-page frames
+/// and distance axis. `distance` has one value per entry of `frame_t`.
+fn build_runs(gfx: &[GfxSample], frame_t: &[f64], distance: &[f32]) -> Vec<Run> {
+    let spans = split_runs(gfx);
     let mut runs: Vec<Run> = Vec::with_capacity(spans.len());
     for (i, s) in spans.iter().enumerate() {
         let start = if i == 0 { 0.0 } else { gfx[s.gfx.start].t };
@@ -176,18 +153,5 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
             x_dist,
         });
     }
-
-    let rec = Recording {
-        path: path.to_path_buf(),
-        header,
-        channels,
-        frame_t,
-        pos_t,
-        positions,
-        runs,
-        events,
-        damaged_tail: scan.damaged_tail,
-        source: ChannelSource::new(path.to_path_buf(), phys_id, phys_chunks),
-    };
-    Ok((rec, wanted.into_iter().zip(preloaded).collect()))
+    runs
 }
