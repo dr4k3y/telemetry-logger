@@ -11,6 +11,7 @@ use tl_acr::{Page, Physics};
 use tl_win::{qpc_frequency, qpc_now};
 
 use crate::pages::LivePage;
+use crate::stats::percentile;
 
 pub fn run(seconds: u64, out: &Path) -> Result<()> {
     // Create the output first: a bad path must fail now, not after the measurement.
@@ -79,10 +80,10 @@ pub fn run(seconds: u64, out: &Path) -> Result<()> {
         let below = |us: f64| iv.iter().filter(|&&x| x < us).count() as f64 * 100.0 / n as f64;
         println!(
             "live physics intervals (us): min {:.0}  median {:.0}  p99 {:.0}  max {:.0}",
-            iv[0],
-            iv[n / 2],
-            iv[(n - 1) * 99 / 100],
-            iv[n - 1]
+            percentile(&iv, 0.0),
+            percentile(&iv, 0.5),
+            percentile(&iv, 0.99),
+            percentile(&iv, 1.0)
         );
         println!(
             "share of intervals below 0.5 ms: {:.1} %, below 1 ms: {:.1} %, below 1.5 ms: {:.1} %",

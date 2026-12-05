@@ -10,6 +10,7 @@
 //!   tools never lose a wake-up).
 
 use std::f64::consts::TAU;
+use std::mem::offset_of;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -17,10 +18,13 @@ use tl_lmu::layout::{
     LAYOUT_SIZE, MAX_VEHICLES, SCORING_OFFSET, Scoring, TELEMETRY_OFFSET, Telemetry,
     VehicleScoring, telemetry_offset, vehicle_scoring_offset,
 };
-use tl_lmu::{Names, cstr};
+use tl_lmu::{DATA_EVENT, HOLD_EVENT, Names, cstr};
 use tl_win::time::duration_to_qpc;
+use tl_win::ui::QueryEvent;
 use tl_win::{HiResTimer, OwnedMapping, SharedMapping, qpc_frequency, qpc_now};
 use zerocopy::{FromBytes, FromZeros, IntoBytes};
+
+use crate::stats::percentile;
 
 pub const DEFAULT_SIM_SCRIPT: &str = "menu:3,live:60,pause:3,live:30,menu:5";
 
@@ -225,77 +229,14 @@ pub fn sim(script: &str, telemetry_hz: f64, scoring_hz: f64, repeat: bool) -> Re
     Ok(())
 }
 
-/// Event type and state, queried without waiting (`NtQueryEvent`).
-mod events {
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::System::Threading::OpenEventW;
-
-    /// `EVENT_QUERY_STATE`: query only; no right to wait on or change the event.
-    const EVENT_QUERY_STATE: u32 = 0x0001;
-
-    #[repr(C)]
-    struct EventBasicInformation {
-        event_type: u32,
-        event_state: i32,
-    }
-
-    #[link(name = "ntdll")]
-    unsafe extern "system" {
-        fn NtQueryEvent(
-            handle: HANDLE,
-            class: u32,
-            info: *mut EventBasicInformation,
-            len: u32,
-            ret_len: *mut u32,
-        ) -> i32;
-    }
-
-    pub struct QueryEvent(HANDLE);
-
-    impl QueryEvent {
-        pub fn open(name: &str) -> Option<Self> {
-            let w = tl_win::wide(name);
-            // SAFETY: NUL-terminated name; query access only.
-            let h = unsafe { OpenEventW(EVENT_QUERY_STATE, 0, w.as_ptr()) };
-            (!h.is_null()).then_some(Self(h))
-        }
-
-        /// (manual reset, signalled)
-        pub fn query(&self) -> Option<(bool, bool)> {
-            let mut info = EventBasicInformation {
-                event_type: 0,
-                event_state: 0,
-            };
-            let mut len = 0;
-            // SAFETY: valid handle with EVENT_QUERY_STATE; `info` matches
-            // EventBasicInformation (class 0).
-            let status = unsafe {
-                NtQueryEvent(
-                    self.0,
-                    0,
-                    &mut info,
-                    size_of::<EventBasicInformation>() as u32,
-                    &mut len,
-                )
-            };
-            // NotificationEvent (0) = manual reset, SynchronizationEvent (1) = auto reset.
-            (status >= 0).then_some((info.event_type == 0, info.event_state != 0))
-        }
-    }
-
-    impl Drop for QueryEvent {
-        fn drop(&mut self) {
-            // SAFETY: handle owned by this value.
-            unsafe { CloseHandle(self.0) };
-        }
-    }
-}
-
-fn percentile(sorted: &[f64], p: f64) -> f64 {
-    if sorted.is_empty() {
-        return f64::NAN;
-    }
-    sorted[((sorted.len() - 1) as f64 * p).round() as usize]
+/// Raw results of [`measure`], printed by [`print_report`].
+struct Measurement {
+    telem_times: Vec<i64>,
+    scoring_times: Vec<i64>,
+    torn: u64,
+    copies: u64,
+    data_signalled: u64,
+    samples: u64,
 }
 
 pub fn probe(seconds: u64, poll_us: u64, sim: bool) -> Result<()> {
@@ -309,8 +250,8 @@ pub fn probe(seconds: u64, poll_us: u64, sim: bool) -> Result<()> {
             names.mapping()
         )
     })?;
-    let hold = events::QueryEvent::open("LMU_Data_HoldEvent");
-    let data = events::QueryEvent::open("LMU_Data_DataEvent");
+    let hold = QueryEvent::open(HOLD_EVENT);
+    let data = QueryEvent::open(DATA_EVENT);
     for (name, e) in [("HoldEvent", &hold), ("DataEvent", &data)] {
         match e.as_ref().and_then(|e| e.query()) {
             Some((manual, _)) => println!(
@@ -325,15 +266,33 @@ pub fn probe(seconds: u64, poll_us: u64, sim: bool) -> Result<()> {
         }
     }
 
+    let m = measure(&map, data.as_ref(), seconds, poll_us)?;
+    print_report(&m, qpc_frequency() as f64);
+    Ok(())
+}
+
+/// Poll the mapping for `seconds` and record when telemetry and scoring
+/// change, and how often the data event is signalled. Prints a status line
+/// once a second.
+fn measure(
+    map: &SharedMapping,
+    data: Option<&QueryEvent>,
+    seconds: u64,
+    poll_us: u64,
+) -> Result<Measurement> {
     let timer = HiResTimer::new()?;
-    let freq = qpc_frequency() as f64;
     let poll = Duration::from_micros(poll_us);
     let start = Instant::now();
     let mut last_print = Instant::now();
-    let (mut telem_times, mut scoring_times) = (Vec::new(), Vec::new());
+    let mut m = Measurement {
+        telem_times: Vec::new(),
+        scoring_times: Vec::new(),
+        torn: 0,
+        copies: 0,
+        data_signalled: 0,
+        samples: 0,
+    };
     let (mut last_telem_et, mut last_scoring_et) = (None, None);
-    let (mut torn, mut copies) = (0u64, 0u64);
-    let (mut data_signalled, mut samples) = (0u64, 0u64);
     let mut buf = vec![0u8; size_of::<Telemetry>()];
     let mut buf2 = vec![0u8; size_of::<Telemetry>()];
     while start.elapsed() < Duration::from_secs(seconds) {
@@ -341,24 +300,24 @@ pub fn probe(seconds: u64, poll_us: u64, sim: bool) -> Result<()> {
         let [_active, idx, has_vehicle, _] = map.read_u32(TELEMETRY_OFFSET).to_le_bytes();
         if has_vehicle != 0 && usize::from(idx) < MAX_VEHICLES {
             let off = telemetry_offset(usize::from(idx));
-            let et = map.read_u64(off + 12);
+            let et = map.read_u64(off + offset_of!(Telemetry, elapsed_time));
             if last_telem_et != Some(et) {
                 last_telem_et = Some(et);
-                telem_times.push(now);
+                m.telem_times.push(now);
                 map.copy_range_to(off, &mut buf);
                 map.copy_range_to(off, &mut buf2);
-                copies += 1;
-                torn += u64::from(buf != buf2);
+                m.copies += 1;
+                m.torn += u64::from(buf != buf2);
             }
         }
-        let set = map.read_u64(SCORING_OFFSET + 68);
+        let set = map.read_u64(SCORING_OFFSET + offset_of!(Scoring, current_et));
         if last_scoring_et != Some(set) {
             last_scoring_et = Some(set);
-            scoring_times.push(now);
+            m.scoring_times.push(now);
         }
-        if let Some((_, on)) = data.as_ref().and_then(|e| e.query()) {
-            samples += 1;
-            data_signalled += u64::from(on);
+        if let Some((_, on)) = data.and_then(|e| e.query()) {
+            m.samples += 1;
+            m.data_signalled += u64::from(on);
         }
 
         if last_print.elapsed() >= Duration::from_secs(1) {
@@ -377,8 +336,8 @@ pub fn probe(seconds: u64, poll_us: u64, sim: bool) -> Result<()> {
             println!(
                 "{:>4.0}s  telem {:>5}  scoring {:>4}  phase {} realtime {} vehicle {}  {} / {}  ET {:.2} lap {} gear {} {:.0} rpm {:.0} km/h",
                 start.elapsed().as_secs_f64(),
-                telem_times.len(),
-                scoring_times.len(),
+                m.telem_times.len(),
+                m.scoring_times.len(),
                 s.game_phase,
                 s.in_realtime,
                 has_vehicle,
@@ -393,7 +352,11 @@ pub fn probe(seconds: u64, poll_us: u64, sim: bool) -> Result<()> {
         }
         let _ = timer.sleep(poll);
     }
+    Ok(m)
+}
 
+/// Print the summary of a [`measure`] run. `freq` is the QPC frequency.
+fn print_report(m: &Measurement, freq: f64) {
     let report = |name: &str, times: &[i64]| {
         let mut iv: Vec<f64> = times
             .windows(2)
@@ -419,14 +382,13 @@ pub fn probe(seconds: u64, poll_us: u64, sim: bool) -> Result<()> {
         );
     };
     println!();
-    report("telemetry", &telem_times);
-    report("scoring", &scoring_times);
-    println!("torn telemetry copies: {torn} of {copies}");
-    if samples > 0 {
+    report("telemetry", &m.telem_times);
+    report("scoring", &m.scoring_times);
+    println!("torn telemetry copies: {} of {}", m.torn, m.copies);
+    if m.samples > 0 {
         println!(
             "DataEvent signalled in {:.1} % of polls",
-            data_signalled as f64 * 100.0 / samples as f64
+            m.data_signalled as f64 * 100.0 / m.samples as f64
         );
     }
-    Ok(())
 }

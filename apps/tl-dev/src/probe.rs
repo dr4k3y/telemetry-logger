@@ -11,6 +11,7 @@ use tl_win::{HiResTimer, qpc_frequency, qpc_now};
 use zerocopy::FromBytes;
 
 use crate::pages::LivePage;
+use crate::stats::percentile;
 
 pub fn run(seconds: u64, poll_us: u64) -> Result<()> {
     let phys = LivePage::open(Page::Physics)?;
@@ -179,9 +180,8 @@ impl PageStats {
             return;
         }
         self.intervals_us.sort_by(f64::total_cmp);
-        let n = self.intervals_us.len();
-        let pct = |p: f64| self.intervals_us[((n - 1) as f64 * p) as usize];
-        let median = pct(0.5);
+        let iv = &self.intervals_us;
+        let median = percentile(iv, 0.5);
 
         println!(
             "  updates:        {} ({:.1}/s average)",
@@ -190,10 +190,10 @@ impl PageStats {
         );
         println!(
             "  interval (us):  min {:.0}  median {:.0}  p99 {:.0}  max {:.0}",
-            self.intervals_us[0],
+            percentile(iv, 0.0),
             median,
-            pct(0.99),
-            self.intervals_us[n - 1]
+            percentile(iv, 0.99),
+            percentile(iv, 1.0)
         );
         let deltas: Vec<String> = self
             .id_deltas

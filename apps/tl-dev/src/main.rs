@@ -20,6 +20,7 @@ mod pages;
 mod probe;
 mod recording;
 mod sim;
+mod stats;
 mod trace;
 
 use std::path::PathBuf;
