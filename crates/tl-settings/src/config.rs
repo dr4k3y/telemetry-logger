@@ -345,7 +345,7 @@ poll"
         b.output.dir = "elsewhere".into();
         assert!(a.pipeline_params() == b.pipeline_params());
         b.overlays.delta.enabled = true;
-        b.overlays.delta.scale = 2.0;
+        b.overlays.delta.placement.scale = 2.0;
         assert!(a.pipeline_params() == b.pipeline_params(), "overlays");
         b.capture.zstd_level = 5;
         assert!(a.pipeline_params() != b.pipeline_params());
