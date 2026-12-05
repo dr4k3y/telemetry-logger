@@ -4,7 +4,11 @@ use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, 
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
-use windows_sys::Win32::System::Threading::{INFINITE, OpenProcess, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{
+    INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+};
+
+use crate::from_wide;
 
 /// Find a running process by executable name (case-insensitive, e.g. `acr.exe`).
 ///
@@ -25,13 +29,7 @@ pub fn find_process(exe_name: &str) -> io::Result<Option<u32>> {
     // SAFETY: `snap` is a valid snapshot handle and `entry.dwSize` is initialised.
     let mut ok = unsafe { Process32FirstW(snap, &mut entry) } != 0;
     while ok {
-        let len = entry
-            .szExeFile
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(entry.szExeFile.len());
-        let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-        if name.eq_ignore_ascii_case(exe_name) {
+        if from_wide(&entry.szExeFile).eq_ignore_ascii_case(exe_name) {
             found = Some(entry.th32ProcessID);
             break;
         }
@@ -53,12 +51,10 @@ pub struct ProcessWatch {
 // SAFETY: a process handle may be used from any thread.
 unsafe impl Send for ProcessWatch {}
 
-const SYNCHRONIZE: u32 = 0x0010_0000;
-
 impl ProcessWatch {
     pub fn open(pid: u32) -> io::Result<Self> {
         // SAFETY: plain FFI call; the handle is checked below.
-        let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
         if handle.is_null() {
             return Err(io::Error::last_os_error());
         }

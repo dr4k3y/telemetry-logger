@@ -21,7 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_APP, WM_TIMER,
 };
 
-use crate::wide;
+use crate::{check, wide};
 
 const WM_WAKE: u32 = WM_APP + 1;
 
@@ -207,14 +207,11 @@ impl NamedEvent {
             };
         }
         // SAFETY: `h` is a valid event handle opened above and closed right after.
-        let ok = unsafe { SetEvent(h) } != 0;
+        // The error is read before CloseHandle runs.
+        let set = check(unsafe { SetEvent(h) });
         // SAFETY: as above.
         unsafe { CloseHandle(h) };
-        if ok {
-            Ok(true)
-        } else {
-            Err(io::Error::last_os_error())
-        }
+        set.map(|()| true)
     }
 
     /// Block until the event is signalled.

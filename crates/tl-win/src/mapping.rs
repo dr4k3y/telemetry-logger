@@ -119,17 +119,7 @@ impl SharedMapping {
     /// If `dst.len() != self.len()`.
     pub fn copy_to(&self, dst: &mut [u8]) {
         assert_eq!(dst.len(), self.len, "destination size mismatch");
-        let base = self.view.as_ptr();
-        let words = self.len / 4;
-        for i in 0..words {
-            // SAFETY: `i * 4 + 4 <= len`, and the page-aligned base keeps u32 loads aligned.
-            let w = unsafe { base.add(i * 4).cast::<u32>().read_volatile() };
-            dst[i * 4..i * 4 + 4].copy_from_slice(&w.to_ne_bytes());
-        }
-        for (i, byte) in dst.iter_mut().enumerate().skip(words * 4) {
-            // SAFETY: `i < dst.len() == len`.
-            *byte = unsafe { base.add(i).read_volatile() };
-        }
+        self.copy_range_to(0, dst);
     }
 
     /// Copy the view into `dst`, retrying up to `max_retries` times while the
@@ -288,7 +278,7 @@ mod tests {
     use super::*;
 
     fn pair(tag: &str, len: usize) -> (OwnedMapping, SharedMapping) {
-        let name = format!("Local\tl_win_test_{tag}_{}", std::process::id());
+        let name = format!("Local\\tl_win_test_{tag}_{}", std::process::id());
         let owned = OwnedMapping::create(&name, len).unwrap();
         let shared = SharedMapping::open_read(&name, len).unwrap();
         (owned, shared)
@@ -324,10 +314,10 @@ mod tests {
     #[test]
     fn second_owner_and_missing_mapping_are_errors() {
         let (_w, _r) = pair("dup", 16);
-        let name = format!("Local\tl_win_test_dup_{}", std::process::id());
+        let name = format!("Local\\tl_win_test_dup_{}", std::process::id());
         let e = OwnedMapping::create(&name, 16).err().unwrap();
         assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
-        let missing = format!("Local\tl_win_test_missing_{}", std::process::id());
+        let missing = format!("Local\\tl_win_test_missing_{}", std::process::id());
         let e = SharedMapping::open_read(&missing, 16).err().unwrap();
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
     }

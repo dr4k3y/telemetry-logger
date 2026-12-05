@@ -23,7 +23,5 @@ pub fn read_hkcu_string(subkey: &str, value: &str) -> Option<String> {
         return None;
     }
     let units = (bytes as usize / 2).min(buf.len());
-    let s = &buf[..units];
-    let len = s.iter().position(|&c| c == 0).unwrap_or(s.len());
-    Some(String::from_utf16_lossy(&s[..len]))
+    Some(crate::from_wide(&buf[..units]))
 }
