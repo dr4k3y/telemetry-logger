@@ -9,7 +9,7 @@ pub struct FrameBlock {
     pub data: Vec<u8>,
 }
 
-/// Bytes of frame data per block (≈ 2 s of ACR physics at 333 Hz).
+/// Bytes of frame data per block (≈ 2 s of ACR physics at about 320 Hz, see `native_hz` in tl-games).
 pub const BLOCK_BYTES: usize = 512 * 1024;
 /// Maximum frames per block.
 pub const BLOCK_FRAMES: usize = 2048;

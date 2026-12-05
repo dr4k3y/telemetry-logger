@@ -12,7 +12,7 @@ use zerocopy::{FromZeros, IntoBytes};
 
 use crate::runs::{GfxSample, RunTracker, parse_clock_units};
 use crate::source::{LIVENESS_OFFSETS, Maps, STATIC_CHECK, phase, session_key};
-use crate::{GAME_ID, Graphics, Names, PROCESS_NAME, Static, wstr};
+use crate::{GAME_ID, Graphics, Names, PROCESS_NAME, Page, Static, utf16_units, wstr};
 
 const CLOCK: usize = offset_of!(Graphics, current_time);
 const CLOCK_LEN: usize = size_of::<[u16; 15]>();
@@ -127,24 +127,24 @@ impl LiveSource for AcrLive {
             .iter()
             .all(|&o| maps.physics.read_i32(o) == 0);
         let phase = phase(
-            maps.graphics.read_i32(4),
+            maps.graphics.read_i32(offset_of!(Graphics, status)),
             self.session_key.is_some(),
             physics_zeroed,
         );
         let mut completed = None;
-        let id = maps.graphics.read_i32(0);
+        let id = maps.graphics.read_i32(
+            Page::Graphics
+                .packet_id_offset()
+                .expect("graphics has a packet id"),
+        );
         // Like the recordings: only graphics samples taken while driving.
         if phase == Phase::Live && self.last_gfx != Some(id) {
             self.last_gfx = Some(id);
             let mut bytes = [0u8; CLOCK_LEN];
             maps.graphics.copy_range_to(CLOCK, &mut bytes);
-            let mut units = [0u16; CLOCK_LEN / 2];
-            for (u, b) in units.iter_mut().zip(bytes.as_chunks::<2>().0) {
-                *u = u16::from_le_bytes(*b);
-            }
             let step = self.tracker.push(GfxSample {
                 t: now,
-                clock: parse_clock_units(&units),
+                clock: parse_clock_units(utf16_units(&bytes)),
                 dist: f32::from_bits(maps.graphics.read_u32(DISTANCE)),
             });
             completed = step.finished.map(|time| Completed { id: step.id, time });

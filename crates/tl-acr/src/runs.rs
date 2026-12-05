@@ -53,10 +53,10 @@ pub fn parse_clock(s: &str) -> Option<f32> {
 
 /// Parse a NUL-terminated UTF-16 time string (the `current_time` field)
 /// without allocating; see [`parse_clock`].
-pub fn parse_clock_units(units: &[u16]) -> Option<f32> {
+pub fn parse_clock_units(units: impl IntoIterator<Item = u16>) -> Option<f32> {
     let mut buf = [0u8; 32];
     let mut len = 0;
-    for &u in units.iter().take_while(|&&u| u != 0) {
+    for u in units.into_iter().take_while(|&u| u != 0) {
         let b = u8::try_from(u).ok().filter(u8::is_ascii)?;
         *buf.get_mut(len)? = b;
         len += 1;
@@ -262,10 +262,10 @@ mod tests {
     #[test]
     fn parses_clock_units() {
         let units: Vec<u16> = "03:20.410\0junk".encode_utf16().collect();
-        assert!((parse_clock_units(&units).unwrap() - 200.41).abs() < 1e-3);
-        assert_eq!(parse_clock_units(&[0]), None);
+        assert!((parse_clock_units(units).unwrap() - 200.41).abs() < 1e-3);
+        assert_eq!(parse_clock_units([0]), None);
         let accented: Vec<u16> = "1:0\u{e9}".encode_utf16().collect();
-        assert_eq!(parse_clock_units(&accented), None);
+        assert_eq!(parse_clock_units(accented), None);
     }
 
     fn g(t: f64, clock: f32, dist: f32) -> GfxSample {

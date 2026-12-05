@@ -10,16 +10,17 @@ use tl_win::time::duration_to_qpc;
 use zerocopy::{FromZeros, IntoBytes};
 
 use crate::{
-    GAME_ID, LAYOUT, Names, PROCESS_NAME, Page, Physics, STEAM_APP_ID, Static, Status, wstr,
+    GAME_ID, Graphics, LAYOUT, Names, PROCESS_NAME, Page, Physics, STEAM_APP_ID, Static, Status,
+    wstr,
 };
 
 pub const PAGE_PHYSICS: u16 = 0;
 pub const PAGE_GRAPHICS: u16 = 1;
 pub const PAGE_STATIC: u16 = 2;
 
-/// Polling tuned for ACR physics: 333 Hz but irregular (median 3 ms, ~2 % of
-/// steps less than 1 ms apart). Sleeping 1.5 ms after a step, then polling
-/// every 0.25 ms, halved the missed steps on a 30 s trace and cut wake-ups by
+/// Polling tuned for ACR physics: about 320 Hz (see `native_hz` in tl-games)
+/// but irregular (median 3 ms, ~2 % of steps less than 1 ms apart).
+/// Sleeping 1.5 ms after a step, then polling every 0.25 ms, halved the missed steps on a 30 s trace and cut wake-ups by
 /// ~20 % compared to a fixed 0.5 ms (docs/acr-shared-memory.md).
 pub const DEFAULT_POLLING: Polling = Polling {
     period: Duration::from_micros(250),
@@ -29,14 +30,14 @@ pub const DEFAULT_POLLING: Polling = Polling {
 const PAGES: &[PageDesc] = &[
     PageDesc {
         id: PAGE_PHYSICS,
-        name: "physics",
+        name: Page::Physics.name(),
         size: Page::Physics.size(),
         min_interval: Duration::ZERO,
         live_only: true,
     },
     PageDesc {
         id: PAGE_GRAPHICS,
-        name: "graphics",
+        name: Page::Graphics.name(),
         size: Page::Graphics.size(),
         // Graphics updates every rendered frame; ~60 Hz is plenty for
         // timing, position and HUD state.
@@ -45,7 +46,7 @@ const PAGES: &[PageDesc] = &[
     },
     PageDesc {
         id: PAGE_STATIC,
-        name: "static",
+        name: Page::Static.name(),
         size: Page::Static.size(),
         min_interval: Duration::from_secs(1),
         live_only: false,
@@ -95,7 +96,6 @@ pub struct AcrSource {
     session_key: Option<u64>,
     next_static_check: i64,
     build_id: Option<Option<String>>,
-    torn_copies: u64,
 }
 
 impl AcrSource {
@@ -122,13 +122,7 @@ impl AcrSource {
             session_key: None,
             next_static_check: i64::MIN,
             build_id: None,
-            torn_copies: 0,
         }
-    }
-
-    /// Copies during which the game was writing (retried).
-    pub fn torn_copies(&self) -> u64 {
-        self.torn_copies
     }
 
     fn maps(&self) -> &Maps {
@@ -249,11 +243,18 @@ impl GameSource for AcrSource {
             .all(|&o| maps.physics.read_i32(o) == 0);
         Observation {
             phase: phase(
-                maps.graphics.read_i32(4),
+                maps.graphics
+                    .read_i32(core::mem::offset_of!(Graphics, status)),
                 self.session_key.is_some(),
                 physics_zeroed,
             ),
-            physics_counter: i64::from(maps.physics.read_i32(0)),
+            physics_counter: i64::from(
+                maps.physics.read_i32(
+                    Page::Physics
+                        .packet_id_offset()
+                        .expect("physics has a packet id"),
+                ),
+            ),
             session_key: self.session_key,
         }
     }
@@ -262,17 +263,20 @@ impl GameSource for AcrSource {
         let maps = self.maps.as_ref().expect("source not attached");
         match page {
             PAGE_PHYSICS | PAGE_GRAPHICS => {
-                let (map, slot) = if page == PAGE_PHYSICS {
-                    (&maps.physics, 0)
+                let (map, slot, id_page) = if page == PAGE_PHYSICS {
+                    (&maps.physics, 0, Page::Physics)
                 } else {
-                    (&maps.graphics, 1)
+                    (&maps.graphics, 1, Page::Graphics)
                 };
-                let id = map.read_i32(0);
+                let id = map.read_i32(
+                    id_page
+                        .packet_id_offset()
+                        .expect("physics and graphics have packet ids"),
+                );
                 if self.last_ids[slot] == Some(id) {
                     return false;
                 }
-                let outcome = map.copy_consistent(0, buf, MAX_RETRIES);
-                self.torn_copies += u64::from(outcome.torn);
+                map.copy_consistent(0, buf, MAX_RETRIES);
                 self.last_ids[slot] = Some(i32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]));
                 true
             }
@@ -319,12 +323,8 @@ mod tests {
 
     fn with_car(car: &str, track: &str) -> Static {
         let mut s = Static::new_zeroed();
-        for (d, c) in s.car_model.iter_mut().zip(car.encode_utf16()) {
-            *d = c;
-        }
-        for (d, c) in s.track.iter_mut().zip(track.encode_utf16()) {
-            *d = c;
-        }
+        crate::fill_utf16(&mut s.car_model, car);
+        crate::fill_utf16(&mut s.track, track);
         s
     }
 

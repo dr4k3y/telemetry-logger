@@ -9,8 +9,8 @@ use tl_analysis::series::{interpolate, running_max};
 use tl_analysis::{ChannelSource, Columns, GameDecoder, Recording, Run, column, frame_count};
 use tl_format::{ChunkKind, ChunkRef, Reader};
 
-use crate::runs::{GfxSample, parse_clock, split_runs};
-use crate::{GAME_ID, Graphics, LAYOUT, Page, page_channels};
+use crate::runs::{GfxSample, parse_clock_units, split_runs};
+use crate::{GAME_ID, Graphics, LAYOUT, Page, page_channels, utf16_units};
 
 /// Gap in graphics samples over which distance is not interpolated.
 const MAX_INTERP_GAP_S: f64 = 0.5;
@@ -129,15 +129,9 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
             ChunkKind::Frames if c.header.page == gfx_id => {
                 let frames = r.read_frames(c)?;
                 for (ts, f) in frames.iter() {
-                    let units: Vec<u16> = f[clock..clock + clock_len]
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|b| u16::from_le_bytes([b[0], b[1]]))
-                        .collect();
                     gfx.push(GfxSample {
                         t: header.seconds(ts),
-                        clock: parse_clock(&crate::wstr(&units)),
+                        clock: parse_clock_units(utf16_units(&f[clock..clock + clock_len])),
                         dist: dist_ch.value(f),
                     });
                     positions.push(map_position(x_ch.value(f), z_ch.value(f)));

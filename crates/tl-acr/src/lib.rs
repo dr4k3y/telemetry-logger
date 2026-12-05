@@ -69,11 +69,6 @@ pub enum Names {
 impl Page {
     pub const ALL: [Page; 3] = [Page::Physics, Page::Graphics, Page::Static];
 
-    /// Win32 mapping name used by the game.
-    pub const fn mapping_name(self) -> &'static str {
-        self.mapping_name_for(Names::Game)
-    }
-
     /// Mapping name for the game or for the `tl-dev sim` simulator.
     pub const fn mapping_name_for(self, names: Names) -> &'static str {
         match (names, self) {
@@ -146,6 +141,24 @@ impl From<i32> for Status {
 pub fn wstr(buf: &[u16]) -> String {
     let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..len])
+}
+
+/// Read UTF-16 units from raw little-endian bytes, two bytes per unit. A
+/// trailing odd byte is ignored.
+pub fn utf16_units(bytes: &[u8]) -> impl Iterator<Item = u16> + '_ {
+    bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| u16::from_le_bytes(*b))
+}
+
+/// Write `text` into a UTF-16 buffer, one unit per character, for tests.
+#[cfg(test)]
+pub(crate) fn fill_utf16(dst: &mut [u16], text: &str) {
+    for (d, c) in dst.iter_mut().zip(text.encode_utf16()) {
+        *d = c;
+    }
 }
 
 /// Convert a temperature reported by ACR (Kelvin) to degrees Celsius.
