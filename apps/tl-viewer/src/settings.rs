@@ -8,6 +8,7 @@ use std::process::Command;
 use eframe::egui::{self, Color32, RichText};
 use tl_capture::output::check_writable;
 use tl_logger::Config;
+use tl_logger::config::ZSTD_LEVEL_RANGE;
 use tl_logger::overlay_process::overlay_exe;
 use tl_win::ui::NamedEvent;
 
@@ -335,8 +336,10 @@ impl SettingsWindow {
                 .show(ui, |ui| {
                     ui.label("Compression level");
                     ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut d.capture.zstd_level).range(1..=19))
-                            .on_hover_text(COMPRESSION_HELP);
+                        ui.add(
+                            egui::DragValue::new(&mut d.capture.zstd_level).range(ZSTD_LEVEL_RANGE),
+                        )
+                        .on_hover_text(COMPRESSION_HELP);
                         ui.label(compression_hint(d.capture.zstd_level));
                     });
                     ui.end_row();
