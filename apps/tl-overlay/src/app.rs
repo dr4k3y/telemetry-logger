@@ -40,6 +40,19 @@ const SCALE_STEP: f32 = 0.1;
 const REDRAW_EVERY_S: f64 = 0.1;
 /// How often the monitor list (positions, DPI) is read again.
 const MONITORS_EVERY_S: f64 = 2.0;
+/// How often the game is checked to be still running.
+const ALIVE_EVERY_S: f64 = 1.0;
+/// Used when the system reports no monitor.
+const FALLBACK_MONITOR: Monitor = Monitor {
+    rect: tl_win::overlay::Rect {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    },
+    dpi: 96,
+    primary: true,
+};
 
 /// How the program was started.
 pub struct Options {
@@ -199,9 +212,6 @@ impl App {
 
         if self.preview_until.is_some_and(|t| Instant::now() >= t) {
             self.preview_until = None;
-            if self.one_shot && !self.edit {
-                return ControlFlow::Break(());
-            }
         }
         if self.one_shot && !self.edit && self.preview_until.is_none() {
             return ControlFlow::Break(());
@@ -260,7 +270,7 @@ impl App {
                 if let Ok(true) = s.attach() {
                     self.log.line(&format!("{} running", s.game_id()));
                     self.active = Some(i);
-                    self.next_alive = now + 1.0;
+                    self.next_alive = now + ALIVE_EVERY_S;
                     break;
                 }
             }
@@ -268,7 +278,7 @@ impl App {
         };
         let source = &mut self.sources[i];
         if now >= self.next_alive {
-            self.next_alive = now + 1.0;
+            self.next_alive = now + ALIVE_EVERY_S;
             if !source.alive() {
                 self.log.line(&format!("{} exited", source.game_id()));
                 source.detach();
@@ -344,8 +354,10 @@ impl App {
                 self.save_placement();
             }
             WindowEvent::Scale(step) => {
-                self.cfg.scale = (self.cfg.scale + step as f32 * SCALE_STEP)
-                    .clamp(*tl_logger::overlay_config::SCALE_RANGE.start(), 3.0);
+                self.cfg.scale = (self.cfg.scale + step as f32 * SCALE_STEP).clamp(
+                    *tl_logger::overlay_config::SCALE_RANGE.start(),
+                    *tl_logger::overlay_config::SCALE_RANGE.end(),
+                );
                 self.save_placement();
             }
             WindowEvent::Done => self.set_edit(false),
@@ -397,16 +409,7 @@ impl App {
             .get(self.cfg.monitor)
             .or_else(|| self.monitors.first())
             .copied()
-            .unwrap_or(Monitor {
-                rect: tl_win::overlay::Rect {
-                    left: 0,
-                    top: 0,
-                    right: 1920,
-                    bottom: 1080,
-                },
-                dpi: 96,
-                primary: true,
-            });
+            .unwrap_or(FALLBACK_MONITOR);
         let unit = self.cfg.scale * monitor.dpi as f32 / 96.0;
         let frame = delta::frame(&view, &self.cfg, unit, self.edit);
         let (x, y) = place(
@@ -487,7 +490,7 @@ impl App {
     }
 }
 
-fn area(m: &Monitor) -> (i32, i32, i32, i32) {
+fn area(m: &Monitor) -> tl_logger::overlay_config::Area {
     (m.rect.left, m.rect.top, m.rect.width(), m.rect.height())
 }
 
