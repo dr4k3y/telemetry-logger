@@ -11,6 +11,7 @@ merging. One task at a time, in ID order.
 ## 1. Find the work
 
 - Get the agent's branch or worktree path from its report (`git worktree list`, `git branch --list "refactor/*"`).
+- Check the base: `git merge-base <branch> devel` must be the `devel` commit the task was started from. Agent worktrees can be created from the remote's default branch (an old release) instead of `devel`; work on such a base is useless. Tell agents to `git reset --hard <devel sha>` as their first step.
 - Make sure the agent committed its work. If it only left changes in the worktree, commit them there before merging.
 - `git diff devel...<branch> --stat`: which files changed.
 
