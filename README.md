@@ -110,6 +110,17 @@ Also available from the tray menu (Open viewer). The list shows the recordings o
 
 The button in the top right corner shows the installed version. On start the viewer checks the latest GitHub release; if it is newer, the button reads "Update to <version>" and a click downloads the installer, checks it against the SHA-256 digest GitHub publishes for the release asset (only installers from this repository's releases are accepted) and runs it silently (same folder, install mode and options as before; the logger finishes its recording, both programs are closed and started again). Settings and recordings are kept.
 
+### Corners
+
+The viewer finds the corners of the track from the driven line. The numbering can change when the reference run changes.
+
+- **Corner selector:** the "Corner:" selector above the plots picks a corner. Use ◀ and ▶, or the Left and Right arrow keys, to step through them. Picking a corner zooms every plot and the close-up map to it. "Whole run" (or a double click) shows the whole run again.
+- **Corner markers:** each corner apex has a dim line and a T{n} label on the plots. The selected corner is shaded. The maps show the corner numbers, and the selected corner in white.
+- **Corner times table:** the right panel lists the time through each corner of the reference run. For every other shown run it gives the difference: + means slower, - means faster. Click a row to jump to that corner.
+- **Reference run:** the corners come from the reference run, which is the fastest finished shown run, or else the first shown run.
+- **Rally stages and laps:** corners work for rally stages (ACR) and circuit laps (LMU). On a lap, corner 1 is the first corner after the line.
+- **Small kinks:** bends under 30° are not counted as corners.
+
 ## Overlay (time delta)
 
 Switched on in the viewer (Settings > Overlays > Show the time delta in the game). The logger then starts `tl-overlay.exe`, a separate program, so a problem in the overlay can never stop a recording; it exits with the logger. While you drive it shows how much time you lose (+, red) or gain (-, green) at the current spot against the reference, with an optional bar, the reference time and its source, the predicted time (reference + delta) and, after the finish line or a lap, the result (purple when it is your new best). It is hidden in menus and while paused.
