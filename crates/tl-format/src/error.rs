@@ -17,3 +17,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub(crate) fn corrupt(msg: impl Into<String>) -> Error {
     Error::Corrupt(msg.into())
 }
+
+/// The caller passed data the format cannot store (too long, too many).
+pub(crate) fn invalid_input(msg: impl Into<String>) -> Error {
+    Error::Io(io::Error::new(io::ErrorKind::InvalidInput, msg.into()))
+}

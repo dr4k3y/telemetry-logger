@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 
 use crate::chunk::{CHUNK_HEADER_LEN, ChunkHeader, ChunkKind, Codec, MAX_RAW_LEN};
-use crate::error::Result;
+use crate::error::{Result, invalid_input};
 use crate::{Event, Header, codec};
 
 /// Streaming `.tlr` writer.
@@ -59,9 +59,9 @@ impl<W: Write> Writer<W> {
             .map(|&(_, size)| size)
             .ok_or_else(|| invalid_input(format!("page {page} is not declared in the header")))?;
         if frames.len() != timestamps.len() * size {
-            return Err(
-                invalid_input("frames length does not match timestamps × page size").into(),
-            );
+            return Err(invalid_input(
+                "frames length does not match timestamps × page size",
+            ));
         }
         self.raw.clear();
         codec::encode_frames(&mut self.raw, size, timestamps, frames);
@@ -75,7 +75,7 @@ impl<W: Write> Writer<W> {
         };
         let (first, last) = (first.ts, last.ts);
         self.raw.clear();
-        codec::encode_events(&mut self.raw, events);
+        codec::encode_events(&mut self.raw, events)?;
         self.emit(ChunkKind::Events, 0, events.len(), first, last)
     }
 
@@ -92,7 +92,7 @@ impl<W: Write> Writer<W> {
     /// Write the `End` chunk with summary `stats`, flush and return the output.
     pub fn finish(mut self, stats: &[(String, String)]) -> Result<W> {
         self.raw.clear();
-        codec::encode_kv(&mut self.raw, stats);
+        codec::encode_kv(&mut self.raw, stats)?;
         self.emit(ChunkKind::End, 0, stats.len(), 0, 0)?;
         self.out.flush()?;
         Ok(self.out)
@@ -106,10 +106,8 @@ impl<W: Write> Writer<W> {
         first_ts: i64,
         last_ts: i64,
     ) -> Result<()> {
-        assert!(
-            self.raw.len() <= MAX_RAW_LEN as usize,
-            "chunk too large; flush more often"
-        );
+        // Checked before anything is written, so a failed chunk leaves no bytes behind.
+        let count = chunk_count(self.raw.len(), count)?;
 
         self.stored.clear();
         self.stored
@@ -127,7 +125,7 @@ impl<W: Write> Writer<W> {
             kind,
             codec,
             page,
-            count: u32::try_from(count).expect("too many items in one chunk"),
+            count,
             first_ts,
             last_ts,
             raw_len: self.raw.len() as u32,
@@ -143,6 +141,55 @@ impl<W: Write> Writer<W> {
     }
 }
 
-fn invalid_input(msg: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, msg.into())
+/// Checks a chunk against the format limits and returns its item count.
+fn chunk_count(raw_len: usize, count: usize) -> Result<u32> {
+    if raw_len > MAX_RAW_LEN as usize {
+        return Err(invalid_input("chunk too large; flush more often"));
+    }
+    u32::try_from(count).map_err(|_| invalid_input("too many items in one chunk"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Error, PageInfo};
+    use std::io::Cursor;
+
+    fn header() -> Header {
+        Header {
+            qpc_frequency: 10_000_000,
+            start_qpc: 0,
+            start_unix_ms: 0,
+            pages: vec![PageInfo {
+                id: 1,
+                name: "physics".into(),
+                size: 4,
+            }],
+            meta: vec![],
+        }
+    }
+
+    fn is_invalid_input(e: &Error) -> bool {
+        matches!(e, Error::Io(io) if io.kind() == io::ErrorKind::InvalidInput)
+    }
+
+    #[test]
+    fn chunk_limits() {
+        assert_eq!(chunk_count(MAX_RAW_LEN as usize, 7).unwrap(), 7);
+        assert!(is_invalid_input(
+            &chunk_count(MAX_RAW_LEN as usize + 1, 7).unwrap_err()
+        ));
+        #[cfg(target_pointer_width = "64")]
+        assert!(is_invalid_input(
+            &chunk_count(0, u32::MAX as usize + 1).unwrap_err()
+        ));
+    }
+
+    #[test]
+    fn finish_with_bad_stats_is_rejected() {
+        let w = Writer::new(Cursor::new(Vec::new()), &header(), 1).unwrap();
+        let stats = vec![("k".repeat(70_000), "v".to_string())];
+        let err = w.finish(&stats).unwrap_err();
+        assert!(is_invalid_input(&err));
+    }
 }
