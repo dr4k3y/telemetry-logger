@@ -5,8 +5,8 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tl_capture::{
@@ -267,5 +267,41 @@ fn unusable_folder_falls_back() {
     );
     let s = capture.shutdown();
     assert!(s.last_file.unwrap().starts_with(dir.join("fallback")));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Paths the after-finish hook was called with (shared by all tests; each
+/// test filters by its own folder).
+static HOOK_CALLS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn record_after_finish(path: &Path, _zstd_level: i32) {
+    // Slow on purpose: shutdown must still wait for it.
+    std::thread::sleep(Duration::from_millis(200));
+    HOOK_CALLS.lock().unwrap().push(path.to_path_buf());
+}
+
+#[test]
+fn after_finish_runs_on_the_saved_file_before_shutdown_returns() {
+    let dir = temp_dir("after-finish");
+    let cfg = CaptureConfig {
+        after_finish: Some(record_after_finish),
+        ..config(&dir)
+    };
+    let (capture, _driving) = start(cfg);
+    wait_for(&capture, "frames", |s| s.frames_written > 0);
+    let s = capture.shutdown();
+    let path = s.last_file.expect("file saved on shutdown");
+    assert_eq!(path.extension().unwrap(), "tlr");
+    assert!(path.exists());
+    assert!(!path.with_extension("tlr.part").exists());
+
+    let calls: Vec<PathBuf> = HOOK_CALLS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|p| p.starts_with(&dir))
+        .cloned()
+        .collect();
+    assert_eq!(calls, vec![path]);
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -3,13 +3,14 @@
 //! affect recording another; a pipeline waiting for its game costs nothing
 //! but a wake-up every 2 s.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use tl_capture::status::Notify;
 use tl_capture::{Capture, CaptureConfig, CaptureState, StatusSnapshot};
-use tl_games::{GAMES, Game};
+use tl_games::{GAMES, Game, TrimOutcome};
 use tl_settings::Config;
+use tl_settings::applog::AppLog;
 
 pub struct Captures {
     list: Vec<(&'static Game, Capture)>,
@@ -31,6 +32,9 @@ impl Captures {
                 continue;
             };
             let mut cfg = config.capture_config(game);
+            if config.game(game.id).discard_unfinished_runs && game.decoder.trims_runs() {
+                cfg.after_finish = Some(discard_unfinished);
+            }
             adjust(&mut cfg);
             let capture = Capture::start(source, cfg, notify.clone())
                 .with_context(|| format!("cannot start capturing {}", game.name))?;
@@ -79,6 +83,23 @@ impl Captures {
             .map(|(g, c)| (g, c.shutdown()))
             .collect()
     }
+}
+
+/// Remove the unfinished runs from a saved recording, and log what changed.
+fn discard_unfinished(path: &Path, zstd_level: i32) {
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let msg = match tl_games::trim_recording(path, zstd_level) {
+        Ok(TrimOutcome::Unchanged) => return,
+        Ok(TrimOutcome::Trimmed { kept, removed }) => {
+            format!("trimmed {name}: kept {kept} finished runs, removed {removed} unfinished")
+        }
+        Ok(TrimOutcome::Deleted) => format!("deleted {name}: no finished run"),
+        Err(e) => format!("cannot trim {name}: {e:#}"),
+    };
+    AppLog::open(AppLog::default_path()).line(&msg);
 }
 
 /// The status that matters most for a single icon or line: a recording

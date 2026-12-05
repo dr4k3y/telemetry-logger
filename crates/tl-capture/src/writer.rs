@@ -4,9 +4,11 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, SyncSender};
+use std::thread::{self, JoinHandle};
 
 use tl_format::{EXTENSION, Event, Header, PageInfo, Writer};
 
+use crate::AfterFinish;
 use crate::block::FrameBlock;
 use crate::output::{NameFields, OutputConfig, ResolvedDir, render_name, unique_path};
 use crate::session::StopReason;
@@ -137,6 +139,8 @@ pub(crate) fn run(
     status: SharedStatus,
     output: OutputConfig,
     zstd_level: i32,
+    after_finish: Option<AfterFinish>,
+    game: &'static str,
 ) {
     // Compression and disk I/O must never compete with the game.
     let _ = tl_win::thread::set_background_mode(true);
@@ -148,6 +152,9 @@ pub(crate) fn run(
         pool,
         output,
         zstd_level,
+        after_finish,
+        game,
+        post: Vec::new(),
     };
     while let Ok(msg) = rx.recv() {
         match msg {
@@ -160,7 +167,11 @@ pub(crate) fn run(
         }
     }
     if let Some(f) = worker.file.take() {
-        finish(f, &interrupted(), &worker.status);
+        worker.finish(f, &interrupted());
+    }
+    // Wait for post-processing, so the logger never exits mid-rewrite.
+    for handle in worker.post.drain(..) {
+        let _ = handle.join();
     }
 }
 
@@ -171,12 +182,16 @@ struct Worker {
     pool: SyncSender<FrameBlock>,
     output: OutputConfig,
     zstd_level: i32,
+    after_finish: Option<AfterFinish>,
+    game: &'static str,
+    /// Post-processing threads still possibly running.
+    post: Vec<JoinHandle<()>>,
 }
 
 impl Worker {
     fn begin(&mut self, start: &SessionStart) {
         if let Some(f) = self.file.take() {
-            finish(f, &interrupted(), &self.status);
+            self.finish(f, &interrupted());
         }
         match OpenFile::create(&self.output, start, self.zstd_level) {
             Ok((f, resolved)) => {
@@ -234,7 +249,46 @@ impl Worker {
 
     fn end(&mut self, end: &SessionEnd) {
         if let Some(f) = self.file.take() {
-            finish(f, end, &self.status);
+            self.finish(f, end);
+        }
+    }
+
+    fn finish(&mut self, f: OpenFile, end: &SessionEnd) {
+        match f.finish(end) {
+            Ok(path) => {
+                if let Some(hook) = self.after_finish {
+                    self.post_process(hook, path.clone());
+                }
+                self.status.update(|s| {
+                    s.last_file = Some(path);
+                    s.current_file = None;
+                });
+            }
+            Err(e) => self.status.update(|s| {
+                s.error = Some(format!("cannot finalize recording: {e}"));
+                s.current_file = None;
+            }),
+        }
+    }
+
+    /// Run the hook on its own thread, so the writer never waits for it
+    /// (the sampler blocks on sends to the writer). The thread is started
+    /// in background mode, like the writer. If it cannot be started, the
+    /// hook is skipped: the recording is saved either way.
+    fn post_process(&mut self, hook: AfterFinish, path: PathBuf) {
+        // Drop the handles of finished threads, so the list does not grow.
+        self.post.retain(|h| !h.is_finished());
+        let zstd_level = self.zstd_level;
+        let spawned = thread::Builder::new()
+            .name(format!("tl-postprocess-{}", self.game))
+            .spawn(move || {
+                // Never raise priority; this only lowers it.
+                let _ = tl_win::thread::set_background_mode(true);
+                let _ = tl_win::thread::set_eco_qos(true);
+                hook(&path, zstd_level);
+            });
+        if let Ok(handle) = spawned {
+            self.post.push(handle);
         }
     }
 }
@@ -243,19 +297,6 @@ fn interrupted() -> SessionEnd {
     SessionEnd {
         reason: StopReason::Shutdown,
         stats: Vec::new(),
-    }
-}
-
-fn finish(f: OpenFile, end: &SessionEnd, status: &SharedStatus) {
-    match f.finish(end) {
-        Ok(path) => status.update(|s| {
-            s.last_file = Some(path);
-            s.current_file = None;
-        }),
-        Err(e) => status.update(|s| {
-            s.error = Some(format!("cannot finalize recording: {e}"));
-            s.current_file = None;
-        }),
     }
 }
 

@@ -9,6 +9,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
+pub use tl_analysis::TrimOutcome;
 use tl_analysis::{Columns, GameDecoder, Recording};
 #[cfg(windows)]
 use tl_capture::{GameSource, Polling};

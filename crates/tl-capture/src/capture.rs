@@ -1,4 +1,5 @@
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
@@ -20,6 +21,9 @@ use crate::writer::{self, Msg};
 /// the rest give the writer several seconds of slack on a slow disk.
 const POOL_SIZE: usize = 8;
 const QUEUE_LEN: usize = 64;
+
+/// Called on a background thread after a recording was saved, with its final path, e.g. to post-process it.
+pub type AfterFinish = fn(path: &Path, zstd_level: i32);
 
 #[derive(Debug, Clone)]
 pub struct CaptureConfig {
@@ -44,6 +48,8 @@ pub struct CaptureConfig {
     pub record_rates: Vec<(&'static str, u32)>,
     pub output: OutputConfig,
     pub app_version: String,
+    /// Run on each saved recording, on its own background thread; the logger waits for it on shutdown.
+    pub after_finish: Option<AfterFinish>,
 }
 
 impl Default for CaptureConfig {
@@ -60,6 +66,7 @@ impl Default for CaptureConfig {
             record_rates: Vec::new(),
             output: OutputConfig::default(),
             app_version: String::new(),
+            after_finish: None,
         }
     }
 }
@@ -92,13 +99,17 @@ impl Capture {
         let stop = Arc::new(AtomicBool::new(false));
         let auto_record = Arc::new(AtomicBool::new(true));
 
+        let game = source.game_id();
         let writer = {
             let status = status.clone();
             let output = cfg.output.clone();
             let level = cfg.zstd_level;
+            let after_finish = cfg.after_finish;
             thread::Builder::new()
-                .name(format!("tl-writer-{}", source.game_id()))
-                .spawn(move || writer::run(rx, pool_tx, status, output, level))?
+                .name(format!("tl-writer-{game}"))
+                .spawn(move || {
+                    writer::run(rx, pool_tx, status, output, level, after_finish, game)
+                })?
         };
 
         let timer = HiResTimer::new()?;
