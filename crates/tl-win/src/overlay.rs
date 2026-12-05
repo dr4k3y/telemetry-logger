@@ -106,6 +106,9 @@ pub fn use_per_monitor_dpi() {
 
 /// Monitors, the primary one first, the others from left to right.
 pub fn monitors() -> Vec<Monitor> {
+    /// # Safety
+    /// Only called by `EnumDisplayMonitors` with `data` set to the `Vec<Monitor>`
+    /// passed below.
     unsafe extern "system" fn add(m: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
         // SAFETY: `data` is the `&mut Vec<Monitor>` passed below, alive for the call.
         let out = unsafe { &mut *(data as *mut Vec<Monitor>) };
@@ -185,6 +188,9 @@ fn register_class() -> io::Result<()> {
     Ok(())
 }
 
+/// # Safety
+/// Window procedure of the overlay class. Only the system calls it, with a
+/// window of this class; `GWLP_USERDATA` is 0 or a live `Shared`.
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // SAFETY: GWLP_USERDATA is 0 or the `Shared` owned by the OverlayWindow
     // of this hwnd, cleared before it is freed.
@@ -350,7 +356,8 @@ impl OverlayWindow {
             return;
         }
         let style = BASE_EX_STYLE | if on { 0 } else { PASSIVE_EX_STYLE };
-        // SAFETY: valid window; only the extended style changes.
+        // SAFETY: valid window; only the extended style changes. SetForegroundWindow
+        // is called only when the window becomes interactive; it may fail, which is harmless.
         unsafe {
             SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, style as isize);
             if on {
@@ -465,6 +472,9 @@ impl Canvas {
         // SAFETY: valid DC; the brush is deleted right after use.
         unsafe {
             let brush = CreateSolidBrush(color.colorref());
+            if brush.is_null() {
+                return;
+            }
             FillRect(self.dc, &r, brush);
             DeleteObject(brush);
         }
@@ -487,7 +497,9 @@ impl Canvas {
         if text.is_empty() {
             return;
         }
-        let font = self.font(px, bold);
+        let Some(font) = self.font(px, bold) else {
+            return;
+        };
         let mut r = RECT {
             left: x,
             top: y,
@@ -517,9 +529,11 @@ impl Canvas {
         }
     }
 
-    fn font(&mut self, px: i32, bold: bool) -> HFONT {
+    /// `None` if Windows could not create the font; it is not cached, so the
+    /// caller skips the text.
+    fn font(&mut self, px: i32, bold: bool) -> Option<HFONT> {
         if let Some((_, f)) = self.fonts.iter().find(|(k, _)| *k == (px, bold)) {
-            return *f;
+            return Some(*f);
         }
         let face = wide("Segoe UI");
         // SAFETY: NUL-terminated face name; plain font parameters.
@@ -541,8 +555,11 @@ impl Canvas {
                 face.as_ptr(),
             )
         };
+        if f.is_null() {
+            return None;
+        }
         self.fonts.push(((px, bold), f));
-        f
+        Some(f)
     }
 
     /// Make the drawing translucent: every pixel gets `opacity` (0..1),

@@ -3,13 +3,11 @@ use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
-    CreateWaitableTimerExW, INFINITE, SetWaitableTimer, WaitForSingleObject,
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE, SetWaitableTimer,
+    TIMER_ALL_ACCESS, WaitForSingleObject,
 };
 
-// Defined locally so the code does not depend on how a given windows-sys
-// version types these constants.
-const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: u32 = 0x0000_0002;
-const TIMER_ALL_ACCESS: u32 = 0x001F_0003;
+use crate::check;
 
 /// Sleep timer with sub-millisecond precision that does not change the
 /// system-wide timer resolution (no `timeBeginPeriod`).
@@ -66,10 +64,7 @@ impl HiResTimer {
         let units = (dur.as_nanos() / 100).clamp(1, i64::MAX as u128) as i64;
         let due = -units;
         // SAFETY: `self.handle` is a valid timer handle; no completion routine.
-        let ok = unsafe { SetWaitableTimer(self.handle, &due, 0, None, std::ptr::null(), 0) };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        check(unsafe { SetWaitableTimer(self.handle, &due, 0, None, std::ptr::null(), 0) })?;
         // SAFETY: valid handle.
         let r = unsafe { WaitForSingleObject(self.handle, INFINITE) };
         if r != WAIT_OBJECT_0 {

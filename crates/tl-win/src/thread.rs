@@ -8,23 +8,16 @@
 use std::io;
 
 use windows_sys::Win32::System::Threading::{
-    GetCurrentThread, SetThreadInformation, SetThreadPriority, THREAD_POWER_THROTTLING_STATE,
-    ThreadPowerThrottling,
+    GetCurrentThread, SetThreadInformation, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+    THREAD_MODE_BACKGROUND_END, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+    THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE, ThreadPowerThrottling,
 };
 
-const THREAD_MODE_BACKGROUND_BEGIN: i32 = 0x0001_0000;
-const THREAD_MODE_BACKGROUND_END: i32 = 0x0002_0000;
-const THREAD_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
-const THREAD_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x1;
+use crate::check;
 
 fn set_priority_raw(value: i32) -> io::Result<()> {
     // SAFETY: GetCurrentThread returns a pseudo-handle that is always valid.
-    let ok = unsafe { SetThreadPriority(GetCurrentThread(), value) };
-    if ok == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    check(unsafe { SetThreadPriority(GetCurrentThread(), value) })
 }
 
 /// Enter or leave background processing mode: lowers the CPU, I/O and memory
@@ -50,17 +43,12 @@ pub fn set_eco_qos(on: bool) -> io::Result<()> {
         },
     };
     // SAFETY: `state` is a valid THREAD_POWER_THROTTLING_STATE of the given size.
-    let ok = unsafe {
+    check(unsafe {
         SetThreadInformation(
             GetCurrentThread(),
             ThreadPowerThrottling,
             std::ptr::from_ref(&state).cast(),
             size_of::<THREAD_POWER_THROTTLING_STATE>() as u32,
         )
-    };
-    if ok == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    })
 }
