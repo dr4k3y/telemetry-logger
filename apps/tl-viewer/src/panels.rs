@@ -172,62 +172,73 @@ impl Viewer {
         let mut clicked = None;
         let mut reference = None;
         let stage = self.stage();
-        egui::ScrollArea::vertical()
-            .id_salt("files")
-            .max_height(220.0)
-            .show(ui, |ui| {
-                let mut listed = self
-                    .files
-                    .iter()
-                    .filter(|f| files::matches_game(f, filter.as_deref()))
-                    .peekable();
-                if listed.peek().is_none() {
-                    ui.weak(match filter.as_deref() {
-                        Some(g) => format!("No {} recordings in this folder", tl_games::name(g)),
-                        None => "No .tlr files in this folder".to_string(),
-                    });
-                }
-                for f in listed {
-                    let current = self.opens.iter().any(|o| o.rec.path == f.path);
-                    let same_stage = stage.is_some() && f.stage == stage;
-                    ui.horizontal(|ui| {
-                        // "+" adds the file to the comparison; only for the same stage.
-                        let add = ui
-                            .add_enabled(same_stage && !current, egui::Button::new("+").small())
-                            .on_hover_text("Compare: add the runs of this recording")
-                            .on_disabled_hover_text(if current {
-                                "Already open"
-                            } else if stage.is_none() {
-                                "Open a recording first"
-                            } else {
-                                "Different stage: only runs of the same stage can be compared"
-                            });
-                        if add.clicked() {
-                            clicked = Some((f.path.clone(), true));
-                        }
-                        let text = if stage.is_some() && !same_stage {
-                            RichText::new(&f.label).weak()
-                        } else {
-                            RichText::new(&f.label)
-                        };
-                        let hover = format!(
-                            "{}\n{}",
-                            f.stage.as_deref().unwrap_or("unknown stage"),
-                            f.path.display()
-                        );
-                        let label = ui.selectable_label(current, text).on_hover_text(hover);
-                        if label.clicked() {
-                            clicked = Some((f.path.clone(), false));
-                        }
-                        label.context_menu(|ui| {
-                            if ui.button("Use as overlay reference").clicked() {
-                                reference = Some(f.path.clone());
-                                ui.close();
-                            }
-                        });
-                    });
-                }
+        let listed: Vec<&files::FileEntry> = self
+            .files
+            .iter()
+            .filter(|f| files::matches_game(f, filter.as_deref()))
+            .collect();
+        if listed.is_empty() {
+            ui.weak(match filter.as_deref() {
+                Some(g) => format!("No {} recordings in this folder", tl_games::name(g)),
+                None => "No .tlr files in this folder".to_string(),
             });
+        } else {
+            // Only the visible rows are laid out; every row has the same height.
+            let row_height = ui.spacing().interact_size.y;
+            egui::ScrollArea::vertical()
+                .id_salt("files")
+                .max_height(220.0)
+                .show_rows(ui, row_height, listed.len(), |ui, range| {
+                    for &f in &listed[range] {
+                        let current = self.opens.iter().any(|o| o.rec.path == f.path);
+                        let same_stage = stage.is_some() && f.stage == stage;
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), row_height),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                // "+" adds the file to the comparison; only for the same stage.
+                                let add = ui
+                                    .add_enabled(
+                                        same_stage && !current,
+                                        egui::Button::new("+").small(),
+                                    )
+                                    .on_hover_text("Compare: add the runs of this recording")
+                                    .on_disabled_hover_text(if current {
+                                        "Already open"
+                                    } else if stage.is_none() {
+                                        "Open a recording first"
+                                    } else {
+                                        "Different stage: only runs of the same stage can be compared"
+                                    });
+                                if add.clicked() {
+                                    clicked = Some((f.path.clone(), true));
+                                }
+                                let text = if stage.is_some() && !same_stage {
+                                    RichText::new(&f.label).weak()
+                                } else {
+                                    RichText::new(&f.label)
+                                };
+                                let label = ui.selectable_label(current, text).on_hover_ui(|ui| {
+                                    ui.label(format!(
+                                        "{}\n{}",
+                                        f.stage.as_deref().unwrap_or("unknown stage"),
+                                        f.path.display()
+                                    ));
+                                });
+                                if label.clicked() {
+                                    clicked = Some((f.path.clone(), false));
+                                }
+                                label.context_menu(|ui| {
+                                    if ui.button("Use as overlay reference").clicked() {
+                                        reference = Some(f.path.clone());
+                                        ui.close();
+                                    }
+                                });
+                            },
+                        );
+                    }
+                });
+        }
         if let Some((p, add)) = clicked {
             self.open_file(ui.ctx(), p, add);
         }
