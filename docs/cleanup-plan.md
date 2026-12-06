@@ -229,3 +229,11 @@ T78 and T79 both add a module line to `tl-widgets/src/lib.rs`: apply T79 after T
 | T69 | fd2e26d | Reviewer: the draw error is cleared only when no slot failed in the tick |
 | T70 | a2f0b55 | Begin/End also go through the non-blocking outbox (never dropped); new output settings may reach the writer only after the next Begin if the queue is full |
 | T71 | 25465ad | – |
+| T72 | e53d283 | Window events wake the loop, so edit-mode drags still redraw at once; `Slot::too_soon` added in `slots.rs` |
+| T73 | 8671919 | `Arc<str>` labels skipped: needs `delta.rs`, `widget.rs` and serde `rc`; point buffers reused through a small per-thread pool |
+| T74 | b2ce6d0 | Corner squares only instead of a cached mask; bit-identical to the old algorithm (test) |
+| T75 | 9ec972b | Idle frames skip the draft comparisons; `title()` was not per frame |
+| T76 | 4832e6f | `plots.rs` keys kept: indices are not safe after recordings are trimmed |
+| T77 | 6cd3bbc | Move only; test count unchanged |
+
+Frame bench after wave 2 (mean / p95 ms): hover_distance 6.71/7.68 → 6.60/8.50, play_time_full 6.12/7.74 → 5.79/6.49, play_time_zoom 2.62/3.30 → 2.53/3.31 (within noise; the wave targets the overlay and idle editor, which the bench does not cover).
