@@ -305,6 +305,10 @@ impl LineCache {
 | play_time_full mean / p95 ms | 7.48 / 8.07 | 6.32 / 7.21 | 7.38 / 9.26 | 6.83 / 8.56 | |
 | play_time_zoom mean / p95 ms | 3.99 / 4.87 | 2.67 / 3.33 | 3.09 / 4.15 | 2.97 / 4.03 | |
 
+**T44** does not change the drawing; after its merge: hover 7.65 / 9.76, play full 7.26 / 9.28, play zoom 2.90 / 3.99.
+
+**T45** was done (its condition held: play full 7.26 > 2 × 2.90 ms) on branch `perf/T45`, but it is **not merged, kept for later**. Measured run by run against `devel` (T44), it gives no gain beyond the noise: play full 7.74 / 7.12 / 6.98 ms against 7.59 / 7.50 / 6.60 ms, hover and play zoom the same. Decimation is no longer the main cost; the rest of a frame is egui drawing and tessellation. The pyramid may still help with much longer runs, where the plain scan grows with the run length.
+
 Each column is the median of 3 runs. The machine was busier for T42 and T43: the T40 state measured again next to them gave hover 7.7 / 10.0, play full 7.6 / 9.7, play zoom 3.2 / 4.3. Compared run by run with the state before them, T42 is within the noise (slightly faster on play zoom) and T43 makes play full about 0.8 ms faster.
 
 ## Verification
