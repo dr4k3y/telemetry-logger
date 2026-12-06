@@ -7,7 +7,8 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use core::mem::{offset_of, size_of};
 use tl_analysis::{
-    ChannelSource, Columns, GameDecoder, Preloader, Recording, Run, check_game, page_id,
+    Channel, ChannelSource, Columns, CommonChannel, GameDecoder, Preloader, Recording, Run,
+    check_game, page_id,
 };
 use tl_format::{ChunkKind, Reader};
 
@@ -46,6 +47,28 @@ impl GameDecoder for LmuDecoder {
 
     fn open(&self, path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
         open(path, preload)
+    }
+
+    fn live_channels(&self) -> Vec<Channel> {
+        telemetry_channels()
+    }
+
+    /// Pedals use the unfiltered inputs (what the driver does), not the
+    /// filtered ones the game feeds to the car. Steering is a percentage
+    /// here while the common unit is none, so it is not mapped.
+    fn common_channel(&self, c: CommonChannel) -> Option<&'static str> {
+        Some(match c {
+            CommonChannel::Speed => "speed_kmh",
+            CommonChannel::Gear => "gear",
+            CommonChannel::Rpm => "engine_rpm",
+            CommonChannel::MaxRpm => "engine_max_rpm",
+            CommonChannel::Throttle => "throttle",
+            CommonChannel::Brake => "brake",
+            CommonChannel::Clutch => "clutch",
+            CommonChannel::Steering => return None,
+            CommonChannel::Fuel => "fuel",
+            CommonChannel::WaterTemp => "engine_water_temp",
+        })
     }
 }
 
@@ -155,4 +178,41 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
         source: ChannelSource::new(path.to_path_buf(), telem_id, chunks),
     };
     Ok((rec, preloaded))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn live_channel_names_are_unique() {
+        let live = LmuDecoder.live_channels();
+        let names: HashSet<&str> = live.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names.len(), live.len());
+    }
+
+    #[test]
+    fn common_channels_exist_with_matching_units() {
+        let live = LmuDecoder.live_channels();
+        for c in [
+            CommonChannel::Speed,
+            CommonChannel::Gear,
+            CommonChannel::Rpm,
+            CommonChannel::Throttle,
+            CommonChannel::Brake,
+        ] {
+            assert!(LmuDecoder.common_channel(c).is_some(), "{c:?}");
+        }
+        for c in CommonChannel::ALL {
+            let Some(name) = LmuDecoder.common_channel(c) else {
+                continue;
+            };
+            let ch = live
+                .iter()
+                .find(|l| l.name == name)
+                .unwrap_or_else(|| panic!("{name} missing"));
+            assert_eq!(ch.unit, c.unit(), "{name}");
+        }
+    }
 }

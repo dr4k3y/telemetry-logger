@@ -7,12 +7,45 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use tl_analysis::series::{interpolate, running_max};
 use tl_analysis::{
-    ChannelSource, Columns, GameDecoder, Preloader, Recording, Run, TrimPlan, check_game, page_id,
+    Channel, ChannelSource, Columns, CommonChannel, GameDecoder, Preloader, Recording, Run,
+    TrimPlan, check_game, page_id,
 };
 use tl_format::{ChunkKind, Reader};
 
 use crate::runs::{GfxSample, parse_clock_units, split_runs};
 use crate::{GAME_ID, Graphics, LAYOUT, Page, page_channels, utf16_units};
+
+/// Channels of all three pages for live widgets. A name already used by an
+/// earlier page gets the page name as a prefix (`graphics: name`), so names
+/// are unique. Physics names are never changed (recordings use them).
+fn live_channels() -> Vec<Channel> {
+    let mut out: Vec<Channel> = Vec::new();
+    for page in [Page::Physics, Page::Graphics, Page::Static] {
+        for mut ch in page_channels(page) {
+            if out.iter().any(|o| o.name == ch.name) {
+                ch.name = format!("{}: {}", page.name(), ch.name);
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// ACR channel (physics page, converted units) of a common channel.
+fn common_channel(c: CommonChannel) -> Option<&'static str> {
+    Some(match c {
+        CommonChannel::Speed => "speed_kmh",
+        CommonChannel::Gear => "gear",
+        CommonChannel::Rpm => "rpms",
+        CommonChannel::MaxRpm => "current_max_rpm",
+        CommonChannel::Throttle => "gas",
+        CommonChannel::Brake => "brake",
+        CommonChannel::Clutch => "clutch",
+        CommonChannel::Steering => "steer_angle",
+        CommonChannel::Fuel => "fuel",
+        CommonChannel::WaterTemp => "water_temp",
+    })
+}
 
 /// Gap in graphics samples over which distance is not interpolated.
 const MAX_INTERP_GAP_S: f64 = 0.5;
@@ -40,6 +73,14 @@ impl GameDecoder for AcrDecoder {
 
     fn trims_runs(&self) -> bool {
         true
+    }
+
+    fn live_channels(&self) -> Vec<Channel> {
+        live_channels()
+    }
+
+    fn common_channel(&self, c: CommonChannel) -> Option<&'static str> {
+        common_channel(c)
     }
 
     /// Each finished run keeps its frames up to the next run's start. That
@@ -183,4 +224,37 @@ fn build_runs(gfx: &[GfxSample], frame_t: &[f64], distance: &[f32]) -> Vec<Run> 
         });
     }
     runs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn live_channel_names_are_unique_and_keep_physics_names() {
+        let live = live_channels();
+        let names: HashSet<&str> = live.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names.len(), live.len());
+        let physics = page_channels(Page::Physics);
+        assert!(physics.iter().zip(&live).all(|(p, l)| p.name == l.name));
+        for page in [Page::Physics, Page::Graphics, Page::Static] {
+            assert!(live.iter().any(|c| c.page == page.name()));
+        }
+    }
+
+    #[test]
+    fn common_channels_exist_with_matching_units() {
+        let live = live_channels();
+        for c in CommonChannel::ALL {
+            let name = AcrDecoder
+                .common_channel(c)
+                .expect("ACR publishes every common channel");
+            let ch = live
+                .iter()
+                .find(|l| l.name == name)
+                .unwrap_or_else(|| panic!("{name} missing"));
+            assert_eq!(ch.unit, c.unit(), "{name}");
+        }
+    }
 }
