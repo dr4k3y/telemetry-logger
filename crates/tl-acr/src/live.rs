@@ -175,6 +175,13 @@ impl LiveSource for AcrLive {
         (!track.trim().is_empty()).then_some(track)
     }
 
+    fn car(&mut self) -> Option<String> {
+        self.maps.as_ref()?;
+        self.refresh_static();
+        let car = wstr(&self.statics.car_model);
+        (!car.trim().is_empty()).then_some(car)
+    }
+
     /// Physics and graphics are copied like the capture source does: again
     /// while the packet id changes during the copy. The static page has no
     /// packet id; it only changes when a stage is loaded and is copied once.

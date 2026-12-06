@@ -17,6 +17,10 @@ pub const BAR_RANGE_S: std::ops::RangeInclusive<f64> = 0.2..=10.0;
 pub const WIDGET_SIZE_RANGE: std::ops::RangeInclusive<f32> = 10.0..=2000.0;
 pub const WIDGET_HZ_RANGE: std::ops::RangeInclusive<u8> = 5..=30;
 pub const WIDGET_RADIUS_RANGE: std::ops::RangeInclusive<f32> = 0.0..=50.0;
+/// Allowed lock-to-lock steering rotation (degrees) in the per-car table.
+pub const STEERING_LOCK_RANGE: std::ops::RangeInclusive<f32> = 90.0..=1440.0;
+/// Used by [`SteeringLock::clamped`] for a value that is not a number.
+const STEERING_LOCK_DEFAULT: f32 = 540.0;
 
 /// Every overlay has its own section; new overlays add a field here.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -26,12 +30,73 @@ pub struct OverlaysSection {
     pub delta: DeltaOverlay,
     /// User-built widgets (`[[overlays.widgets]]`).
     pub widgets: Vec<CustomWidgetConfig>,
+    /// Lock-to-lock steering wheel rotation per car, for games that do not
+    /// publish it (`[[overlays.steering_locks]]`). See
+    /// [`OverlaysSection::steering_lock`].
+    pub steering_locks: Vec<SteeringLock>,
+}
+
+/// [`OverlaysSection::steering_lock`] on a table.
+pub fn steering_lock_in(locks: &[SteeringLock], game: &str, car: &str) -> Option<f32> {
+    let car = car.trim();
+    locks
+        .iter()
+        .find(|l| l.game == game && l.car.trim().eq_ignore_ascii_case(car))
+        .map(|l| l.degrees)
+        .filter(|d| d.is_finite() && *d > 0.0)
+}
+
+/// One row of the per-car steering lock table.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SteeringLock {
+    /// Game id (`acr`, `lmu`), the same as in recordings.
+    pub game: String,
+    /// Car name, the same value recordings store as `car`.
+    pub car: String,
+    /// Lock-to-lock rotation of the wheel in degrees.
+    pub degrees: f32,
+}
+
+impl Default for SteeringLock {
+    fn default() -> Self {
+        Self {
+            game: String::new(),
+            car: String::new(),
+            degrees: STEERING_LOCK_DEFAULT,
+        }
+    }
+}
+
+impl SteeringLock {
+    /// The row with `degrees` in [`STEERING_LOCK_RANGE`].
+    pub fn clamped(&self) -> Self {
+        let degrees = if self.degrees.is_finite() {
+            self.degrees
+                .clamp(*STEERING_LOCK_RANGE.start(), *STEERING_LOCK_RANGE.end())
+        } else {
+            STEERING_LOCK_DEFAULT
+        };
+        Self {
+            degrees,
+            ..self.clone()
+        }
+    }
 }
 
 impl OverlaysSection {
     /// Whether any overlay is switched on (the logger then starts `tl-overlay`).
     pub fn any_enabled(&self) -> bool {
         self.delta.enabled || self.widgets.iter().any(|w| w.widget.enabled)
+    }
+
+    /// Lock-to-lock steering rotation of `car` in `game` from the table.
+    ///
+    /// `game` must match exactly; `car` is compared after trimming and
+    /// ignoring case. The first matching row wins. A row whose degrees are
+    /// not a positive number is ignored.
+    pub fn steering_lock(&self, game: &str, car: &str) -> Option<f32> {
+        steering_lock_in(&self.steering_locks, game, car)
     }
 
     /// Placement of an overlay, if it exists.
@@ -89,6 +154,11 @@ impl OverlaysSection {
                 .widgets
                 .iter()
                 .map(CustomWidgetConfig::clamped)
+                .collect(),
+            steering_locks: self
+                .steering_locks
+                .iter()
+                .map(SteeringLock::clamped)
                 .collect(),
         }
     }
@@ -425,6 +495,83 @@ mod tests {
         assert!(!Config::default().overlays.any_enabled());
     }
 
+    fn lock(game: &str, car: &str, degrees: f32) -> SteeringLock {
+        SteeringLock {
+            game: game.into(),
+            car: car.into(),
+            degrees,
+        }
+    }
+
+    #[test]
+    fn steering_lock_lookup() {
+        let o = OverlaysSection {
+            steering_locks: vec![
+                lock("acr", "  Porsche 911 GT3 ", 900.0),
+                lock("acr", "porsche 911 gt3", 720.0),
+                lock("lmu", "Oreca 07", 480.0),
+                lock("acr", "Broken", 0.0),
+            ],
+            ..OverlaysSection::default()
+        };
+        // Trimmed and case-insensitive; the first row wins.
+        assert_eq!(o.steering_lock("acr", "PORSCHE 911 GT3"), Some(900.0));
+        assert_eq!(o.steering_lock("acr", " porsche 911 gt3	"), Some(900.0));
+        // The game must match exactly.
+        assert_eq!(o.steering_lock("lmu", "Porsche 911 GT3"), None);
+        assert_eq!(o.steering_lock("ACR", "Porsche 911 GT3"), None);
+        assert_eq!(o.steering_lock("lmu", "oreca 07"), Some(480.0));
+        assert_eq!(o.steering_lock("acr", "Unknown"), None);
+        assert_eq!(o.steering_lock("acr", ""), None);
+        // Not a usable value.
+        assert_eq!(o.steering_lock("acr", "Broken"), None);
+        assert_eq!(OverlaysSection::default().steering_lock("acr", "x"), None);
+    }
+
+    #[test]
+    fn steering_locks_round_trip_and_old_files_load() {
+        let old: Config = toml::from_str(
+            "[overlays.delta]
+enabled = true
+",
+        )
+        .unwrap();
+        assert!(old.overlays.steering_locks.is_empty());
+        let none: Config = toml::from_str("").unwrap();
+        assert!(none.overlays.steering_locks.is_empty());
+
+        let mut c = Config::default();
+        c.overlays.steering_locks = vec![
+            lock("acr", "Porsche 911 GT3", 900.0),
+            lock("lmu", "Oreca 07", 480.0),
+        ];
+        // A table alone does not switch an overlay on.
+        assert!(!c.overlays.any_enabled());
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(text.contains("[[overlays.steering_locks]]"), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back, c);
+
+        let c: Config = toml::from_str(
+            "[[overlays.steering_locks]]
+game = 'acr'
+car = 'X'
+degrees = 99999
+
+[[overlays.steering_locks]]
+game = 'acr'
+car = 'Y'
+",
+        )
+        .unwrap();
+        let o = c.overlays.clamped();
+        assert_eq!(o.steering_locks[0].degrees, 1440.0);
+        // A missing value gets the default.
+        assert_eq!(o.steering_locks[1].degrees, 540.0);
+        assert_eq!(lock("a", "b", 10.0).clamped().degrees, 90.0);
+        assert_eq!(lock("a", "b", f32::NAN).clamped().degrees, 540.0);
+    }
+
     #[test]
     fn placement_is_saved_without_touching_other_settings() {
         let path =
@@ -717,6 +864,7 @@ name = "Minimal"
                 ..DeltaOverlay::default()
             },
             widgets: vec![w],
+            ..OverlaysSection::default()
         }
         .clamped();
         assert_eq!(o.delta.opacity, 1.0);

@@ -22,6 +22,18 @@
 //! formula gives no result. Values are never kept from an earlier tick: a
 //! failed read gives `None` straight away.
 //!
+//! # Fallbacks
+//!
+//! [`LiveValues::set_fallback`] gives a [`CommonChannel`] a value for games
+//! that do not publish it (the steering lock of a car from the user's table).
+//! It is used when the channel is unmapped in the running game, or its
+//! decoded value is missing, not finite or <= 0. It is meant for channels
+//! where 0 means "unknown", like the steering lock; do not use it for a
+//! channel where 0 is a real reading. The resolved value is what leaves,
+//! computed channels and graph history all see. A fallback is not a need
+//! of its own, but an unmapped channel with a fallback needs no page, so a
+//! widget using only it still updates.
+//!
 //! # History
 //!
 //! Only sources used by graph elements keep history. It holds
@@ -164,6 +176,28 @@ pub struct LiveValues {
     timing: TimingSnapshot,
     /// Some leaf is a timing source.
     has_timing: bool,
+    /// Fallback values by common channel; see [`LiveValues::set_fallback`].
+    /// Not part of the needs: [`LiveValues::set_needs`] and
+    /// [`LiveValues::clear`] keep it.
+    fallbacks: Vec<(CommonChannel, f32)>,
+}
+
+/// The decoded value, or the fallback when there is no usable decoded value.
+fn resolved(
+    source: &Source,
+    decoded: Option<f32>,
+    fallbacks: &[(CommonChannel, f32)],
+) -> Option<f32> {
+    let Source::Common(c) = source else {
+        return decoded;
+    };
+    if decoded.is_some_and(|v| v.is_finite() && v > 0.0) {
+        return decoded;
+    }
+    match fallbacks.iter().find(|(f, _)| f == c) {
+        Some((_, v)) => Some(*v),
+        None => decoded,
+    }
 }
 
 impl LiveValues {
@@ -277,7 +311,34 @@ impl LiveValues {
         Some((page, channel.clone()))
     }
 
-    /// Forget all needs: nothing is read and every value is `None`.
+    /// Sets (or with `None` removes) the value to use for `c` when the game
+    /// does not give one. Call it when the session or the settings change,
+    /// not per tick; it takes effect from the next [`LiveValues::update`].
+    ///
+    /// The fallback replaces the channel when it is unmapped in the running
+    /// game, or its decoded value is missing, NaN, infinite or <= 0. That
+    /// last rule suits channels where 0 means "unknown", like
+    /// [`CommonChannel::SteeringLock`]; do not use a fallback for a channel
+    /// where 0 is a valid reading. A value that is not finite is ignored
+    /// like `None`.
+    ///
+    /// The fallback survives [`LiveValues::set_needs`] and
+    /// [`LiveValues::clear`]: it describes the car, not the widgets, and the
+    /// caller removes it when the game is gone.
+    pub fn set_fallback(&mut self, c: CommonChannel, v: Option<f32>) {
+        let v = v.filter(|v| v.is_finite());
+        match (self.fallbacks.iter().position(|(f, _)| *f == c), v) {
+            (Some(i), Some(v)) => self.fallbacks[i].1 = v,
+            (Some(i), None) => {
+                self.fallbacks.swap_remove(i);
+            }
+            (None, Some(v)) => self.fallbacks.push((c, v)),
+            (None, None) => {}
+        }
+    }
+
+    /// Forget all needs: nothing is read and every value is `None`. Keeps
+    /// the fallbacks, see [`LiveValues::set_fallback`].
     pub fn clear(&mut self) {
         self.game.clear();
         self.pages.clear();
@@ -312,10 +373,10 @@ impl LiveValues {
             p.ok = src.read_page(&p.name, &mut p.buf);
             any |= p.ok;
         }
-        let any = any || self.has_timing;
+        let mut any = any || self.has_timing;
 
         for leaf in &mut self.leaves {
-            leaf.value = match (&leaf.source, &leaf.decode) {
+            let decoded = match (&leaf.source, &leaf.decode) {
                 (Source::Timing(t), _) => self.timing.get(*t),
                 (_, Some((page, channel))) if self.pages[*page].ok => {
                     let v = channel.value(&self.pages[*page].buf);
@@ -323,6 +384,11 @@ impl LiveValues {
                 }
                 _ => None,
             };
+            leaf.value = resolved(&leaf.source, decoded, &self.fallbacks);
+            // An unmapped channel with a fallback needs no page.
+            any |= leaf.decode.is_none()
+                && leaf.value.is_some()
+                && matches!(leaf.source, Source::Common(_));
         }
 
         for w in &mut self.widgets {
@@ -575,6 +641,15 @@ mod tests {
     }
 
     fn needs(widgets: &[Widget], hz: f32) -> LiveValues {
+        needs_with(widgets, hz, &channels(), &common)
+    }
+
+    fn needs_with(
+        widgets: &[Widget],
+        hz: f32,
+        channels: &[Channel],
+        common: &dyn Fn(CommonChannel) -> Option<&'static str>,
+    ) -> LiveValues {
         let compiled: Vec<CompiledWidget> = widgets
             .iter()
             .map(|w| {
@@ -585,8 +660,133 @@ mod tests {
             .collect();
         let pairs: Vec<(&Widget, &CompiledWidget)> = widgets.iter().zip(&compiled).collect();
         let mut v = LiveValues::new();
-        v.set_needs("acr", &channels(), &common, &pairs, hz);
+        v.set_needs("acr", channels, common, &pairs, hz);
         v
+    }
+
+    /// A game that publishes the steering lock as "Lock" on page "c".
+    fn lock_game() -> (Vec<Channel>, impl Fn(CommonChannel) -> Option<&'static str>) {
+        let mut ch = channels();
+        ch.push(channel("c", "Lock", 0));
+        let map = |c: CommonChannel| match c {
+            CommonChannel::SteeringLock => Some("Lock"),
+            other => common(other),
+        };
+        (ch, map)
+    }
+
+    const LOCK: CommonChannel = CommonChannel::SteeringLock;
+
+    #[test]
+    fn fallback_fills_an_unmapped_channel() {
+        let w = widget(
+            1,
+            &[("half", "steering_lock / 2")],
+            vec![value(com(LOCK)), value(comp("half")), graph(com(LOCK), 0.2)],
+        );
+        // `common` does not map the lock: only the fallback can give it.
+        let mut v = needs(&[w], 20.0);
+        let mut src = Fake::new();
+        assert_eq!(v.needed_pages().count(), 0);
+        // No fallback yet: no page and nothing to update.
+        assert!(!v.update(&mut src));
+        assert_eq!(v.get(&com(LOCK)), None);
+
+        v.set_fallback(LOCK, Some(900.0));
+        for _ in 0..6 {
+            assert!(v.update(&mut src));
+        }
+        assert_eq!(src.reads("a") + src.reads("b") + src.reads("c"), 0);
+        assert_eq!(v.get(&com(LOCK)), Some(900.0));
+        assert_eq!(v.for_widget(1).get(&com(LOCK)), Some(900.0));
+        assert_eq!(v.for_widget(1).get(&comp("half")), Some(450.0));
+        assert_eq!(v.history(&com(LOCK)), [900.0; 4]);
+
+        // Removing it gives nothing again.
+        v.set_fallback(LOCK, None);
+        assert!(!v.update(&mut src));
+        assert_eq!(v.get(&com(LOCK)), None);
+        assert_eq!(v.for_widget(1).get(&comp("half")), None);
+    }
+
+    #[test]
+    fn telemetry_wins_over_the_fallback_unless_missing_or_zero() {
+        let (ch, map) = lock_game();
+        let w = widget(
+            1,
+            &[("half", "steering_lock / 2")],
+            vec![value(com(LOCK)), value(comp("half"))],
+        );
+        let mut v = needs_with(&[w], 20.0, &ch, &map);
+        assert_eq!(v.needed_pages().collect::<Vec<_>>(), ["c"]);
+        v.set_fallback(LOCK, Some(900.0));
+        let mut src = Fake::new();
+
+        // The game's value wins.
+        src.set("c", 0, 480.0);
+        assert!(v.update(&mut src));
+        assert_eq!(v.get(&com(LOCK)), Some(480.0));
+        assert_eq!(v.for_widget(1).get(&comp("half")), Some(240.0));
+
+        // The game says 0: unknown, so the fallback.
+        src.set("c", 0, 0.0);
+        assert!(v.update(&mut src));
+        assert_eq!(v.get(&com(LOCK)), Some(900.0));
+        assert_eq!(v.for_widget(1).get(&comp("half")), Some(450.0));
+
+        // NaN and negative values too.
+        src.set("c", 0, f32::NAN);
+        assert!(v.update(&mut src));
+        assert_eq!(v.get(&com(LOCK)), Some(900.0));
+        src.set("c", 0, -5.0);
+        assert!(v.update(&mut src));
+        assert_eq!(v.get(&com(LOCK)), Some(900.0));
+
+        // The page cannot be read: the fallback is the value of this tick.
+        src.set("c", 0, 480.0);
+        src.failing.push("c");
+        v.update(&mut src);
+        assert_eq!(v.get(&com(LOCK)), Some(900.0));
+        src.failing.clear();
+
+        // Without a fallback a 0 stays 0 and a missing value stays missing.
+        v.set_fallback(LOCK, None);
+        src.set("c", 0, 0.0);
+        assert!(v.update(&mut src));
+        assert_eq!(v.get(&com(LOCK)), Some(0.0));
+        src.failing.push("c");
+        v.update(&mut src);
+        assert_eq!(v.get(&com(LOCK)), None);
+    }
+
+    #[test]
+    fn fallback_applies_to_graph_history_and_survives_set_needs() {
+        let (ch, map) = lock_game();
+        let w = widget(1, &[], vec![graph(com(LOCK), 0.2)]);
+        let mut v = needs_with(std::slice::from_ref(&w), 20.0, &ch, &map);
+        v.set_fallback(LOCK, Some(900.0));
+        let mut src = Fake::new();
+        src.set("c", 0, 480.0);
+        v.update(&mut src);
+        src.set("c", 0, 0.0);
+        v.update(&mut src);
+        v.update(&mut src);
+        assert_eq!(v.history(&com(LOCK)), [480.0, 900.0, 900.0]);
+
+        // New needs keep the fallback.
+        let (c, _) = w.compile();
+        v.set_needs("acr", &ch, &map, &[(&w, &c)], 20.0);
+        v.update(&mut src);
+        assert_eq!(v.get(&com(LOCK)), Some(900.0));
+        v.clear();
+        v.set_needs("acr", &ch, &map, &[(&w, &c)], 20.0);
+        v.update(&mut src);
+        assert_eq!(v.get(&com(LOCK)), Some(900.0));
+        // A fallback of another channel does not leak into this one.
+        v.set_fallback(LOCK, None);
+        v.set_fallback(CommonChannel::Speed, Some(1.0));
+        v.update(&mut src);
+        assert_eq!(v.get(&com(LOCK)), Some(0.0));
     }
 
     #[test]

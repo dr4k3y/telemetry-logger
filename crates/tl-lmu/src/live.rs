@@ -206,6 +206,13 @@ impl LiveSource for LmuLive {
         (!track.is_empty()).then_some(track)
     }
 
+    fn car(&mut self) -> Option<String> {
+        if !self.source.is_attached() {
+            return None;
+        }
+        self.source.car()
+    }
+
     /// Only `telemetry`, the player's record (no page while the player is
     /// not in a car). Copied like the capture source does: until two copies
     /// in a row are equal.

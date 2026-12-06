@@ -62,6 +62,12 @@ pub trait LiveSource: Send {
     /// (called when the session changes).
     fn track(&mut self) -> Option<String>;
 
+    /// Car name, the same value recordings store as `car` (called when the
+    /// session changes). `None` when unknown or not provided by the game.
+    fn car(&mut self) -> Option<String> {
+        None
+    }
+
     /// Copy the latest consistent copy of the page named `page` (the
     /// `Channel::page` of the game's channels, e.g. `physics`) into `buf`.
     ///

@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use tl_analysis::Channel;
+use tl_analysis::{Channel, CommonChannel};
 use tl_capture::OutputConfig;
 use tl_live::{
     DeltaView, FollowEvent, LiveFollower, LiveSource, LiveValues, RefSource, TimingSnapshot,
@@ -24,8 +24,8 @@ use tl_live::{
 use tl_settings::Config;
 use tl_settings::applog::AppLog;
 use tl_settings::overlay_config::{
-    CustomWidgetConfig, DeltaOverlay, Placement, ReferenceMode, WidgetId, fractions, place,
-    save_widget_placement, unit_px,
+    CustomWidgetConfig, DeltaOverlay, Placement, ReferenceMode, SteeringLock, WidgetId, fractions,
+    place, save_widget_placement, steering_lock_in, unit_px,
 };
 use tl_widgets::{CompiledWidget, SampleValues, Values, Widget, build_into};
 use tl_win::ProcessWatch;
@@ -136,6 +136,11 @@ pub struct App {
     /// Enabled custom widgets, in settings order.
     custom: Vec<Custom>,
     output: OutputConfig,
+    /// The per-car steering lock table of the settings.
+    steering_locks: Vec<SteeringLock>,
+    /// Car of the current session, as the game reports it; `None` when
+    /// unknown or no game is followed.
+    car: Option<String>,
 
     follower: LiveFollower,
     loader: Loader,
@@ -194,6 +199,8 @@ pub fn run(opts: Options) -> Result<()> {
         delta: DeltaOverlay::default(),
         custom: Vec::new(),
         output: OutputConfig::default(),
+        steering_locks: Vec::new(),
+        car: None,
         follower: LiveFollower::new(sources, f64::from(IDLE_MS) / 1000.0),
         loader: {
             let waker = waker.clone();
@@ -277,6 +284,7 @@ impl App {
             Ok(c) => {
                 let overlays = c.overlays.clamped();
                 self.delta = overlays.delta;
+                self.steering_locks = overlays.steering_locks;
                 let log = &mut self.log;
                 self.custom = overlays
                     .widgets
@@ -288,6 +296,8 @@ impl App {
             }
             Err(e) => self.log.line(&format!("cannot read the settings: {e:#}")),
         }
+        // The user may have edited the table while driving.
+        self.refresh_steering_lock();
         // The widgets may have changed: work out their needs again.
         self.needs_for = None;
         let wanted: Vec<WidgetId> = std::iter::once(WidgetId::Delta)
@@ -322,6 +332,17 @@ impl App {
         self.request_reference();
     }
 
+    /// Hands the lock of the current car from the settings table to
+    /// `values`, as the fallback for games that do not publish it. Removes
+    /// it when no game is followed or the car is not in the table.
+    fn refresh_steering_lock(&mut self) {
+        let lock = match (self.follower.game(), &self.car) {
+            (Some(game), Some(car)) => steering_lock_in(&self.steering_locks, game, car),
+            _ => None,
+        };
+        self.values.set_fallback(CommonChannel::SteeringLock, lock);
+    }
+
     /// Ask for the saved reference the settings and the session call for.
     fn request_reference(&mut self) {
         let req = match self.delta.reference {
@@ -348,9 +369,13 @@ impl App {
         let now = self.now();
         let log = &mut self.log;
         let mut session_changed = false;
+        let mut exited = false;
         self.follower.poll(now, |e| match e {
             FollowEvent::Attached { game } => log.line(&format!("{game} running")),
-            FollowEvent::Exited { game } => log.line(&format!("{game} exited")),
+            FollowEvent::Exited { game } => {
+                log.line(&format!("{game} exited"));
+                exited = true;
+            }
             FollowEvent::Session { stage } => {
                 log.line(&format!(
                     "session: {}",
@@ -368,8 +393,19 @@ impl App {
                 if new_best { ", new best" } else { "" }
             )),
         });
+        if exited {
+            self.car = None;
+        }
         if session_changed {
+            self.car = self.follower.source_mut().and_then(|s| s.car());
+            self.log.line(&format!(
+                "car: {}",
+                self.car.as_deref().unwrap_or("unknown")
+            ));
             self.request_reference();
+        }
+        if exited || session_changed {
+            self.refresh_steering_lock();
         }
     }
 
