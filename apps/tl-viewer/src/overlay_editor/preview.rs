@@ -11,7 +11,7 @@
 //! pages (ACR graphics and static), other games' channels and timing values
 //! have no data and show as missing.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, RichText};
 use tl_analysis::{Channel, ChannelSource};
 use tl_widgets::eval::{
-    History, computed_value, eval_in_order, graph_histories, history_of, history_time,
+    History, computed_index, computed_value, eval_in_order, graph_histories, history_of, time_back,
+    update_histories, whole_steps,
 };
 use tl_widgets::{CompiledWidget, SampleValues, Source, Values, Widget};
 
@@ -83,11 +84,39 @@ fn clock(seconds: f64) -> String {
 // ---------------------------------------------------------------------------
 // Values of a recording
 
-/// A leaf source of the widget and the channel that serves it.
+/// A decoded channel of the recording, by the name the channel list gives it.
+struct Column {
+    name: String,
+    /// One value per frame; `None` until decoded.
+    values: Option<Vec<f32>>,
+}
+
+/// A leaf source of the widget and the column that serves it.
 struct Leaf {
     source: Source,
-    /// Name of a channel of the recording, `None` when there is none.
-    channel: Option<String>,
+    /// Index into `RecordingValues::columns`, `None` when the recording has
+    /// no channel for the source.
+    column: Option<usize>,
+}
+
+/// Where the values of one history come from, found once in `set_widget`.
+enum Slot {
+    /// A leaf source: its column, if it has one.
+    Column(Option<usize>),
+    /// A computed channel: its place in the evaluation order, if it has one.
+    Computed(Option<usize>),
+}
+
+/// The finite value of `column` at frame `f`.
+fn column_value(columns: &[Column], column: Option<usize>, f: usize) -> Option<f32> {
+    let values = columns.get(column?)?.values.as_ref()?;
+    values.get(f).copied().filter(|v| v.is_finite())
+}
+
+/// Value of the leaf source `s` at frame `f`.
+fn leaf_value(leaves: &[Leaf], columns: &[Column], s: &Source, f: usize) -> Option<f32> {
+    let leaf = leaves.iter().find(|l| &l.source == s)?;
+    column_value(columns, leaf.column, f)
 }
 
 /// The values of one widget's sources in a recording, at a cursor time.
@@ -98,8 +127,9 @@ struct Leaf {
 /// redraw rate.
 pub struct RecordingValues {
     frame_t: Vec<f64>,
-    /// Decoded channel values by channel name, one per frame.
-    columns: HashMap<String, Vec<f32>>,
+    /// Channels seen so far, decoded or not. Only grows, so an index stays
+    /// valid.
+    columns: Vec<Column>,
     compiled: CompiledWidget,
     leaves: Vec<Leaf>,
     redraw_hz: u8,
@@ -111,6 +141,8 @@ pub struct RecordingValues {
     /// The same for another frame, while filling histories.
     scratch: Vec<Option<f32>>,
     histories: Vec<History>,
+    /// One per history.
+    slots: Vec<Slot>,
     /// The values must be made again for the cursor.
     stale: bool,
 }
@@ -122,7 +154,7 @@ impl RecordingValues {
         let cursor = frame_t.first().copied().unwrap_or(0.0);
         Self {
             frame_t,
-            columns: HashMap::new(),
+            columns: Vec::new(),
             compiled: CompiledWidget::default(),
             leaves: Vec::new(),
             redraw_hz: 1,
@@ -131,6 +163,7 @@ impl RecordingValues {
             computed: Vec::new(),
             scratch: Vec::new(),
             histories: Vec::new(),
+            slots: Vec::new(),
             stale: true,
         }
     }
@@ -147,25 +180,47 @@ impl RecordingValues {
         self.cursor
     }
 
+    /// Index of the column `name`; a new, undecoded one when it is not known.
+    fn column_index(&mut self, name: String) -> usize {
+        match self.columns.iter().position(|c| c.name == name) {
+            Some(i) => i,
+            None => {
+                self.columns.push(Column { name, values: None });
+                self.columns.len() - 1
+            }
+        }
+    }
+
     /// Takes over a (changed) widget: finds its leaf sources, resolves each
-    /// to a channel with `resolve` and sizes the histories. Decoded columns
-    /// are kept.
+    /// to a channel with `resolve` and then to a column, and sizes the
+    /// histories. Decoded columns are kept.
     pub fn set_widget(&mut self, w: &Widget, resolve: &dyn Fn(&Source) -> Option<String>) {
         let (compiled, _errors) = w.compile();
-        self.leaves = compiled
-            .leaf_sources(w)
-            .into_iter()
-            .map(|source| Leaf {
-                channel: resolve(&source),
-                source,
-            })
-            .collect();
+        let mut leaves = Vec::new();
+        for source in compiled.leaf_sources(w) {
+            let column = resolve(&source).map(|name| self.column_index(name));
+            leaves.push(Leaf { source, column });
+        }
         let n = compiled.order().len();
         self.computed = vec![None; n];
         self.scratch = vec![None; n];
-        self.compiled = compiled;
         self.redraw_hz = w.redraw_hz.max(1);
         self.histories = graph_histories(w, f32::from(self.redraw_hz));
+        self.slots = self
+            .histories
+            .iter()
+            .map(|h| match &h.source {
+                Source::Computed(name) => Slot::Computed(computed_index(compiled.order(), name)),
+                other => Slot::Column(
+                    leaves
+                        .iter()
+                        .find(|l| &l.source == other)
+                        .and_then(|l| l.column),
+                ),
+            })
+            .collect();
+        self.compiled = compiled;
+        self.leaves = leaves;
         self.stale = true;
     }
 
@@ -173,11 +228,11 @@ impl RecordingValues {
     pub fn missing(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for l in &self.leaves {
-            if let Some(c) = &l.channel
-                && !self.columns.contains_key(c)
-                && !out.contains(c)
+            if let Some(c) = l.column.map(|i| &self.columns[i])
+                && c.values.is_none()
+                && !out.contains(&c.name)
             {
-                out.push(c.clone());
+                out.push(c.name.clone());
             }
         }
         out
@@ -187,7 +242,7 @@ impl RecordingValues {
     pub fn unresolved(&self) -> Vec<&Source> {
         self.leaves
             .iter()
-            .filter(|l| l.channel.is_none())
+            .filter(|l| l.column.is_none())
             .map(|l| &l.source)
             .collect()
     }
@@ -203,7 +258,8 @@ impl RecordingValues {
         if values.len() != self.frame_t.len() {
             return false;
         }
-        self.columns.insert(name, values);
+        let i = self.column_index(name);
+        self.columns[i].values = Some(values);
         self.stale = true;
         true
     }
@@ -211,53 +267,66 @@ impl RecordingValues {
     /// Moves the cursor to `t` (clamped to the recording) and makes the
     /// values and histories for it. Does nothing when nothing changed; does
     /// not allocate once the histories have their size.
+    ///
+    /// A move forward by whole samples (at the widget's redraw rate) keeps
+    /// the older history values and makes only the new ones. Any other move,
+    /// a new widget or a new column makes them all. The result is the same
+    /// either way, up to which frame a history time right between two frames
+    /// picks.
     pub fn set_cursor(&mut self, t: f64) {
         let (a, b) = self.span();
         let t = if t.is_nan() { a } else { t.clamp(a, b) };
         if !self.stale && t == self.cursor {
             return;
         }
+        let hz = f64::from(self.redraw_hz);
+        let steps = if self.stale {
+            None
+        } else {
+            whole_steps(self.cursor, t, hz)
+        };
         self.cursor = t;
         self.stale = false;
-        let mut computed = std::mem::take(&mut self.computed);
-        let mut scratch = std::mem::take(&mut self.scratch);
-        let mut histories = std::mem::take(&mut self.histories);
-        let hz = f64::from(self.redraw_hz);
         self.frame = nearest_frame(&self.frame_t, t);
-        match self.frame {
-            Some(f) => self.eval_at(f, &mut computed),
+        let Self {
+            frame_t,
+            columns,
+            compiled,
+            leaves,
+            computed,
+            scratch,
+            histories,
+            slots,
+            frame,
+            ..
+        } = self;
+        let order = compiled.order();
+        match *frame {
+            Some(f) => eval_in_order(order, &|s| leaf_value(leaves, columns, s, f), computed),
             None => computed.fill(None),
         }
-        for h in &mut histories {
-            let n = h.values.len();
-            for i in 0..n {
+        // The `back` the frame below is for, and that frame.
+        let mut at: (usize, Option<usize>) = (usize::MAX, None);
+        // The frame whose computed channels are in `scratch`.
+        let mut evaluated = None;
+        update_histories(histories, steps, &mut |back, h| {
+            if at.0 != back {
                 // Nothing before the first frame.
-                let ti = history_time(t, i, n, hz).max(a);
-                let v = nearest_frame(&self.frame_t, ti).and_then(|f| match &h.source {
-                    Source::Computed(name) => {
-                        self.eval_at(f, &mut scratch);
-                        computed_value(self.compiled.order(), &scratch, name)
-                    }
-                    other => self.leaf_value(other, f),
-                });
-                h.values[i] = v.unwrap_or(f32::NAN);
+                let ti = time_back(t, back, hz).max(a);
+                at = (back, nearest_frame(frame_t, ti));
             }
-        }
-        self.computed = computed;
-        self.scratch = scratch;
-        self.histories = histories;
-    }
-
-    /// Value of a leaf source at frame `f`.
-    fn leaf_value(&self, s: &Source, f: usize) -> Option<f32> {
-        let leaf = self.leaves.iter().find(|l| &l.source == s)?;
-        let column = self.columns.get(leaf.channel.as_deref()?)?;
-        column.get(f).copied().filter(|v| v.is_finite())
-    }
-
-    /// Evaluates every computed channel at frame `f` into `out`, in order.
-    fn eval_at(&self, f: usize, out: &mut [Option<f32>]) {
-        eval_in_order(self.compiled.order(), &|s| self.leaf_value(s, f), out);
+            let f = at.1?;
+            match &slots[h] {
+                Slot::Column(c) => column_value(columns, *c, f),
+                Slot::Computed(k) => {
+                    if evaluated != Some(f) {
+                        eval_in_order(order, &|s| leaf_value(leaves, columns, s, f), scratch);
+                        evaluated = Some(f);
+                    }
+                    scratch[(*k)?]
+                }
+            }
+        });
     }
 }
 
@@ -266,7 +335,7 @@ impl Values for RecordingValues {
         let f = self.frame?;
         match s {
             Source::Computed(name) => computed_value(self.compiled.order(), &self.computed, name),
-            other => self.leaf_value(other, f),
+            other => leaf_value(&self.leaves, &self.columns, other, f),
         }
     }
 
@@ -773,7 +842,7 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use tl_analysis::{CommonChannel, ValueKind};
-    use tl_widgets::eval::history_len;
+    use tl_widgets::eval::{history_len, history_time};
     use tl_widgets::{Computed, Element, ElementKind, GraphLine, Rgb, TimingValue, URect};
 
     use super::*;
@@ -1007,6 +1076,107 @@ mod tests {
         v.set_cursor(6.0);
         assert_eq!(v.history(&s).as_ptr(), ptr);
         assert_eq!(v.history(&s).len(), len);
+    }
+
+    /// A widget with leaf and computed graphs of different lengths.
+    fn busy_widget() -> Widget {
+        widget(
+            &[("kms", "speed / 3.6"), ("net", "kms - gas")],
+            vec![
+                graph(com(CommonChannel::Speed), 1.5),
+                graph(Source::Computed("net".into()), 0.8),
+                graph(Source::Computed("kms".into()), 2.0),
+                graph(Source::Computed("nope".into()), 1.0),
+                graph(Source::Timing(TimingValue::Delta), 1.0),
+            ],
+        )
+    }
+
+    /// Asserts that `a` and `b` give the same values and histories.
+    fn assert_same(a: &RecordingValues, b: &RecordingValues, sources: &[Source]) {
+        assert_eq!(a.cursor(), b.cursor());
+        let bits = |x: &[f32]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        for s in sources {
+            assert_eq!(a.get(s), b.get(s), "{s:?} at {}", a.cursor());
+            assert_eq!(
+                bits(a.history(s)),
+                bits(b.history(s)),
+                "{s:?} at {}",
+                a.cursor()
+            );
+        }
+    }
+
+    #[test]
+    fn moving_on_equals_a_full_rebuild() {
+        let w = busy_widget();
+        let sources = [
+            com(CommonChannel::Speed),
+            Source::Computed("net".into()),
+            Source::Computed("kms".into()),
+            Source::Computed("nope".into()),
+            Source::Timing(TimingValue::Delta),
+        ];
+        // Frames are at 10 Hz and the widget redraws at 10 Hz, so a whole
+        // step is 0.1 s. The cursors are off the frames, so that no history
+        // time is between two frames.
+        let mut moves = vec![2.03, 2.13, 2.23, 2.33, 2.43, 2.63, 2.93];
+        // More steps than a history holds, a jump, a seek back.
+        moves.extend([2.93 + 25.0 * 0.1, 7.77, 4.02, 4.02]);
+        // A part of a step, steps again, near the start and the end.
+        moves.extend([4.07, 4.17, 4.27]);
+        moves.extend((0..8).map(|i| 0.03 + f64::from(i) * 0.1));
+        moves.extend((0..8).map(|i| 9.53 + f64::from(i) * 0.1));
+        moves.extend([-5.0, 1e9]);
+        let mut v = recording(&w);
+        for &t in &moves {
+            v.set_cursor(t);
+            let mut fresh = recording(&w);
+            fresh.set_cursor(t);
+            assert_same(&v, &fresh, &sources);
+        }
+    }
+
+    #[test]
+    fn whole_steps_keep_the_older_values() {
+        let w = widget(&[], vec![graph(com(CommonChannel::Speed), 2.0)]);
+        let s = com(CommonChannel::Speed);
+        let mut v = recording(&w);
+        v.set_cursor(5.03);
+        // Mark an old value: a move of two steps shifts it by two places.
+        v.histories[0].values[10] = 12345.0;
+        v.set_cursor(5.23);
+        assert_eq!(v.history(&s)[8], 12345.0);
+        // Any other move, or new data, makes everything again.
+        v.set_cursor(5.28);
+        assert!(!v.history(&s).contains(&12345.0));
+        v.set_cursor(5.38);
+        v.histories[0].values[10] = 12345.0;
+        assert!(v.insert_column("brake".into(), vec![0.5; 101]));
+        v.set_cursor(5.48);
+        assert!(!v.history(&s).contains(&12345.0));
+    }
+
+    #[test]
+    fn leaves_resolve_to_columns_once() {
+        let w = widget(
+            &[("net", "speed - brake")],
+            vec![graph(Source::Computed("net".into()), 1.0)],
+        );
+        let mut v = recording(&w);
+        // `brake` is in the channel list, not decoded; it keeps its place
+        // when decoded later and when the widget changes.
+        assert_eq!(v.missing(), ["brake"]);
+        let n = v.columns.len();
+        assert!(v.insert_column("brake".into(), vec![1.0; 101]));
+        assert_eq!(v.columns.len(), n);
+        assert!(v.missing().is_empty());
+        let channels = [channel("speed_kmh"), channel("gas"), channel("brake")];
+        v.set_widget(&w, &|s| resolve_leaf(s, &channels));
+        assert_eq!(v.columns.len(), n);
+        assert!(v.missing().is_empty());
+        v.set_cursor(2.0);
+        assert_eq!(v.get(&Source::Computed("net".into())), Some(19.0));
     }
 
     #[test]

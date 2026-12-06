@@ -14,7 +14,8 @@ use tl_analysis::CommonChannel;
 use crate::compile::CompiledWidget;
 use crate::draw::Values;
 use crate::eval::{
-    History, computed_value, eval_in_order, graph_histories, history_of, history_time,
+    History, computed_index, computed_value, eval_in_order, graph_histories, history_of, time_back,
+    update_histories, whole_steps,
 };
 use crate::source::{Source, TimingValue};
 use crate::widget::Widget;
@@ -40,6 +41,15 @@ const REFERENCE_S: f64 = 120.0;
 /// The sample run time restarts after this many seconds.
 const RUN_S: f64 = 100.0;
 
+/// Where the values of one history come from, found once in
+/// [`SampleValues::new`].
+enum Slot {
+    /// A leaf source, sampled at the time of each value.
+    Leaf(Source),
+    /// A computed channel: its place in the evaluation order, if it has one.
+    Computed(Option<usize>),
+}
+
 /// Sample values for one widget. See the module docs.
 pub struct SampleValues {
     t: f64,
@@ -49,6 +59,8 @@ pub struct SampleValues {
     /// The same for an earlier time, while filling histories.
     scratch: Vec<Option<f32>>,
     histories: Vec<History>,
+    /// One per history.
+    slots: Vec<Slot>,
 }
 
 impl SampleValues {
@@ -58,12 +70,21 @@ impl SampleValues {
     pub fn new(widget: &Widget) -> Self {
         let (compiled, _errors) = widget.compile();
         let n = compiled.order().len();
+        let histories = graph_histories(widget, SAMPLE_HZ);
+        let slots = histories
+            .iter()
+            .map(|h| match &h.source {
+                Source::Computed(name) => Slot::Computed(computed_index(compiled.order(), name)),
+                other => Slot::Leaf(other.clone()),
+            })
+            .collect();
         let mut v = Self {
             t: 0.0,
             compiled,
             computed: vec![None; n],
             scratch: vec![None; n],
-            histories: graph_histories(widget, SAMPLE_HZ),
+            histories,
+            slots,
         };
         v.set_time(0.0);
         v
@@ -71,24 +92,38 @@ impl SampleValues {
 
     /// Moves the values to time `t` (seconds) and fills the histories with
     /// the values of the last samples up to `t`. Does not allocate.
+    ///
+    /// A move forward by whole samples ([`SAMPLE_HZ`]) keeps the older
+    /// values and makes only the new ones; any other move makes all of
+    /// them. The kept values were made for times that can differ from the
+    /// new grid by float rounding, which is far below what shows.
     pub fn set_time(&mut self, t: f64) {
+        let hz = f64::from(SAMPLE_HZ);
+        let steps = whole_steps(self.t, t, hz);
         self.t = t;
         let order = self.compiled.order();
         eval_in_order(order, &|s| sample(s, t), &mut self.computed);
-        for h in &mut self.histories {
-            let n = h.values.len();
-            for (i, slot) in h.values.iter_mut().enumerate() {
-                let ti = history_time(t, i, n, f64::from(SAMPLE_HZ));
-                let v = match &h.source {
-                    Source::Computed(name) => {
-                        eval_in_order(order, &|s| sample(s, ti), &mut self.scratch);
-                        computed_value(order, &self.scratch, name)
+        let Self {
+            histories,
+            scratch,
+            slots,
+            ..
+        } = self;
+        // The `back` whose computed channels are in `scratch`.
+        let mut evaluated = None;
+        update_histories(histories, steps, &mut |back, h| {
+            let ti = time_back(t, back, hz);
+            match &slots[h] {
+                Slot::Leaf(source) => sample(source, ti),
+                Slot::Computed(k) => {
+                    if evaluated != Some(back) {
+                        eval_in_order(order, &|s| sample(s, ti), scratch);
+                        evaluated = Some(back);
                     }
-                    other => sample(other, ti),
-                };
-                *slot = v.unwrap_or(f32::NAN);
+                    scratch[(*k)?]
+                }
             }
-        }
+        });
     }
 
     /// The time the values are for.
@@ -319,5 +354,86 @@ mod tests {
         let ptr = v.history(&com(CommonChannel::Throttle)).as_ptr();
         v.set_time(20.0);
         assert_eq!(v.history(&com(CommonChannel::Throttle)).as_ptr(), ptr);
+    }
+
+    /// Asserts that `a` and `b` have the same values and histories, up to
+    /// float rounding of the history times.
+    fn assert_same(a: &SampleValues, b: &SampleValues, sources: &[Source]) {
+        for s in sources {
+            let (x, y) = (a.get(s), b.get(s));
+            assert_eq!(x, y, "{s:?} at {}", a.time());
+            let (hx, hy) = (a.history(s), b.history(s));
+            assert_eq!(hx.len(), hy.len(), "{s:?}");
+            for (i, (p, q)) in hx.iter().zip(hy).enumerate() {
+                let same = (p.is_nan() && q.is_nan()) || (p - q).abs() < 1e-3;
+                assert!(same, "{s:?}[{i}] {p} != {q} at {}", a.time());
+            }
+        }
+    }
+
+    #[test]
+    fn moving_on_equals_a_full_rebuild() {
+        let w = widget(
+            &[("balance", "throttle - brake"), ("twice", "balance * 2")],
+            vec![
+                graph(com(CommonChannel::Throttle), 2.0),
+                graph(com(CommonChannel::Speed), 0.5),
+                graph(Source::Computed("twice".into()), 1.0),
+                graph(Source::Computed("balance".into()), 3.0),
+                graph(Source::Computed("nope".into()), 1.0),
+                graph(Source::Timing(TimingValue::Delta), 1.0),
+            ],
+        );
+        let sources = [
+            com(CommonChannel::Throttle),
+            com(CommonChannel::Speed),
+            Source::Computed("twice".into()),
+            Source::Computed("balance".into()),
+            Source::Computed("nope".into()),
+            Source::Timing(TimingValue::Delta),
+        ];
+        let step = 1.0 / f64::from(SAMPLE_HZ);
+        // Off the sample grid, so that no value sits on a jump of the
+        // sample functions.
+        let start = 10.0123;
+        let mut moves = vec![start];
+        // One step, then several, then more than a history holds.
+        moves.extend([start + step, start + 2.0 * step, start + 7.0 * step]);
+        moves.push(start + 7.0 * step + 100.0 * step);
+        // A jump, a seek back, a part of a step, the same time again.
+        moves.extend([42.0777, 3.0321, 3.0321 + 0.3 * step, 3.0321 + 0.3 * step]);
+        // Forward steps again, from a negative time too.
+        let mut t = 5.0123;
+        for _ in 0..30 {
+            moves.push(t);
+            t += step;
+        }
+        t = -1.0123;
+        for _ in 0..8 {
+            moves.push(t);
+            t += step;
+        }
+        let mut v = SampleValues::new(&w);
+        for &t in &moves {
+            v.set_time(t);
+            let mut fresh = SampleValues::new(&w);
+            fresh.set_time(t);
+            assert_same(&v, &fresh, &sources);
+        }
+    }
+
+    #[test]
+    fn whole_steps_keep_the_older_values() {
+        let w = widget(&[], vec![graph(com(CommonChannel::Throttle), 1.0)]);
+        let s = com(CommonChannel::Throttle);
+        let mut v = SampleValues::new(&w);
+        v.set_time(5.0123);
+        // Mark an old value: a move of two steps shifts it by two places.
+        v.histories[0].values[10] = 12345.0;
+        v.set_time(5.0123 + 2.0 / f64::from(SAMPLE_HZ));
+        assert_eq!(v.history(&s)[8], 12345.0);
+        // Any other move makes everything again.
+        v.set_time(5.0123 + 2.5 / f64::from(SAMPLE_HZ));
+        assert!(!v.history(&s).contains(&12345.0));
     }
 }
