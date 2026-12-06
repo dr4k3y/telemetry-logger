@@ -8,10 +8,8 @@ publish.workspace = true
 
 [dependencies]
 serde.workspace = true
-tl-analysis.workspace = true
-
-[dev-dependencies]
 toml.workspace = true
+tl-analysis.workspace = true
 
 [lints]
 workspace = true

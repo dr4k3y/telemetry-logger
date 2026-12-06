@@ -2763,6 +2763,7 @@ dependencies = [
  "tl-settings",
  "tl-widgets",
  "tl-win",
+ "toml 0.9.12+spec-1.1.0",
  "ureq",
  "winresource",
 ]

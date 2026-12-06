@@ -21,6 +21,7 @@ tl-live.workspace = true
 tl-settings.workspace = true
 tl-widgets.workspace = true
 tl-win.workspace = true
+toml.workspace = true
 ureq = { version = "3.5.2", default-features = false, features = ["native-tls", "json"] }
 
 [dev-dependencies]

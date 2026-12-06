@@ -16,6 +16,7 @@ mod expr;
 mod format;
 mod sample;
 mod source;
+mod templates;
 mod widget;
 
 pub use build::{EDIT_OUTLINE, GRID, build, build_into};
@@ -26,6 +27,7 @@ pub use expr::{BinOp, Expr, Func, MAX_DEPTH, MAX_NODES, ParseError, parse as par
 pub use format::{MISSING, format_delta, format_time, format_time_digits, format_value, quantise};
 pub use sample::{SAMPLE_HZ, SAMPLE_MAX_RPM, SampleValues};
 pub use source::{Source, TimingValue};
+pub use templates::{TEMPLATES, Template, template_widget};
 pub use widget::{
     Align, Computed, Element, ElementKind, Format, FormatStyle, GraphLine, Orientation, Size,
     Threshold, URect, Widget,
