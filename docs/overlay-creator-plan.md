@@ -1,6 +1,6 @@
 # Overlay creator plan (custom widgets from live game data)
 
-After approval this file is saved as `docs/overlay-creator-plan.md` (in English, same format as `docs/gui-performance-plan.md`). Tasks refer to functions and types, not line numbers. Next free ID: T46.
+Saved as `docs/overlay-creator-plan.md` after approval (in English, same format as `docs/gui-performance-plan.md`). Tasks refer to functions and types, not line numbers. Next free ID: T46.
 
 ## Context
 
@@ -228,3 +228,19 @@ Filled in by the reviewer after each task.
 
 | ID | Commit | Notes |
 |---|---|---|
+| T46 | 987db69 | Common channels per game; groundwork `CommonChannel` in 63ee9fb done by the main session; LMU Steering not mapped (unit %) |
+| T47 | 89a2106 | Live raw pages; interrupted by a usage limit, finished by the reviewer |
+| T48 | 0ddcf73 | Widget model crate `tl-widgets` |
+| T49 | 193d7b9 | Channel arithmetic: formula parser and evaluation |
+| T50 | 12a9487 | `LiveValues`: needed pages, computed channels, history |
+| T51 | 2cf81e0 | Display list builder for all element kinds; delta ported |
+| T52 | cdbabc8 | Canvas primitives and GDI executor |
+| T53 | d7df414 | Config: `[[overlays.widgets]]`, `WidgetId`, placement save |
+| T54 | 989cd72 | Multi-window overlay app |
+| T55 | ac59b1c | egui executor and widget preview |
+| T56 | 797638f | Overlays tab reorganisation; delta in the thumbnail is a stand-in box |
+| T57 | 7779a79 | Overlay editor window; interrupted by a usage limit, finished by a sonnet agent |
+| T58 | 7d9f8ac | Editor preview from a recording; covers only the recorded channel page |
+| T59 | 1d12759 | Templates, import and export |
+| T60 | 9f7c6bf | Timing values as sources |
+| T61 | docs | Docs: `architecture.md`, `overlay-widgets.md`, README |
