@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, RichText, Sense, Stroke, StrokeKind};
 use tl_settings::Config;
 use tl_settings::overlay_config::{
-    BAR_RANGE_S, CustomWidgetConfig, DeltaOverlay, OPACITY_RANGE, OverlaysSection, Placement,
-    ReferenceMode, SCALE_RANGE, STEERING_LOCK_RANGE, SteeringLock, WidgetId, delta_layout,
-    fractions, place, unit_px,
+    BAR_RANGE_S, DeltaOverlay, OPACITY_RANGE, OverlaysSection, Placement, ReferenceMode,
+    SCALE_RANGE, STEERING_LOCK_RANGE, SteeringLock, WidgetId, delta_layout, fractions, place,
+    unit_px,
 };
 use tl_widgets::{
     Align, DisplayList, DrawOp, EDIT_OUTLINE, PxRect, Rgba, SampleValues, TEMPLATES, Widget, build,
@@ -36,8 +36,6 @@ const THUMB_WIDTH: f32 = 300.0;
 const PREVIEW_STEP: f64 = 0.1;
 /// Longest widget name shown in the list before it is cut.
 const NAME_CHARS: usize = 24;
-/// How far a duplicated widget is moved, as a fraction of the room left.
-const DUPLICATE_NUDGE: f64 = 0.05;
 /// Name shown for a widget without a name.
 const UNNAMED: &str = "(unnamed)";
 /// Name of the built-in widget.
@@ -321,12 +319,12 @@ impl OverlaysTab {
             });
 
         if let Some(id) = duplicate
-            && let Some(new) = duplicate_widget(o, id)
+            && let Some(new) = o.duplicate_widget(id)
         {
             self.selected = WidgetId::Custom(new);
         }
         if let Some(id) = delete {
-            delete_widget(o, id);
+            o.delete_widget(id);
             self.confirm_delete = None;
         }
         if let Some(id) = export {
@@ -413,10 +411,7 @@ impl OverlaysTab {
     /// "Position and look". The id is free in the draft and in the settings
     /// file, so the editor never takes a number in use.
     fn insert_widget(&mut self, o: &mut OverlaysSection, w: Widget, settings_path: &Path) -> u32 {
-        let in_file = Config::load(settings_path)
-            .map(|c| c.overlays.next_widget_id())
-            .unwrap_or(1);
-        let id = add_widget(o, w, in_file);
+        let id = o.add_widget(w, o.next_free_widget_id(settings_path));
         self.selected = WidgetId::Custom(id);
         self.message = None;
         id
@@ -647,7 +642,7 @@ impl OverlaysTab {
         }
         self.editing = Some(Instant::now());
         if let Ok(c) = Config::load(path) {
-            apply_saved_placements(o, &c.overlays);
+            o.apply_saved_placements(&c.overlays);
         }
     }
 
@@ -731,7 +726,7 @@ impl OverlaysTab {
         let Some(selected) = o.placement(self.selected) else {
             return;
         };
-        let mon = effective_monitor(selected.monitor, count);
+        let mon = selected.monitor_index(count);
         let Some(m) = self.monitors.get(mon).copied() else {
             ui.weak("No monitor found");
             return;
@@ -901,12 +896,6 @@ impl Slot {
     }
 }
 
-/// The monitor a widget is shown on: its own if it is connected, else the
-/// first (what the overlay does).
-fn effective_monitor(index: usize, count: usize) -> usize {
-    if index < count { index } else { 0 }
-}
-
 /// Whether the widget exists and is switched on.
 fn is_enabled(o: &OverlaysSection, id: WidgetId) -> bool {
     match id {
@@ -927,7 +916,7 @@ fn thumb_slots(
 ) -> Vec<Slot> {
     let area = (0, 0, size.0, size.1);
     let slot = |id: WidgetId, p: Placement, px: (i32, i32)| {
-        (effective_monitor(p.monitor, count) == mon).then(|| {
+        (p.monitor_index(count) == mon).then(|| {
             let (x, y) = place(area, px, p.x, p.y);
             Slot {
                 id,
@@ -1036,48 +1025,6 @@ fn games_text(games: &[String]) -> String {
     }
 }
 
-/// Adds a copy of the custom widget `id` right after it, with a new id, the
-/// name plus " (copy)" and a position moved a little so it does not hide
-/// the original. Returns the new id.
-fn duplicate_widget(o: &mut OverlaysSection, id: u32) -> Option<u32> {
-    let index = o.widgets.iter().position(|w| w.widget.id == id)?;
-    let new_id = o.next_widget_id();
-    let mut copy = o.widgets[index].clone();
-    copy.widget.id = new_id;
-    copy.widget.name = format!("{} (copy)", copy.widget.name.trim());
-    let nudge = |v: f64| {
-        if v + DUPLICATE_NUDGE <= 1.0 {
-            v + DUPLICATE_NUDGE
-        } else {
-            (v - DUPLICATE_NUDGE).max(0.0)
-        }
-    };
-    copy.placement.x = nudge(copy.placement.x);
-    copy.placement.y = nudge(copy.placement.y);
-    o.widgets.insert(index + 1, copy);
-    Some(new_id)
-}
-
-/// Removes the custom widget `id`. Returns whether it existed.
-fn delete_widget(o: &mut OverlaysSection, id: u32) -> bool {
-    let before = o.widgets.len();
-    o.widgets.retain(|w| w.widget.id != id);
-    o.widgets.len() != before
-}
-
-/// Adds `widget` as a new custom widget: enabled, with the default place and
-/// opacity. Its id is the next free one, but at least `min_id`. Returns it.
-fn add_widget(o: &mut OverlaysSection, mut widget: Widget, min_id: u32) -> u32 {
-    let id = o.next_widget_id().max(min_id);
-    widget.id = id;
-    widget.enabled = true;
-    o.widgets.push(CustomWidgetConfig {
-        widget,
-        ..CustomWidgetConfig::default()
-    });
-    id
-}
-
 /// The widget as TOML text, the format of an exported file.
 fn widget_toml(w: &Widget) -> Result<String, String> {
     toml::to_string_pretty(w).map_err(|e| e.to_string())
@@ -1107,19 +1054,6 @@ fn export_file_name(name: &str) -> String {
         "widget.toml".into()
     } else {
         format!("{clean}.toml")
-    }
-}
-
-/// Takes the placements of `saved` (read from the settings file while the
-/// overlays were dragged into place) into `draft`, matching widgets by id.
-/// Everything else in the draft stays as it is; widgets that are not in
-/// `saved` keep their placement.
-fn apply_saved_placements(draft: &mut OverlaysSection, saved: &OverlaysSection) {
-    draft.delta.placement = saved.delta.placement;
-    for w in &mut draft.widgets {
-        if let Some(s) = saved.widget(w.widget.id) {
-            w.placement = s.placement;
-        }
     }
 }
 
@@ -1183,6 +1117,7 @@ pub fn defaults(c: &mut Config) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tl_settings::overlay_config::CustomWidgetConfig;
     use tl_widgets::Computed;
 
     fn custom(id: u32, name: &str) -> CustomWidgetConfig {
@@ -1249,66 +1184,13 @@ mod tests {
     }
 
     #[test]
-    fn disconnected_monitor_falls_back_to_the_first() {
-        assert_eq!(effective_monitor(0, 2), 0);
-        assert_eq!(effective_monitor(1, 2), 1);
-        assert_eq!(effective_monitor(2, 2), 0);
+    fn widget_on_a_disconnected_monitor_is_shown_on_the_first() {
         let mut o = section(&[1]);
         o.widgets[0].placement.monitor = 5;
         assert_eq!(
             thumb_slots(&o, WidgetId::Delta, 0, 1, (800, 600), 96).len(),
             1
         );
-    }
-
-    #[test]
-    fn duplicate_gets_a_new_id_name_and_place() {
-        let mut o = section(&[1, 4]);
-        o.widgets[0].placement.x = 0.5;
-        o.widgets[0].placement.y = 1.0;
-        let new = duplicate_widget(&mut o, 1).unwrap();
-        assert_eq!(new, 5);
-        // Right after the original.
-        let ids: Vec<u32> = o.widgets.iter().map(|w| w.widget.id).collect();
-        assert_eq!(ids, [1, 5, 4]);
-        let copy = o.widget(5).unwrap();
-        assert_eq!(copy.widget.name, "W1 (copy)");
-        assert!((copy.placement.x - 0.55).abs() < 1e-9);
-        // At the far edge it moves back, not out.
-        assert!((copy.placement.y - 0.95).abs() < 1e-9);
-        // The original is untouched; a second copy gets yet another id.
-        assert_eq!(o.widget(1).unwrap().placement.x, 0.5);
-        assert_eq!(duplicate_widget(&mut o, 1), Some(6));
-        assert_eq!(duplicate_widget(&mut o, 99), None);
-    }
-
-    #[test]
-    fn delete_removes_only_that_widget() {
-        let mut o = section(&[1, 2]);
-        assert!(delete_widget(&mut o, 1));
-        assert!(!delete_widget(&mut o, 1));
-        assert_eq!(o.widgets.len(), 1);
-        assert_eq!(o.widgets[0].widget.id, 2);
-    }
-
-    #[test]
-    fn saved_placements_are_applied_by_id() {
-        let mut draft = section(&[1, 2, 7]);
-        draft.widgets[0].widget.name = "draft name".into();
-        draft.widgets[0].opacity = 0.3;
-        let mut saved = section(&[2, 1]);
-        saved.delta.placement.x = 0.9;
-        saved.widgets[0].placement.x = 0.1;
-        saved.widgets[1].placement.y = 0.7;
-        saved.widgets[1].widget.name = "saved name".into();
-        apply_saved_placements(&mut draft, &saved);
-        assert_eq!(draft.delta.placement.x, 0.9);
-        assert_eq!(draft.widget(2).unwrap().placement.x, 0.1);
-        assert_eq!(draft.widget(1).unwrap().placement.y, 0.7);
-        // Nothing but placements is taken; unknown widgets stay as they are.
-        assert_eq!(draft.widget(1).unwrap().widget.name, "draft name");
-        assert_eq!(draft.widget(1).unwrap().opacity, 0.3);
-        assert_eq!(draft.widget(7).unwrap().placement, Placement::default());
     }
 
     #[test]
@@ -1378,24 +1260,6 @@ mod tests {
     }
 
     #[test]
-    fn imported_widget_gets_a_fresh_id_and_keeps_its_name() {
-        let mut o = section(&[1, 5]);
-        let mut w = template_widget(&TEMPLATES[1]).unwrap();
-        w.id = 1;
-        w.enabled = false;
-        let id = add_widget(&mut o, w, 2);
-        assert_eq!(id, 6);
-        let added = o.widget(6).unwrap();
-        assert_eq!(added.widget.name, "Pedals");
-        assert!(added.widget.enabled);
-        assert_eq!(added.placement, Placement::default());
-        assert_eq!(added.opacity, CustomWidgetConfig::default().opacity);
-        // The id from the settings file wins when it is higher.
-        let w = template_widget(&TEMPLATES[0]).unwrap();
-        assert_eq!(add_widget(&mut o, w, 9), 9);
-    }
-
-    #[test]
     fn export_then_import_gives_the_same_widget_with_a_new_id() {
         let mut original = template_widget(&TEMPLATES[0]).unwrap();
         original.id = 4;
@@ -1403,7 +1267,7 @@ mod tests {
         let text = widget_toml(&original).unwrap();
         let imported = parse_widget(&text).unwrap();
         let mut o = OverlaysSection::default();
-        let id = add_widget(&mut o, imported, 1);
+        let id = o.add_widget(imported, 1);
         let mut expected = original.clone();
         expected.id = id;
         expected.enabled = true;
@@ -1427,7 +1291,7 @@ w = \"wide\""
         let mut o = section(&[2]);
         let ids: Vec<u32> = TEMPLATES
             .iter()
-            .map(|t| add_widget(&mut o, template_widget(t).unwrap(), 1))
+            .map(|t| o.add_widget(template_widget(t).unwrap(), 1))
             .collect();
         let mut unique = ids.clone();
         unique.sort_unstable();

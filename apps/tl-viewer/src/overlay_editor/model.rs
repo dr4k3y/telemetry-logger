@@ -3,7 +3,7 @@
 //! settings.
 
 use tl_analysis::CommonChannel;
-use tl_settings::overlay_config::{CustomWidgetConfig, OverlaysSection};
+pub use tl_settings::overlay_config::normalise;
 use tl_widgets::{
     Align, CompileError, Element, ElementKind, Format, GraphLine, Orientation, Rgb, Source, Widget,
 };
@@ -156,18 +156,6 @@ pub fn new_widget() -> Widget {
     }
 }
 
-/// Tidies `w` before a step is recorded: threshold lists sorted by value
-/// (the builder expects them sorted).
-pub fn normalise(w: &mut Widget) {
-    for e in &mut w.elements {
-        if let ElementKind::Value { thresholds, .. } | ElementKind::Bar { thresholds, .. } =
-            &mut e.kind
-        {
-            thresholds.sort_by(|a, b| a.at.total_cmp(&b.at));
-        }
-    }
-}
-
 /// Name of an element's kind.
 pub fn kind_name(k: &ElementKind) -> &'static str {
     match k {
@@ -221,102 +209,12 @@ pub fn save_problem(w: &Widget, errors: &[CompileError]) -> Option<String> {
     ))
 }
 
-/// Put `widget` into `overlays`.
-///
-/// When the file has a widget with the same id, only its widget part is
-/// replaced: placement, opacity and the enabled switch (set in the Overlays
-/// tab) stay. Otherwise the widget is added with the default placement and
-/// opacity. The widget keeps its id; the caller chose a free one.
-pub fn merge_widget(overlays: &mut OverlaysSection, widget: &Widget) -> u32 {
-    let mut w = widget.clone();
-    normalise(&mut w);
-    if let Some(slot) = overlays.widgets.iter_mut().find(|c| c.widget.id == w.id) {
-        w.enabled = slot.widget.enabled;
-        slot.widget = w;
-        return slot.widget.id;
-    }
-    let id = w.id;
-    overlays.widgets.push(CustomWidgetConfig {
-        widget: w,
-        ..CustomWidgetConfig::default()
-    });
-    id
-}
-
 #[cfg(test)]
 mod tests {
-    use tl_settings::overlay_config::Placement;
+    use tl_settings::overlay_config::OverlaysSection;
     use tl_widgets::{Threshold, URect};
 
     use super::*;
-
-    fn stored(id: u32, name: &str) -> CustomWidgetConfig {
-        CustomWidgetConfig {
-            widget: Widget {
-                id,
-                name: name.into(),
-                ..Widget::default()
-            },
-            placement: Placement {
-                monitor: 1,
-                x: 0.25,
-                y: 0.75,
-                scale: 1.5,
-            },
-            opacity: 0.4,
-        }
-    }
-
-    #[test]
-    fn saving_a_new_widget_adds_it_with_default_placement() {
-        let mut o = OverlaysSection::default();
-        o.widgets.push(stored(3, "A"));
-        let w = Widget {
-            id: 4,
-            name: "New".into(),
-            ..Widget::default()
-        };
-        assert_eq!(merge_widget(&mut o, &w), 4);
-        assert_eq!(o.widgets.len(), 2);
-        let added = o.widget(4).expect("added");
-        assert_eq!(added.widget.name, "New");
-        assert_eq!(added.placement, Placement::default());
-        assert_eq!(added.opacity, CustomWidgetConfig::default().opacity);
-        assert_eq!(o.widgets[0], stored(3, "A"));
-    }
-
-    #[test]
-    fn saving_an_existing_widget_keeps_placement_and_opacity() {
-        let mut o = OverlaysSection::default();
-        o.widgets.push(stored(2, "Old"));
-        o.widgets.push(stored(5, "Other"));
-        o.widgets[0].widget.enabled = false;
-        let mut w = new_widget();
-        w.id = 2;
-        w.name = "Renamed".into();
-        w.radius = 12.0;
-        assert_eq!(merge_widget(&mut o, &w), 2);
-        assert_eq!(o.widgets.len(), 2);
-        let c = &o.widgets[0];
-        assert_eq!(c.widget.id, 2);
-        assert_eq!(c.widget.name, "Renamed");
-        assert_eq!(c.widget.radius, 12.0);
-        assert!(!c.widget.enabled, "the Overlays tab decides this");
-        assert_eq!(c.placement, stored(2, "").placement);
-        assert_eq!(c.opacity, 0.4);
-        assert_eq!(o.widgets[1], stored(5, "Other"));
-    }
-
-    #[test]
-    fn saving_a_widget_that_was_deleted_adds_it_again() {
-        let mut o = OverlaysSection::default();
-        o.widgets.push(stored(2, "Other"));
-        let mut w = new_widget();
-        w.id = 9;
-        assert_eq!(merge_widget(&mut o, &w), 9);
-        assert_eq!(o.widgets.len(), 2);
-        assert!(o.widget(9).is_some());
-    }
 
     #[test]
     fn saving_sorts_the_thresholds() {
@@ -332,7 +230,7 @@ mod tests {
             *thresholds = vec![t(9.0), t(1.0)];
         }
         w.elements.push(e);
-        merge_widget(&mut o, &w);
+        o.merge_widget(&w);
         let ElementKind::Bar { thresholds, .. } = &o.widgets[0].widget.elements[0].kind else {
             unreachable!()
         };

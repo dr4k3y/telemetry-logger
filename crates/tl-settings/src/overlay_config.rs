@@ -7,7 +7,13 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use tl_widgets::{ElementKind, Widget};
+
 use crate::Config;
+
+mod placement;
+
+pub use placement::{Area, fractions, place, size_px, unit_px};
 
 /// Allowed values.
 pub const SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
@@ -21,6 +27,8 @@ pub const WIDGET_RADIUS_RANGE: std::ops::RangeInclusive<f32> = 0.0..=50.0;
 pub const STEERING_LOCK_RANGE: std::ops::RangeInclusive<f32> = 90.0..=1440.0;
 /// Used by [`SteeringLock::clamped`] for a value that is not a number.
 const STEERING_LOCK_DEFAULT: f32 = 540.0;
+/// How far a duplicated widget is moved, as a fraction of the room left.
+const DUPLICATE_NUDGE: f64 = 0.05;
 
 /// Every overlay has its own section; new overlays add a field here.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -141,9 +149,117 @@ impl OverlaysSection {
             .saturating_add(1)
     }
 
+    /// A free id for a new custom widget: free in this list and in the
+    /// settings file at `settings_path` (which may have widgets the list
+    /// does not, e.g. from the overlay editor). A file that cannot be read
+    /// counts as having none.
+    pub fn next_free_widget_id(&self, settings_path: &Path) -> u32 {
+        let in_file = Config::load(settings_path)
+            .map(|c| c.overlays.next_widget_id())
+            .unwrap_or(1);
+        self.next_widget_id().max(in_file)
+    }
+
     /// The custom widget with this id, if any.
     pub fn widget(&self, id: u32) -> Option<&CustomWidgetConfig> {
         self.widgets.iter().find(|w| w.widget.id == id)
+    }
+
+    /// Put `widget` into the list and return its id.
+    ///
+    /// When the list has a widget with the same id, only its widget part is
+    /// replaced: placement, opacity and the enabled switch (set in the
+    /// Overlays tab) stay. Otherwise the widget is added with the default
+    /// placement and opacity. The widget keeps its id; the caller chose a
+    /// free one. Threshold lists are sorted (see [`normalise`]).
+    pub fn merge_widget(&mut self, widget: &Widget) -> u32 {
+        let mut w = widget.clone();
+        normalise(&mut w);
+        if let Some(slot) = self.widgets.iter_mut().find(|c| c.widget.id == w.id) {
+            w.enabled = slot.widget.enabled;
+            slot.widget = w;
+            return slot.widget.id;
+        }
+        let id = w.id;
+        self.widgets.push(CustomWidgetConfig {
+            widget: w,
+            ..CustomWidgetConfig::default()
+        });
+        id
+    }
+
+    /// Update widget `id` from `file` (the settings as saved on disk). A
+    /// widget this list has keeps its enabled switch, placement and opacity
+    /// and gets the file's widget part; one it does not have is added as the
+    /// file has it. A widget the file does not have changes nothing.
+    pub fn merge_reloaded(&mut self, file: &OverlaysSection, id: u32) {
+        let Some(stored) = file.widget(id) else {
+            return;
+        };
+        match self.widgets.iter_mut().find(|c| c.widget.id == id) {
+            Some(mine) => {
+                let enabled = mine.widget.enabled;
+                mine.widget = stored.widget.clone();
+                mine.widget.enabled = enabled;
+            }
+            None => self.widgets.push(stored.clone()),
+        }
+    }
+
+    /// Adds `widget` as a new custom widget: enabled, with the default place
+    /// and opacity. Its id is the next free one, but at least `min_id`.
+    /// Returns it.
+    pub fn add_widget(&mut self, mut widget: Widget, min_id: u32) -> u32 {
+        let id = self.next_widget_id().max(min_id);
+        widget.id = id;
+        widget.enabled = true;
+        self.widgets.push(CustomWidgetConfig {
+            widget,
+            ..CustomWidgetConfig::default()
+        });
+        id
+    }
+
+    /// Adds a copy of the custom widget `id` right after it, with a new id,
+    /// the name plus " (copy)" and a position moved a little so it does not
+    /// hide the original. Returns the new id.
+    pub fn duplicate_widget(&mut self, id: u32) -> Option<u32> {
+        let index = self.widgets.iter().position(|w| w.widget.id == id)?;
+        let new_id = self.next_widget_id();
+        let mut copy = self.widgets[index].clone();
+        copy.widget.id = new_id;
+        copy.widget.name = format!("{} (copy)", copy.widget.name.trim());
+        let nudge = |v: f64| {
+            if v + DUPLICATE_NUDGE <= 1.0 {
+                v + DUPLICATE_NUDGE
+            } else {
+                (v - DUPLICATE_NUDGE).max(0.0)
+            }
+        };
+        copy.placement.x = nudge(copy.placement.x);
+        copy.placement.y = nudge(copy.placement.y);
+        self.widgets.insert(index + 1, copy);
+        Some(new_id)
+    }
+
+    /// Removes the custom widget `id`. Returns whether it existed.
+    pub fn delete_widget(&mut self, id: u32) -> bool {
+        let before = self.widgets.len();
+        self.widgets.retain(|w| w.widget.id != id);
+        self.widgets.len() != before
+    }
+
+    /// Takes the placements of `saved` (read from the settings file while the
+    /// overlays were dragged into place) into this list, matching widgets by
+    /// id. Everything else stays as it is; widgets that are not in `saved`
+    /// keep their placement.
+    pub fn apply_saved_placements(&mut self, saved: &OverlaysSection) {
+        self.delta.placement = saved.delta.placement;
+        for w in &mut self.widgets {
+            if let Some(s) = saved.widget(w.widget.id) {
+                w.placement = s.placement;
+            }
+        }
     }
 
     /// The settings with every value in its allowed range.
@@ -160,6 +276,18 @@ impl OverlaysSection {
                 .iter()
                 .map(SteeringLock::clamped)
                 .collect(),
+        }
+    }
+}
+
+/// Tidies `w` before it is recorded or saved: threshold lists sorted by
+/// value (the builder expects them sorted).
+pub fn normalise(w: &mut Widget) {
+    for e in &mut w.elements {
+        if let ElementKind::Value { thresholds, .. } | ElementKind::Bar { thresholds, .. } =
+            &mut e.kind
+        {
+            thresholds.sort_by(|a, b| a.at.total_cmp(&b.at));
         }
     }
 }
@@ -252,6 +380,18 @@ pub struct Placement {
     pub x: f64,
     pub y: f64,
     pub scale: f32,
+}
+
+impl Placement {
+    /// The index of the monitor to show on, of `count` connected: the chosen
+    /// one if it is connected, else the first (what the overlay does).
+    pub fn monitor_index(&self, count: usize) -> usize {
+        if self.monitor < count {
+            self.monitor
+        } else {
+            0
+        }
+    }
 }
 
 impl Default for Placement {
@@ -363,21 +503,6 @@ impl DeltaOverlay {
     }
 }
 
-/// Pixels per design unit at `scale` on a monitor with `dpi`.
-pub fn unit_px(scale: f32, dpi: u32) -> f32 {
-    scale * dpi as f32 / 96.0
-}
-
-/// Size in pixels of a widget of `units` (design units) at `scale` on a
-/// monitor with `dpi`.
-pub fn size_px(units: (f32, f32), scale: f32, dpi: u32) -> (i32, i32) {
-    let unit = unit_px(scale, dpi);
-    (
-        (units.0 * unit).round() as i32,
-        (units.1 * unit).round() as i32,
-    )
-}
-
 fn clamp_or<T: PartialOrd + Copy>(v: T, range: std::ops::RangeInclusive<T>, default: T) -> T {
     // NaN compares false everywhere: use the default.
     if v.partial_cmp(range.start()).is_none() {
@@ -391,41 +516,19 @@ fn clamp_or<T: PartialOrd + Copy>(v: T, range: std::ops::RangeInclusive<T>, defa
     }
 }
 
-/// Screen area `(left, top, width, height)` in pixels.
-pub type Area = (i32, i32, i32, i32);
-
-/// Top-left corner of an overlay of `size` placed at the fractions `(x, y)`
-/// of `area`: always fully inside it (when it fits).
-pub fn place(area: Area, size: (i32, i32), x: f64, y: f64) -> (i32, i32) {
-    let room = |total: i32, len: i32| f64::from((total - len).max(0));
-    let (x, y) = (clamp_or(x, 0.0..=1.0, 0.5), clamp_or(y, 0.0..=1.0, 0.5));
-    (
-        area.0 + (x * room(area.2, size.0)).round() as i32,
-        area.1 + (y * room(area.3, size.1)).round() as i32,
-    )
-}
-
-/// Fractions for an overlay of `size` whose top-left corner is at `pos`
-/// (the inverse of [`place`], clamped to the area).
-pub fn fractions(area: Area, size: (i32, i32), pos: (i32, i32)) -> (f64, f64) {
-    let frac = |start: i32, total: i32, len: i32, p: i32| {
-        let room = total - len;
-        if room <= 0 {
-            0.5
-        } else {
-            (f64::from(p - start) / f64::from(room)).clamp(0.0, 1.0)
-        }
-    };
-    (
-        frac(area.0, area.2, size.0, pos.0),
-        frac(area.1, area.3, size.1, pos.1),
-    )
-}
-
 /// Store a new position and size of the delta overlay in the settings file,
 /// changing nothing else (the viewer may have saved other settings).
 pub fn save_delta_placement(path: &Path, placement: Placement) -> Result<()> {
     save_widget_placement(path, WidgetId::Delta, placement)
+}
+
+/// Store `widget` in the settings file `path` (see
+/// [`OverlaysSection::merge_widget`]) and return its id. Other settings in
+/// the file stay as they are.
+pub fn save_widget(path: &Path, widget: &Widget) -> Result<u32> {
+    let mut id = widget.id;
+    Config::edit(path, |c| id = c.overlays.merge_widget(widget))?;
+    Ok(id)
 }
 
 /// Store a new placement of one overlay in the settings file, changing
@@ -441,22 +544,6 @@ pub fn save_widget_placement(path: &Path, id: WidgetId, placement: Placement) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn placement_keeps_the_overlay_on_screen() {
-        let area = (1920, 0, 2560, 1440);
-        assert_eq!(place(area, (200, 100), 0.0, 0.0), (1920, 0));
-        assert_eq!(place(area, (200, 100), 1.0, 1.0), (1920 + 2360, 1340));
-        assert_eq!(place(area, (200, 100), 0.5, 0.5), (1920 + 1180, 670));
-        assert_eq!(place(area, (200, 100), 7.0, f64::NAN), (1920 + 2360, 670));
-        // Larger than the screen: pinned to the corner.
-        assert_eq!(place((0, 0, 100, 100), (300, 300), 0.7, 0.7), (0, 0));
-        // Round trip, also after a change of resolution.
-        let (x, y) = fractions(area, (200, 100), (1920 + 590, 335));
-        assert!((x - 0.25).abs() < 1e-9 && (y - 0.25).abs() < 1e-9);
-        assert_eq!(place((0, 0, 1280, 720), (200, 100), x, y), (270, 155));
-        assert_eq!(fractions(area, (200, 100), (0, -50)), (0.0, 0.0));
-    }
 
     #[test]
     fn values_are_clamped() {
@@ -886,5 +973,279 @@ name = "Minimal"
         };
         assert_eq!(w.size_px(96), (300, 75));
         assert_eq!(w.size_px(192), (600, 150));
+    }
+
+    fn custom(id: u32, name: &str) -> CustomWidgetConfig {
+        let mut c = CustomWidgetConfig::default();
+        c.widget.id = id;
+        c.widget.name = name.into();
+        c
+    }
+
+    fn section(ids: &[u32]) -> OverlaysSection {
+        OverlaysSection {
+            widgets: ids.iter().map(|&i| custom(i, &format!("W{i}"))).collect(),
+            ..Default::default()
+        }
+    }
+
+    /// A widget with a placement and opacity that differ from the defaults.
+    fn stored(id: u32, name: &str) -> CustomWidgetConfig {
+        CustomWidgetConfig {
+            placement: Placement {
+                monitor: 1,
+                x: 0.25,
+                y: 0.75,
+                scale: 1.5,
+            },
+            opacity: 0.4,
+            ..custom(id, name)
+        }
+    }
+
+    fn temp_file(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("tl-overlay-config-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir.join("config.toml")
+    }
+
+    #[test]
+    fn disconnected_monitor_falls_back_to_the_first() {
+        let on = |monitor| Placement {
+            monitor,
+            ..Placement::default()
+        };
+        assert_eq!(on(0).monitor_index(2), 0);
+        assert_eq!(on(1).monitor_index(2), 1);
+        assert_eq!(on(2).monitor_index(2), 0);
+        assert_eq!(on(0).monitor_index(0), 0);
+    }
+
+    #[test]
+    fn merging_a_new_widget_adds_it_with_default_placement() {
+        let mut o = OverlaysSection::default();
+        o.widgets.push(stored(3, "A"));
+        let w = Widget {
+            id: 4,
+            name: "New".into(),
+            ..Widget::default()
+        };
+        assert_eq!(o.merge_widget(&w), 4);
+        assert_eq!(o.widgets.len(), 2);
+        let added = o.widget(4).expect("added");
+        assert_eq!(added.widget.name, "New");
+        assert_eq!(added.placement, Placement::default());
+        assert_eq!(added.opacity, CustomWidgetConfig::default().opacity);
+        assert_eq!(o.widgets[0], stored(3, "A"));
+    }
+
+    #[test]
+    fn merging_an_existing_widget_keeps_placement_opacity_and_switch() {
+        let mut o = OverlaysSection::default();
+        o.widgets.push(stored(2, "Old"));
+        o.widgets.push(stored(5, "Other"));
+        o.widgets[0].widget.enabled = false;
+        let w = Widget {
+            id: 2,
+            name: "Renamed".into(),
+            radius: 12.0,
+            enabled: true,
+            ..Widget::default()
+        };
+        assert_eq!(o.merge_widget(&w), 2);
+        assert_eq!(o.widgets.len(), 2);
+        let c = &o.widgets[0];
+        assert_eq!(c.widget.name, "Renamed");
+        assert_eq!(c.widget.radius, 12.0);
+        assert!(!c.widget.enabled, "the Overlays tab decides this");
+        assert_eq!(c.placement, stored(2, "").placement);
+        assert_eq!(c.opacity, 0.4);
+        assert_eq!(o.widgets[1], stored(5, "Other"));
+    }
+
+    #[test]
+    fn merging_a_widget_that_was_deleted_adds_it_again() {
+        let mut o = section(&[2]);
+        let w = Widget {
+            id: 9,
+            ..Widget::default()
+        };
+        assert_eq!(o.merge_widget(&w), 9);
+        assert_eq!(o.widgets.len(), 2);
+        assert!(o.widget(9).is_some());
+    }
+
+    #[test]
+    fn reload_replaces_only_the_widget_part() {
+        let mut a = custom(1, "Draft one");
+        a.widget.enabled = false;
+        a.placement.x = 0.2;
+        a.opacity = 0.3;
+        let mut draft = OverlaysSection {
+            widgets: vec![a, custom(2, "Draft two (unsaved edit)")],
+            ..Default::default()
+        };
+        let before_two = draft.widgets[1].clone();
+        let mut saved = custom(1, "Saved by the editor");
+        saved.widget.enabled = true;
+        saved.placement.x = 0.5;
+        let file = OverlaysSection {
+            widgets: vec![saved],
+            ..Default::default()
+        };
+        draft.merge_reloaded(&file, 1);
+        assert_eq!(draft.widgets[0].widget.name, "Saved by the editor");
+        assert!(!draft.widgets[0].widget.enabled, "the draft's switch stays");
+        assert_eq!(draft.widgets[0].placement.x, 0.2);
+        assert_eq!(draft.widgets[0].opacity, 0.3);
+        assert_eq!(draft.widgets[1], before_two);
+    }
+
+    #[test]
+    fn reload_adds_a_widget_the_draft_does_not_have() {
+        let mut draft = section(&[1]);
+        let file = section(&[1, 4]);
+        draft.merge_reloaded(&file, 4);
+        assert_eq!(draft.widgets.len(), 2);
+        assert_eq!(draft.widgets[1], file.widgets[1]);
+    }
+
+    #[test]
+    fn reload_ignores_a_widget_the_file_does_not_have() {
+        let mut draft = section(&[1]);
+        let before = draft.clone();
+        draft.merge_reloaded(&OverlaysSection::default(), 1);
+        draft.merge_reloaded(&section(&[2]), 7);
+        assert_eq!(draft, before);
+    }
+
+    #[test]
+    fn added_widget_is_enabled_with_a_fresh_id_and_default_place() {
+        let mut o = section(&[1, 5]);
+        let w = Widget {
+            id: 1,
+            name: "Pedals".into(),
+            enabled: false,
+            ..Widget::default()
+        };
+        assert_eq!(o.add_widget(w, 2), 6);
+        let added = o.widget(6).unwrap();
+        assert_eq!(added.widget.name, "Pedals");
+        assert!(added.widget.enabled);
+        assert_eq!(added.placement, Placement::default());
+        assert_eq!(added.opacity, CustomWidgetConfig::default().opacity);
+        // The minimum id wins when it is higher.
+        assert_eq!(o.add_widget(Widget::default(), 9), 9);
+    }
+
+    #[test]
+    fn added_widgets_get_unique_ids() {
+        let mut o = section(&[2]);
+        let ids: Vec<u32> = (0..4).map(|_| o.add_widget(Widget::default(), 1)).collect();
+        assert_eq!(ids, [3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn next_free_id_looks_at_the_list_and_the_file() {
+        let path = temp_file("next-id");
+        // No file: the list decides.
+        assert_eq!(section(&[1, 3]).next_free_widget_id(&path), 4);
+        assert_eq!(section(&[]).next_free_widget_id(&path), 1);
+        // The file has a higher id than the list.
+        let c = Config {
+            overlays: section(&[1, 7]),
+            ..Config::default()
+        };
+        c.save(&path).expect("save");
+        assert_eq!(section(&[1, 3]).next_free_widget_id(&path), 8);
+        // The list has the higher one.
+        assert_eq!(section(&[12]).next_free_widget_id(&path), 13);
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    }
+
+    #[test]
+    fn duplicate_gets_a_new_id_name_and_place() {
+        let mut o = section(&[1, 4]);
+        o.widgets[0].placement.x = 0.5;
+        o.widgets[0].placement.y = 1.0;
+        let new = o.duplicate_widget(1).unwrap();
+        assert_eq!(new, 5);
+        // Right after the original.
+        let ids: Vec<u32> = o.widgets.iter().map(|w| w.widget.id).collect();
+        assert_eq!(ids, [1, 5, 4]);
+        let copy = o.widget(5).unwrap();
+        assert_eq!(copy.widget.name, "W1 (copy)");
+        assert!((copy.placement.x - 0.55).abs() < 1e-9);
+        // At the far edge it moves back, not out.
+        assert!((copy.placement.y - 0.95).abs() < 1e-9);
+        // The original is untouched; a second copy gets yet another id.
+        assert_eq!(o.widget(1).unwrap().placement.x, 0.5);
+        assert_eq!(o.duplicate_widget(1), Some(6));
+        assert_eq!(o.duplicate_widget(99), None);
+    }
+
+    #[test]
+    fn delete_removes_only_that_widget() {
+        let mut o = section(&[1, 2]);
+        assert!(o.delete_widget(1));
+        assert!(!o.delete_widget(1));
+        assert_eq!(o.widgets.len(), 1);
+        assert_eq!(o.widgets[0].widget.id, 2);
+    }
+
+    #[test]
+    fn saved_placements_are_applied_by_id() {
+        let mut draft = section(&[1, 2, 7]);
+        draft.widgets[0].widget.name = "draft name".into();
+        draft.widgets[0].opacity = 0.3;
+        let mut saved = section(&[2, 1]);
+        saved.delta.placement.x = 0.9;
+        saved.widgets[0].placement.x = 0.1;
+        saved.widgets[1].placement.y = 0.7;
+        saved.widgets[1].widget.name = "saved name".into();
+        draft.apply_saved_placements(&saved);
+        assert_eq!(draft.delta.placement.x, 0.9);
+        assert_eq!(draft.widget(2).unwrap().placement.x, 0.1);
+        assert_eq!(draft.widget(1).unwrap().placement.y, 0.7);
+        // Nothing but placements is taken; unknown widgets stay as they are.
+        assert_eq!(draft.widget(1).unwrap().widget.name, "draft name");
+        assert_eq!(draft.widget(1).unwrap().opacity, 0.3);
+        assert_eq!(draft.widget(7).unwrap().placement, Placement::default());
+    }
+
+    #[test]
+    fn saving_adds_then_replaces_a_widget_in_the_file() {
+        let path = temp_file("save-widget");
+        let mut c = Config::default();
+        c.overlays.delta.enabled = true;
+        c.save(&path).expect("save");
+
+        let mut w = Widget {
+            id: 4,
+            name: "First".into(),
+            ..Widget::default()
+        };
+        assert_eq!(save_widget(&path, &w).expect("write"), 4);
+        // Placement set in the Overlays tab in the meantime.
+        Config::edit(&path, |c| {
+            c.overlays.widgets[0].placement = Placement {
+                x: 0.3,
+                ..Placement::default()
+            };
+            c.overlays.widgets[0].opacity = 0.5;
+        })
+        .expect("edit");
+        w.name = "Second".into();
+        assert_eq!(save_widget(&path, &w).expect("write"), 4);
+
+        let c = Config::load(&path).expect("load");
+        assert!(c.overlays.delta.enabled, "other settings stay");
+        assert_eq!(c.overlays.widgets.len(), 1);
+        let stored = &c.overlays.widgets[0];
+        assert_eq!(stored.widget.name, "Second");
+        assert_eq!(stored.placement.x, 0.3);
+        assert_eq!(stored.opacity, 0.5);
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }
 }

@@ -773,8 +773,11 @@ fn tick_ms(
 
 /// The monitor with this index, else the first, else a fallback.
 fn monitor_at(all: &[Monitor], index: usize) -> Monitor {
-    all.get(index)
-        .or_else(|| all.first())
+    let wanted = Placement {
+        monitor: index,
+        ..Placement::default()
+    };
+    all.get(wanted.monitor_index(all.len()))
         .copied()
         .unwrap_or(FALLBACK_MONITOR)
 }

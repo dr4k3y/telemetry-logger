@@ -18,17 +18,16 @@ use std::time::{Duration, Instant};
 use eframe::egui::{
     self, Color32, Key, Modifiers, RichText, ViewportBuilder, ViewportCommand, ViewportId,
 };
-use tl_settings::Config;
-use tl_settings::overlay_config::{WIDGET_HZ_RANGE, WIDGET_RADIUS_RANGE, WIDGET_SIZE_RANGE};
+use tl_settings::overlay_config::{
+    WIDGET_HZ_RANGE, WIDGET_RADIUS_RANGE, WIDGET_SIZE_RANGE, save_widget,
+};
 use tl_widgets::{CompileError, Rgba, Widget};
 
 use self::canvas::Canvas;
 use self::computed::ComputedPanel;
 use self::geometry::nudge;
 use self::history::History;
-use self::model::{
-    NewKind, duplicate, merge_widget, new_element, new_widget, normalise, save_problem, summary,
-};
+use self::model::{NewKind, duplicate, new_element, new_widget, normalise, save_problem, summary};
 use self::picker::Picker;
 use self::preview::Preview;
 
@@ -600,7 +599,7 @@ impl Session {
         }
         let mut w = self.draft.clone();
         normalise(&mut w);
-        let id = match write_widget(&self.path, &w) {
+        let id = match save_widget(&self.path, &w) {
             Ok(id) => id,
             Err(e) => {
                 self.message = Some(Message::Error(format!("{e:#}")));
@@ -690,58 +689,9 @@ fn games_menu(ui: &mut egui::Ui, games: &mut Vec<String>) {
     });
 }
 
-/// Store `widget` in the settings file `path` (see [`merge_widget`]) and
-/// return its id. Other settings in the file stay as they are.
-fn write_widget(path: &Path, widget: &Widget) -> anyhow::Result<u32> {
-    let mut id = widget.id;
-    Config::edit(path, |c| id = merge_widget(&mut c.overlays, widget))?;
-    Ok(id)
-}
-
 #[cfg(test)]
 mod tests {
-    use tl_settings::overlay_config::Placement;
-
     use super::*;
-
-    fn temp_file(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("tl-editor-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        dir.join("config.toml")
-    }
-
-    #[test]
-    fn writing_adds_then_replaces_a_widget_in_the_file() {
-        let path = temp_file("write");
-        let mut c = Config::default();
-        c.overlays.delta.enabled = true;
-        c.save(&path).expect("save");
-
-        let mut w = new_widget();
-        w.id = 4;
-        w.name = "First".into();
-        assert_eq!(write_widget(&path, &w).expect("write"), 4);
-        // Placement set in the Overlays tab in the meantime.
-        Config::edit(&path, |c| {
-            c.overlays.widgets[0].placement = Placement {
-                x: 0.3,
-                ..Placement::default()
-            };
-            c.overlays.widgets[0].opacity = 0.5;
-        })
-        .expect("edit");
-        w.name = "Second".into();
-        assert_eq!(write_widget(&path, &w).expect("write"), 4);
-
-        let c = Config::load(&path).expect("load");
-        assert!(c.overlays.delta.enabled, "other settings stay");
-        assert_eq!(c.overlays.widgets.len(), 1);
-        let stored = &c.overlays.widgets[0];
-        assert_eq!(stored.widget.name, "Second");
-        assert_eq!(stored.placement.x, 0.3);
-        assert_eq!(stored.opacity, 0.5);
-        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
-    }
 
     fn session() -> Session {
         let mut w = new_widget();
