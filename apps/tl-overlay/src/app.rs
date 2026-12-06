@@ -17,26 +17,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use tl_analysis::{Channel, CommonChannel};
+use tl_analysis::Channel;
 use tl_capture::OutputConfig;
-use tl_live::{
-    DeltaView, FollowEvent, LiveFollower, LiveSource, LiveValues, RefSource, TimingSnapshot,
-};
-use tl_settings::Config;
+use tl_live::{DeltaView, LiveFollower, LiveSource, LiveValues, RefSource};
 use tl_settings::applog::AppLog;
 use tl_settings::overlay_config::{
-    CustomWidgetConfig, DeltaOverlay, Placement, ReferenceMode, SteeringLock, WidgetId, fractions,
-    place, save_widget_placement, steering_lock_in, unit_px,
+    DeltaOverlay, Placement, SteeringLock, WidgetId, fractions, place, save_widget_placement,
+    unit_px,
 };
 use tl_widgets::delta as delta_widget;
-use tl_widgets::{CompiledWidget, SampleValues, Values, Widget, build_into};
+use tl_widgets::{Values, build_into};
 use tl_win::ProcessWatch;
 use tl_win::overlay::{Monitor, WindowEvent, monitors};
 use tl_win::ui::{LoopEvent, NamedEvent, ThreadTimer, Waker, run_message_loop};
 
-use crate::reference::{Loader, Request};
-use crate::slots::{Slot, reconcile};
+use crate::reference::Loader;
+use crate::slots::Slot;
 use crate::widgets::delta;
+
+mod live;
+mod widgets_state;
+
+use widgets_state::Custom;
 
 const IDLE_MS: u32 = 2000;
 const MENU_MS: u32 = 250;
@@ -95,35 +97,6 @@ struct Flags {
 impl Flags {
     fn take(flag: &AtomicBool) -> bool {
         flag.swap(false, Ordering::AcqRel)
-    }
-}
-
-/// An enabled custom widget with its checked formulas.
-struct Custom {
-    cfg: CustomWidgetConfig,
-    compiled: CompiledWidget,
-    /// Values for edit mode and the preview.
-    sample: SampleValues,
-}
-
-impl Custom {
-    fn new(cfg: CustomWidgetConfig, log: &mut AppLog) -> Self {
-        let (compiled, errors) = cfg.widget.compile();
-        for e in errors {
-            log.line(&format!(
-                "widget '{}': computed channel {e} (left out)",
-                cfg.widget.name
-            ));
-        }
-        Self {
-            sample: SampleValues::new(&cfg.widget),
-            compiled,
-            cfg,
-        }
-    }
-
-    fn widget(&self) -> &Widget {
-        &self.cfg.widget
     }
 }
 
@@ -305,136 +278,6 @@ impl App {
         any
     }
 
-    fn reload_settings(&mut self) {
-        match Config::load(&self.opts.config) {
-            Ok(c) => {
-                let overlays = c.overlays.clamped();
-                self.delta = overlays.delta;
-                self.steering_locks = overlays.steering_locks;
-                let log = &mut self.log;
-                self.custom = overlays
-                    .widgets
-                    .into_iter()
-                    .filter(|w| w.widget.enabled)
-                    .map(|cfg| Custom::new(cfg, log))
-                    .collect();
-                self.output = c.output_config();
-            }
-            Err(e) => self.log.line(&format!("cannot read the settings: {e:#}")),
-        }
-        // The user may have edited the table while driving.
-        self.refresh_steering_lock();
-        // The widgets may have changed: work out their needs again.
-        self.needs_for = None;
-        let wanted: Vec<WidgetId> = std::iter::once(WidgetId::Delta)
-            .chain(self.custom.iter().map(|c| WidgetId::Custom(c.widget().id)))
-            .collect();
-        let (log, edit) = (&mut self.log, self.edit);
-        reconcile(
-            &mut self.slots,
-            &wanted,
-            |s: &Slot| s.id,
-            |id| match Slot::new(id, DELTA_REDRAW_EVERY_S) {
-                Ok(mut s) => {
-                    s.window.set_interactive(edit);
-                    Some(s)
-                }
-                Err(e) => {
-                    log.line(&format!("cannot create an overlay window: {e}"));
-                    None
-                }
-            },
-        );
-        for slot in &mut self.slots {
-            if let WidgetId::Custom(n) = slot.id
-                && let Some(c) = self.custom.iter().find(|c| c.widget().id == n)
-            {
-                slot.redraw_every_s = 1.0 / f64::from(c.widget().redraw_hz.max(1));
-            }
-            slot.invalidate();
-        }
-        // A changed file is read again: it may be a new recording.
-        self.loader.reload();
-        self.request_reference();
-    }
-
-    /// Hands the lock of the current car from the settings table to
-    /// `values`, as the fallback for games that do not publish it. Removes
-    /// it when no game is followed or the car is not in the table.
-    fn refresh_steering_lock(&mut self) {
-        let lock = match (self.follower.game(), &self.car) {
-            (Some(game), Some(car)) => steering_lock_in(&self.steering_locks, game, car),
-            _ => None,
-        };
-        self.values.set_fallback(CommonChannel::SteeringLock, lock);
-    }
-
-    /// Ask for the saved reference the settings and the session call for.
-    fn request_reference(&mut self) {
-        let req = match self.delta.reference {
-            ReferenceMode::Session => Request::None,
-            ReferenceMode::File => match &self.delta.reference_file {
-                Some(p) => Request::File(p.clone()),
-                None => Request::None,
-            },
-            ReferenceMode::Folder => {
-                match (self.follower.game(), self.follower.tracker().stage()) {
-                    (Some(game), Some(stage)) => Request::Folder {
-                        dir: self.output.recordings_dir(game),
-                        stage: stage.to_string(),
-                    },
-                    // Until the stage is known.
-                    _ => return,
-                }
-            }
-        };
-        self.loader.request(req);
-    }
-
-    fn poll_game(&mut self) {
-        let now = self.now();
-        let log = &mut self.log;
-        let mut session_changed = false;
-        let mut exited = false;
-        self.follower.poll(now, |e| match e {
-            FollowEvent::Attached { game } => log.line(&format!("{game} running")),
-            FollowEvent::Exited { game } => {
-                log.line(&format!("{game} exited"));
-                exited = true;
-            }
-            FollowEvent::Session { stage } => {
-                log.line(&format!(
-                    "session: {}",
-                    stage.as_deref().unwrap_or("unknown stage")
-                ));
-                session_changed = true;
-            }
-            FollowEvent::Completed {
-                time,
-                reference,
-                new_best,
-            } => log.line(&format!(
-                "run completed in {time:.3} s (reference {}){}",
-                reference.map_or("none".into(), |t| format!("{t:.3} s")),
-                if new_best { ", new best" } else { "" }
-            )),
-        });
-        if exited {
-            self.car = None;
-        }
-        if session_changed {
-            self.car = self.follower.source_mut().and_then(|s| s.car());
-            self.log.line(&format!(
-                "car: {}",
-                self.car.as_deref().unwrap_or("unknown")
-            ));
-            self.request_reference();
-        }
-        if exited || session_changed {
-            self.refresh_steering_lock();
-        }
-    }
-
     fn set_edit(&mut self, on: bool) {
         self.edit = on;
         for s in &mut self.slots {
@@ -530,65 +373,15 @@ impl App {
             .then(|| *self.follower.tracker().view())
     }
 
-    /// The fastest redraw rate of the custom widgets shown for `game`.
-    fn custom_hz(&self, game: Option<&str>) -> Option<u8> {
-        let game = game?;
-        self.custom
-            .iter()
-            .filter(|c| c.widget().shows_for(game))
-            .map(|c| c.widget().redraw_hz)
-            .max()
-    }
-
-    /// Set up `values` for the custom widgets of `game`, unless already done.
-    fn ensure_needs(&mut self, game: &'static str) {
-        if self.needs_for == Some(game) {
-            return;
-        }
-        self.needs_for = Some(game);
-        let shown: Vec<(&Widget, &CompiledWidget)> = self
-            .custom
-            .iter()
-            .filter(|c| c.widget().shows_for(game))
-            .map(|c| (c.widget(), &c.compiled))
-            .collect();
-        let Some(g) = tl_games::get(game).filter(|_| !shown.is_empty()) else {
-            self.values.clear();
-            return;
-        };
-        let i = match self.channels.iter().position(|(id, _)| *id == game) {
-            Some(i) => i,
-            None => {
-                self.channels.push((game, g.decoder.live_channels()));
-                self.channels.len() - 1
-            }
-        };
-        let ms = driving_ms(
-            self.delta.enabled,
-            shown.iter().map(|(w, _)| w.redraw_hz).max(),
-        )
-        .unwrap_or(DRIVING_MS);
-        self.values.set_needs(
-            game,
-            &self.channels[i].1,
-            &|c| g.decoder.common_channel(c),
-            &shown,
-            1000.0 / ms as f32,
-        );
-        let pages: Vec<&str> = self.values.needed_pages().collect();
-        self.log.line(&format!(
-            "{} widget(s) for {game}, reading page(s): {}",
-            shown.len(),
-            if pages.is_empty() {
-                "none".to_string()
-            } else {
-                pages.join(", ")
-            }
-        ));
-    }
-
+    /// One tick of drawing: read the values, then paint the windows.
     fn render(&mut self) {
         let now = self.now();
+        self.update_values(now);
+        self.paint_slots(now);
+    }
+
+    /// Build and show every slot, then put the windows on top now and then.
+    fn paint_slots(&mut self, now: f64) {
         if now >= self.next_monitors {
             self.next_monitors = now + MONITORS_EVERY_S;
             self.monitors = monitors();
@@ -596,35 +389,6 @@ impl App {
         let sample = self.sample_mode();
         let game = self.follower.game();
         let driving = self.follower.is_active() && self.follower.driving();
-
-        // Custom widgets: sample values, or the game's (read only while one
-        // is shown).
-        if sample {
-            for c in &mut self.custom {
-                c.sample.set_time(now);
-            }
-        }
-        match game {
-            Some(g) => self.ensure_needs(g),
-            None => {
-                if self.needs_for.take().is_some() {
-                    self.values.clear();
-                }
-            }
-        }
-        let live = !sample && driving && self.custom_hz(game).is_some();
-        if live {
-            let view = self.follower.tracker().view();
-            self.values.set_timing(TimingSnapshot {
-                delta: view.delta.map(|v| v as f32),
-                predicted: view.predicted.map(|v| v as f32),
-                run_time: self.follower.run_time().map(|v| v as f32),
-                reference: view.reference.map(|(t, _)| t as f32),
-            });
-        }
-        if live && let Some(src) = self.follower.source_mut() {
-            self.values.update(src);
-        }
 
         let phase = (now / PHASE_S).floor() as i64 % 2 == 0;
         let delta_view = self.delta_view();
