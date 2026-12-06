@@ -12,6 +12,7 @@ dirs.workspace = true
 serde.workspace = true
 tl-capture.workspace = true
 tl-games.workspace = true
+tl-widgets.workspace = true
 tl-win.workspace = true
 toml.workspace = true
 

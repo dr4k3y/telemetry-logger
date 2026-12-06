@@ -13,6 +13,10 @@ use crate::Config;
 pub const SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
 pub const OPACITY_RANGE: std::ops::RangeInclusive<f32> = 0.2..=1.0;
 pub const BAR_RANGE_S: std::ops::RangeInclusive<f64> = 0.2..=10.0;
+/// Allowed values for custom widgets.
+pub const WIDGET_SIZE_RANGE: std::ops::RangeInclusive<f32> = 10.0..=2000.0;
+pub const WIDGET_HZ_RANGE: std::ops::RangeInclusive<u8> = 5..=30;
+pub const WIDGET_RADIUS_RANGE: std::ops::RangeInclusive<f32> = 0.0..=50.0;
 
 /// Every overlay has its own section; new overlays add a field here.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -20,12 +24,135 @@ pub const BAR_RANGE_S: std::ops::RangeInclusive<f64> = 0.2..=10.0;
 pub struct OverlaysSection {
     /// Time delta against the fastest known run (`[overlays.delta]`).
     pub delta: DeltaOverlay,
+    /// User-built widgets (`[[overlays.widgets]]`).
+    pub widgets: Vec<CustomWidgetConfig>,
 }
 
 impl OverlaysSection {
     /// Whether any overlay is switched on (the logger then starts `tl-overlay`).
     pub fn any_enabled(&self) -> bool {
-        self.delta.enabled
+        self.delta.enabled || self.widgets.iter().any(|w| w.widget.enabled)
+    }
+
+    /// Placement of an overlay, if it exists.
+    pub fn placement(&self, id: WidgetId) -> Option<Placement> {
+        match id {
+            WidgetId::Delta => Some(self.delta.placement),
+            WidgetId::Custom(n) => self.widget(n).map(|w| w.placement),
+        }
+    }
+
+    /// Mutable placement of an overlay, if it exists.
+    pub fn placement_mut(&mut self, id: WidgetId) -> Option<&mut Placement> {
+        match id {
+            WidgetId::Delta => Some(&mut self.delta.placement),
+            WidgetId::Custom(n) => self
+                .widgets
+                .iter_mut()
+                .find(|w| w.widget.id == n)
+                .map(|w| &mut w.placement),
+        }
+    }
+
+    /// Mutable opacity of an overlay, if it exists.
+    pub fn opacity_mut(&mut self, id: WidgetId) -> Option<&mut f32> {
+        match id {
+            WidgetId::Delta => Some(&mut self.delta.opacity),
+            WidgetId::Custom(n) => self
+                .widgets
+                .iter_mut()
+                .find(|w| w.widget.id == n)
+                .map(|w| &mut w.opacity),
+        }
+    }
+
+    /// The id for a new custom widget: one more than the largest in use.
+    pub fn next_widget_id(&self) -> u32 {
+        self.widgets
+            .iter()
+            .map(|w| w.widget.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+    }
+
+    /// The custom widget with this id, if any.
+    pub fn widget(&self, id: u32) -> Option<&CustomWidgetConfig> {
+        self.widgets.iter().find(|w| w.widget.id == id)
+    }
+
+    /// The settings with every value in its allowed range.
+    pub fn clamped(&self) -> Self {
+        Self {
+            delta: self.delta.clamped(),
+            widgets: self
+                .widgets
+                .iter()
+                .map(CustomWidgetConfig::clamped)
+                .collect(),
+        }
+    }
+}
+
+/// Which overlay a placement belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WidgetId {
+    /// The built-in time delta.
+    Delta,
+    /// A custom widget, by [`tl_widgets::Widget::id`].
+    Custom(u32),
+}
+
+/// A user-built widget: the model from `tl-widgets` plus where it is shown.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomWidgetConfig {
+    #[serde(flatten)]
+    pub widget: tl_widgets::Widget,
+    #[serde(flatten)]
+    pub placement: Placement,
+    pub opacity: f32,
+}
+
+impl Default for CustomWidgetConfig {
+    fn default() -> Self {
+        Self {
+            widget: tl_widgets::Widget::default(),
+            placement: Placement::default(),
+            opacity: 0.85,
+        }
+    }
+}
+
+impl CustomWidgetConfig {
+    /// Size in pixels on a monitor with `dpi`.
+    pub fn size_px(&self, dpi: u32) -> (i32, i32) {
+        size_px(
+            (self.widget.size.w, self.widget.size.h),
+            self.placement.scale,
+            dpi,
+        )
+    }
+
+    /// The settings with every value in its allowed range.
+    pub fn clamped(&self) -> Self {
+        let d = Self::default();
+        let p = Placement::default();
+        let mut widget = self.widget.clone();
+        widget.size.w = clamp_or(widget.size.w, WIDGET_SIZE_RANGE, d.widget.size.w);
+        widget.size.h = clamp_or(widget.size.h, WIDGET_SIZE_RANGE, d.widget.size.h);
+        widget.redraw_hz = clamp_or(widget.redraw_hz, WIDGET_HZ_RANGE, d.widget.redraw_hz);
+        widget.radius = clamp_or(widget.radius, WIDGET_RADIUS_RANGE, d.widget.radius);
+        Self {
+            widget,
+            placement: Placement {
+                x: clamp_or(self.placement.x, 0.0..=1.0, p.x),
+                y: clamp_or(self.placement.y, 0.0..=1.0, p.y),
+                scale: clamp_or(self.placement.scale, SCALE_RANGE, p.scale),
+                ..self.placement
+            },
+            opacity: clamp_or(self.opacity, OPACITY_RANGE, d.opacity),
+        }
     }
 }
 
@@ -140,14 +267,12 @@ impl DeltaOverlay {
 
     /// Pixels per design unit on a monitor with `dpi`.
     pub fn unit_px(&self, dpi: u32) -> f32 {
-        self.placement.scale * dpi as f32 / 96.0
+        unit_px(self.placement.scale, dpi)
     }
 
     /// Size in pixels on a monitor with `dpi`.
     pub fn size_px(&self, dpi: u32) -> (i32, i32) {
-        let (uw, uh) = self.size_units();
-        let unit = self.unit_px(dpi);
-        ((uw * unit).round() as i32, (uh * unit).round() as i32)
+        size_px(self.size_units(), self.placement.scale, dpi)
     }
 
     /// The settings with every value in its allowed range.
@@ -166,6 +291,21 @@ impl DeltaOverlay {
             ..self.clone()
         }
     }
+}
+
+/// Pixels per design unit at `scale` on a monitor with `dpi`.
+pub fn unit_px(scale: f32, dpi: u32) -> f32 {
+    scale * dpi as f32 / 96.0
+}
+
+/// Size in pixels of a widget of `units` (design units) at `scale` on a
+/// monitor with `dpi`.
+pub fn size_px(units: (f32, f32), scale: f32, dpi: u32) -> (i32, i32) {
+    let unit = unit_px(scale, dpi);
+    (
+        (units.0 * unit).round() as i32,
+        (units.1 * unit).round() as i32,
+    )
 }
 
 fn clamp_or<T: PartialOrd + Copy>(v: T, range: std::ops::RangeInclusive<T>, default: T) -> T {
@@ -215,7 +355,17 @@ pub fn fractions(area: Area, size: (i32, i32), pos: (i32, i32)) -> (f64, f64) {
 /// Store a new position and size of the delta overlay in the settings file,
 /// changing nothing else (the viewer may have saved other settings).
 pub fn save_delta_placement(path: &Path, placement: Placement) -> Result<()> {
-    Config::edit(path, |c| c.overlays.delta.placement = placement)
+    save_widget_placement(path, WidgetId::Delta, placement)
+}
+
+/// Store a new placement of one overlay in the settings file, changing
+/// nothing else. Does nothing if the custom widget no longer exists.
+pub fn save_widget_placement(path: &Path, id: WidgetId, placement: Placement) -> Result<()> {
+    Config::edit(path, |c| {
+        if let Some(p) = c.overlays.placement_mut(id) {
+            *p = placement;
+        }
+    })
 }
 
 #[cfg(test)]
@@ -362,5 +512,231 @@ enabled = true
             (((uw * 3.0).round()) as i32, ((uh * 3.0).round()) as i32)
         );
         assert_eq!(big.unit_px(144), 3.0);
+    }
+
+    #[test]
+    fn size_free_function_matches_delta_results() {
+        let d = DeltaOverlay {
+            placement: Placement {
+                scale: 1.75,
+                ..Placement::default()
+            },
+            ..DeltaOverlay::default()
+        };
+        for dpi in [96, 120, 144, 192] {
+            assert_eq!(unit_px(1.75, dpi), d.unit_px(dpi));
+            assert_eq!(
+                size_px(d.size_units(), 1.75, dpi),
+                d.size_px(dpi),
+                "dpi {dpi}"
+            );
+        }
+    }
+
+    #[test]
+    fn old_config_without_widgets_loads_with_empty_list() {
+        let c: Config = toml::from_str(
+            "[overlays.delta]
+enabled = true
+x = 0.25
+",
+        )
+        .unwrap();
+        assert!(c.overlays.widgets.is_empty());
+        assert!(c.overlays.delta.enabled);
+        assert_eq!(c.overlays.delta.placement.x, 0.25);
+    }
+
+    /// Two custom widgets: one with a computed channel and a value element,
+    /// one minimal.
+    const TWO_WIDGETS: &str = r#"
+[overlays.delta]
+enabled = true
+
+[[overlays.widgets]]
+id = 1
+name = "Pedals"
+enabled = true
+games = ["acr"]
+redraw_hz = 20
+radius = 6.0
+opacity = 0.7
+monitor = 1
+x = 0.1
+y = 0.9
+scale = 1.25
+
+[overlays.widgets.size]
+w = 300.0
+h = 90.0
+
+[[overlays.widgets.computed]]
+name = "balance"
+formula = "throttle - brake"
+
+[[overlays.widgets.elements]]
+kind = "value"
+source = "computed:balance"
+px = 20.0
+
+[[overlays.widgets]]
+id = 2
+name = "Minimal"
+"#;
+
+    #[test]
+    fn custom_widgets_round_trip() {
+        let c: Config = toml::from_str(TWO_WIDGETS).unwrap();
+        assert_eq!(c.overlays.widgets.len(), 2);
+        let first = &c.overlays.widgets[0];
+        assert_eq!(first.widget.id, 1);
+        assert_eq!(first.widget.computed.len(), 1);
+        assert_eq!(first.widget.elements.len(), 1);
+        assert_eq!(first.placement.monitor, 1);
+        assert_eq!(first.placement.scale, 1.25);
+        assert_eq!(first.opacity, 0.7);
+        let minimal = &c.overlays.widgets[1];
+        assert_eq!(minimal.widget.id, 2);
+        assert_eq!(minimal.opacity, 0.85);
+        assert_eq!(minimal.placement, Placement::default());
+
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(text.contains("[[overlays.widgets]]"), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back, c);
+    }
+
+    #[test]
+    fn save_widget_placement_changes_only_that_widget() {
+        let path = std::env::temp_dir().join(format!(
+            "tl-overlay-widget-place-{}.toml",
+            std::process::id()
+        ));
+        let mut c: Config = toml::from_str(TWO_WIDGETS).unwrap();
+        c.capture.zstd_level = 4;
+        c.save(&path).unwrap();
+        let before = Config::load(&path).unwrap();
+        let placement = Placement {
+            monitor: 2,
+            x: 0.3,
+            y: 0.4,
+            scale: 2.0,
+        };
+        save_widget_placement(&path, WidgetId::Custom(2), placement).unwrap();
+        let back = Config::load(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(back.capture.zstd_level, 4);
+        assert_eq!(back.overlays.delta, before.overlays.delta);
+        assert_eq!(back.overlays.widgets[0], before.overlays.widgets[0]);
+        assert_eq!(back.overlays.widgets[1].placement, placement);
+        assert_eq!(
+            back.overlays.widgets[1].widget,
+            before.overlays.widgets[1].widget
+        );
+        assert_eq!(
+            back.overlays.widgets[1].opacity,
+            before.overlays.widgets[1].opacity
+        );
+    }
+
+    #[test]
+    fn save_widget_placement_for_missing_id_is_a_no_op() {
+        let path = std::env::temp_dir().join(format!(
+            "tl-overlay-widget-missing-{}.toml",
+            std::process::id()
+        ));
+        let mut c: Config = toml::from_str(TWO_WIDGETS).unwrap();
+        c.capture.zstd_level = 3;
+        c.save(&path).unwrap();
+        let before = Config::load(&path).unwrap();
+        save_widget_placement(&path, WidgetId::Custom(99), Placement::default()).unwrap();
+        let back = Config::load(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(back, before);
+    }
+
+    #[test]
+    fn any_enabled_counts_widgets() {
+        let mut o = OverlaysSection::default();
+        assert!(!o.any_enabled());
+        o.widgets.push(CustomWidgetConfig {
+            widget: tl_widgets::Widget {
+                id: 1,
+                enabled: true,
+                ..tl_widgets::Widget::default()
+            },
+            ..CustomWidgetConfig::default()
+        });
+        assert!(o.any_enabled());
+        o.widgets[0].widget.enabled = false;
+        assert!(!o.any_enabled());
+    }
+
+    #[test]
+    fn next_widget_id_and_lookup() {
+        let mut o = OverlaysSection::default();
+        assert_eq!(o.next_widget_id(), 1);
+        for id in [3, 7] {
+            o.widgets.push(CustomWidgetConfig {
+                widget: tl_widgets::Widget {
+                    id,
+                    ..tl_widgets::Widget::default()
+                },
+                ..CustomWidgetConfig::default()
+            });
+        }
+        assert_eq!(o.next_widget_id(), 8);
+        assert_eq!(o.widget(3).map(|w| w.widget.id), Some(3));
+        assert!(o.widget(4).is_none());
+        assert!(o.placement(WidgetId::Custom(4)).is_none());
+        assert!(o.placement(WidgetId::Delta).is_some());
+        assert!(o.opacity_mut(WidgetId::Custom(7)).is_some());
+    }
+
+    #[test]
+    fn custom_widget_values_are_clamped() {
+        let mut w = CustomWidgetConfig::default();
+        w.widget.size = tl_widgets::Size { w: 1.0, h: 9000.0 };
+        w.widget.redraw_hz = 60;
+        w.widget.radius = -4.0;
+        w.opacity = 0.0;
+        w.placement.x = 3.0;
+        w.placement.scale = f32::NAN;
+        let c = w.clamped();
+        assert_eq!(c.widget.size.w, 10.0);
+        assert_eq!(c.widget.size.h, 2000.0);
+        assert_eq!(c.widget.redraw_hz, 30);
+        assert_eq!(c.widget.radius, 0.0);
+        assert_eq!(c.opacity, 0.2);
+        assert_eq!(c.placement.x, 1.0);
+        assert_eq!(c.placement.scale, 1.0);
+
+        let o = OverlaysSection {
+            delta: DeltaOverlay {
+                opacity: 9.0,
+                ..DeltaOverlay::default()
+            },
+            widgets: vec![w],
+        }
+        .clamped();
+        assert_eq!(o.delta.opacity, 1.0);
+        assert_eq!(o.widgets[0].widget.redraw_hz, 30);
+    }
+
+    #[test]
+    fn custom_widget_size_in_pixels() {
+        let w = CustomWidgetConfig {
+            widget: tl_widgets::Widget {
+                size: tl_widgets::Size { w: 200.0, h: 50.0 },
+                ..tl_widgets::Widget::default()
+            },
+            placement: Placement {
+                scale: 1.5,
+                ..Placement::default()
+            },
+            ..CustomWidgetConfig::default()
+        };
+        assert_eq!(w.size_px(96), (300, 75));
+        assert_eq!(w.size_px(192), (600, 150));
     }
 }
