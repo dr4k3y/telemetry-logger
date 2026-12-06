@@ -242,3 +242,11 @@ Frame bench after wave 2 (mean / p95 ms): hover_distance 6.71/7.68 → 6.60/8.50
 | T80 | dbc6bd4 | `normalise` moved to tl-settings (re-exported in `model.rs`); `write_widget` was in `overlay_editor/mod.rs`; `monitor_at` keeps its signature |
 | T81 | d1dd4ea | Bug was real. User decision: the viewer list always includes the root; trim includes it only with `per_game_subfolders = false` (warning text follows) |
 | T82 | 379d5ee | T18 had done `check_game`/`page_id`/`Preloader` only. Reviewer: `scan_pages` reads only the main and `extra_pages` (it first decompressed every page) |
+| T83 | 5c356f4 | The history shift runs only on whole-step moves; playback moves by any `dt`, so it mostly gains from resolved columns and once-per-point computed channels |
+| T84 | d76937d | `impl App` blocks in `app/live.rs` and `app/widgets_state.rs` (no sub-struct); `app.rs` 846 → 610 lines |
+| T85 | 8951c94 | Reviewer: the LMU snapshot test normalises CRLF (`core.autocrlf`) |
+| T86 | 76f6de5 | `thumbnail` split into layout, `handle_pointer` and `paint` with a small `Geometry` struct |
+| T87 | 2c8cbd1 | `preview.rs` → `preview/{mod,loader}.rs`; `RecordingValues` → `recording_values.rs` |
+| T88 | ee59238 | Settings errors now use the editor's red (0xff7070, was `LIGHT_RED`); `computed.rs` and `preview` still have their own `ERROR` |
+
+Frame bench after waves 4 and 5 (mean / p95 ms): hover_distance 6.46/7.30, play_time_full 5.74/6.64, play_time_zoom 2.59/3.15. No scenario is slower than before wave 2.
