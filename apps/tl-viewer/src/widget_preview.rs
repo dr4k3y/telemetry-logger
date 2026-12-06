@@ -2,6 +2,8 @@
 //! Overlays tab and the overlay editor. Text uses Segoe UI when it is
 //! installed, so previews look like the GDI overlay.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Pos2, Rect, Stroke, Vec2};
 use tl_widgets::{Align, DisplayList, DrawOp, PxRect, Rgba};
 
@@ -14,8 +16,7 @@ const SEGOE_BOLD_FILE: &str = r"C:\Windows\Fonts\segoeuib.ttf";
 /// Paints every op of `list` with its top-left corner at `origin`, every
 /// coordinate multiplied by `scale`.
 pub fn paint_list(painter: &egui::Painter, origin: Pos2, scale: f32, list: &DisplayList) {
-    let segoe = font_loaded(painter, SEGOE);
-    let segoe_bold = font_loaded(painter, SEGOE_BOLD);
+    let (segoe, segoe_bold) = segoe_fonts(painter);
     for op in &list.ops {
         match op {
             DrawOp::Rect { r, color, radius } => {
@@ -93,6 +94,25 @@ fn segoe_insert(name: &str, bytes: Vec<u8>) -> egui::FontInsert {
             priority: egui::FontPriority::Highest,
         }],
     )
+}
+
+/// Set once both Segoe UI families have been seen. Fonts are installed once at
+/// start-up and never removed, so after this the check is skipped. Only the
+/// viewer's one egui context paints previews.
+static SEGOE_READY: AtomicBool = AtomicBool::new(false);
+
+/// Whether the regular and bold Segoe UI families are installed. Checks the
+/// context until both are found, then only reads the flag.
+fn segoe_fonts(painter: &egui::Painter) -> (bool, bool) {
+    if SEGOE_READY.load(Ordering::Relaxed) {
+        return (true, true);
+    }
+    let segoe = font_loaded(painter, SEGOE);
+    let segoe_bold = font_loaded(painter, SEGOE_BOLD);
+    if segoe && segoe_bold {
+        SEGOE_READY.store(true, Ordering::Relaxed);
+    }
+    (segoe, segoe_bold)
 }
 
 /// Whether the font family `name` has been installed.

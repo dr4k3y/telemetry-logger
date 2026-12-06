@@ -32,10 +32,15 @@ impl Viewer {
                 None => Some(None),
                 Some(i) => {
                     let s = &runs[i];
-                    let key = (s.open.rec.path.clone(), s.run.index);
-                    if self.corners.as_ref().is_some_and(|c| c.key == key) {
+                    // Compare the key in place; the path is cloned only for a new key.
+                    let same = self
+                        .corners
+                        .as_ref()
+                        .is_some_and(|c| c.key.0 == s.open.rec.path && c.key.1 == s.run.index);
+                    if same {
                         None
                     } else {
+                        let key = (s.open.rec.path.clone(), s.run.index);
                         let path = run_path(&s.open.rec, s.run);
                         let list = find_corners(&path.0, &path.1);
                         Some(Some(CornerSet {
