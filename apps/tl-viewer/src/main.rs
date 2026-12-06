@@ -381,6 +381,11 @@ impl Viewer {
         }
         egui::CentralPanel::default().show(ui, |ui| self.central(ui));
 
+        self.settings_window.set_open_cars(
+            self.opens
+                .iter()
+                .map(|o| (o.rec.game().to_string(), o.rec.car().to_string())),
+        );
         match self.settings_window.show(ui.ctx()) {
             Outcome::None => {}
             Outcome::Saved { old, new } => {

@@ -126,6 +126,12 @@ Place widgets in Settings > Overlays, in **Position and look**:
 
 The position is stored as a share of the monitor, so it stays right after a change of resolution, and the overlay always stays on screen.
 
+## Steering lock per car
+
+The steering wheel element needs the lock-to-lock rotation of the wheel. Le Mans Ultimate publishes it; Assetto Corsa Rally does not, so Settings > Overlays > **Steering lock per car** holds a table for it. Each row has a game, a car name and the lock in degrees (90 to 1440). The overlay uses the row for the car you are driving, and the element's own default lock for a car that is not in the table.
+
+The car name must be the name the game reports, the same one recordings store (for example `SkodaFabiaRSRally2`). The match ignores case and surrounding spaces. To find the name, open a recording of that car in the viewer: the car is shown in the title of the plot area and in the file name row. While a recording is open, the table also offers **Add open recording's car**, which adds a row with that name. Rows without a car name block Save. The table is saved with the other overlay settings.
+
 ## Performance
 
 - The overlay reads only the pages that enabled widgets of the running game need, and decodes only the channels they use.

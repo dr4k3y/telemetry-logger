@@ -15,7 +15,8 @@ use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, RichText, Sense, Strok
 use tl_settings::Config;
 use tl_settings::overlay_config::{
     BAR_RANGE_S, CustomWidgetConfig, DeltaOverlay, OPACITY_RANGE, OverlaysSection, Placement,
-    ReferenceMode, SCALE_RANGE, WidgetId, delta_layout, fractions, place, unit_px,
+    ReferenceMode, SCALE_RANGE, STEERING_LOCK_RANGE, SteeringLock, WidgetId, delta_layout,
+    fractions, place, unit_px,
 };
 use tl_widgets::{
     Align, DisplayList, DrawOp, EDIT_OUTLINE, PxRect, Rgba, SampleValues, TEMPLATES, Widget, build,
@@ -99,6 +100,9 @@ pub struct OverlaysTab {
     previews: HashMap<u32, Preview>,
     /// Error of the last export or import, shown under the widget list.
     message: Option<String>,
+    /// `(game id, car)` of the recordings open in the viewer, offered as
+    /// car names in "Steering lock per car".
+    open_cars: Vec<(String, String)>,
 }
 
 impl OverlaysTab {
@@ -113,7 +117,20 @@ impl OverlaysTab {
             drag: None,
             previews: HashMap::new(),
             message: None,
+            open_cars: Vec::new(),
         }
+    }
+
+    /// The `(game id, car)` pairs of the open recordings (empty names are
+    /// skipped, duplicates dropped).
+    pub fn set_open_cars(&mut self, cars: impl IntoIterator<Item = (String, String)>) {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for (g, c) in cars {
+            if !c.trim().is_empty() && !out.contains(&(g.clone(), c.clone())) {
+                out.push((g, c));
+            }
+        }
+        self.open_cars = out;
     }
 
     pub fn is_editing(&self) -> bool {
@@ -157,7 +174,72 @@ impl OverlaysTab {
                 self.reference(ui, &mut o.delta, recordings_dir);
                 Self::show_options(ui, &mut o.delta);
             });
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(RichText::new("Steering lock per car").strong())
+            .default_open(false)
+            .show(ui, |ui| self.steering_locks(ui, &mut o.steering_locks));
         action
+    }
+
+    /// The per-car steering lock table.
+    fn steering_locks(&self, ui: &mut egui::Ui, locks: &mut Vec<SteeringLock>) {
+        ui.label(
+            "Used when the game does not publish the steering lock (Assetto Corsa Rally). The car name must match the game's name for it, as stored in recordings.",
+        );
+        let mut delete = None;
+        for (i, l) in locks.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                let name = tl_games::get(&l.game).map_or(l.game.as_str(), |g| g.name);
+                egui::ComboBox::from_id_salt(("lock_game", i))
+                    .selected_text(name)
+                    .width(150.0)
+                    .show_ui(ui, |ui| {
+                        for g in tl_games::GAMES {
+                            ui.selectable_value(&mut l.game, g.id.to_string(), g.name);
+                        }
+                    });
+                ui.add(
+                    egui::TextEdit::singleline(&mut l.car)
+                        .hint_text("car name")
+                        .desired_width(150.0),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut l.degrees)
+                        .range(STEERING_LOCK_RANGE)
+                        .suffix("°"),
+                );
+                if ui.button("Delete").clicked() {
+                    delete = Some(i);
+                }
+            });
+        }
+        if let Some(i) = delete {
+            locks.remove(i);
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Add").clicked() {
+                locks.push(SteeringLock {
+                    game: "acr".to_string(),
+                    ..SteeringLock::default()
+                });
+            }
+            for (game, car) in &self.open_cars {
+                let known = locks
+                    .iter()
+                    .any(|l| l.game == *game && l.car.trim().eq_ignore_ascii_case(car.trim()));
+                if !known
+                    && ui
+                        .button(format!("Add open recording's car: {car}"))
+                        .clicked()
+                {
+                    locks.push(SteeringLock {
+                        game: game.clone(),
+                        car: car.clone(),
+                        ..SteeringLock::default()
+                    });
+                }
+            }
+        });
     }
 
     /// The selection, a pending delete and a drag follow widgets that no
@@ -1055,6 +1137,9 @@ pub fn validate(o: &OverlaysSection) -> Result<(), String> {
             _ => {}
         }
     }
+    if o.steering_locks.iter().any(|l| l.car.trim().is_empty()) {
+        return Err("A steering lock row has no car name (Overlays).".into());
+    }
     for w in &o.widgets {
         let (_, errors) = w.widget.compile();
         if let Some(e) = errors.first() {
@@ -1218,6 +1303,15 @@ mod tests {
         assert!(e.contains("boost"), "{e}");
         // A valid formula passes.
         o.widgets[1].widget.computed[0].formula = "speed * 2".into();
+        assert!(validate(&o).is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_a_lock_row_without_a_car() {
+        let mut o = section(&[]);
+        o.steering_locks.push(SteeringLock::default());
+        assert!(validate(&o).is_err());
+        o.steering_locks[0].car = "SkodaFabiaRSRally2".into();
         assert!(validate(&o).is_ok());
     }
 

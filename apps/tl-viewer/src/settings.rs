@@ -150,6 +150,12 @@ impl SettingsWindow {
         self.draft = c;
     }
 
+    /// The `(game id, car)` of the recordings open in the viewer, offered
+    /// in "Steering lock per car".
+    pub fn set_open_cars(&mut self, cars: impl IntoIterator<Item = (String, String)>) {
+        self.overlays.set_open_cars(cars);
+    }
+
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome {
         let mut outcome = Outcome::None;
         let mut open = self.open;

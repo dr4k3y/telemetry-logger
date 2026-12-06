@@ -29,7 +29,7 @@ shared crates:   tl-capture   tl-analysis   tl-live   tl-widgets   tl-format   t
 |---|---|---|---|
 | `tl_capture::GameSource` | game | logger (one pipeline per game) | detecting the game, reading pages, game phase, session metadata, how to wait for new data (`wait_live`: polling by default, an event wait for games that signal data) |
 | `tl_analysis::GameDecoder` | game | viewer, overlay (reference runs, widget channels) | which page has the channels, channel names/units/conversions, timeline, map position (`[east, north]`), splitting into runs (rally stage attempts, circuit laps), finish detection, default channels, which parts of a recording hold finished runs (`trim_plan`, optional: trimming recordings), the channels a widget may use (`live_channels`, optional) and the game name of each common channel (`common_channel`, optional) |
-| `tl_live::LiveSource` (optional) | game | overlay | reading a few values live: game phase, session, run time and distance on the same axis as the decoder's `Run::x_dist`, completed runs, and the raw bytes of one page for widgets (`read_page`, optional). ACR and LMU split runs with streaming versions of their decoders' run splitting (`RunTracker`, `LapTracker`), tested to give the same runs |
+| `tl_live::LiveSource` (optional) | game | overlay | reading a few values live: game phase, session, run time and distance on the same axis as the decoder's `Run::x_dist`, completed runs, the car name (`LiveSource::car`, used to look up the steering lock), and the raw bytes of one page for widgets (`read_page`, optional). ACR and LMU split runs with streaming versions of their decoders' run splitting (`RunTracker`, `LapTracker`), tested to give the same runs |
 | entry in `tl_games::GAMES` | registry | all apps | id, name, source and live source constructors, default polling |
 
 Game-neutral helpers for sources live in `tl_capture::process`: `GameProcess` (watch the game or simulator process to notice when it exits), `simulator_pid` and `fnv1a` (session keys).
@@ -77,6 +77,7 @@ DisplayList (Rect, Text, Polyline, Circle)  equal to the last list: no redraw
 ### Settings
 
 - `[overlays.delta]` holds the time delta.
+- `[[overlays.steering_locks]]` holds the lock-to-lock steering rotation per car (`game`, `car`, `degrees`), used when the game does not publish it.
 - `[[overlays.widgets]]` holds one custom widget: the widget model from `tl-widgets` (flattened), its placement and its opacity. `CustomWidgetConfig` in `crates/tl-settings/src/overlay_config.rs` is that type.
 - `WidgetId` names an overlay: `Delta` or `Custom(id)`. `save_widget_placement` saves the placement of one widget and leaves the others alone.
 

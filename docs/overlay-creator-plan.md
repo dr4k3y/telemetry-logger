@@ -294,7 +294,7 @@ Filled in by the reviewer after each task.
 | T59 | 1d12759 | Templates, import and export |
 | T60 | 9f7c6bf | Timing values as sources |
 | T61 | docs | Docs: `architecture.md`, `overlay-widgets.md`, README |
-| T62 | (this) | ACR `steer_angle` measured -1..1 in real recordings (not radians); sign not verified |
-| T63 | (this) | `LiveSource::car`, `[[overlays.steering_locks]]`, `LiveValues::set_fallback`; overlay wiring not tested in a game |
-| T64 | (this) | Steering wheel element (rim, 3 spokes, hub, top marker), editor properties, template |
-| T65 | | |
+| T62 | 26905ff | ACR `steer_angle` measured -1..1 in real recordings (not radians); sign not verified |
+| T63 | a91342d | `LiveSource::car`, `[[overlays.steering_locks]]`, `LiveValues::set_fallback`; overlay wiring not tested in a game |
+| T64 | 42b1573 | Steering wheel element (rim, 3 spokes, hub, top marker), editor properties, template |
+| T65 | see git log | "Steering lock per car" in the Overlays tab, saved with Save; car names come from the recordings open in the viewer (button per car), else free text; rows without a car block Save |
