@@ -6,12 +6,12 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
-    DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
-    DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FF_SWISS, FW_BOLD, FW_NORMAL, FillRect,
-    GdiFlush, HBITMAP, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode,
-    SetTextColor, TRANSPARENT,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CLR_INVALID,
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, DC_BRUSH, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DIB_RGB_COLORS, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteDC,
+    DeleteObject, DrawTextW, FF_SWISS, FW_BOLD, FW_NORMAL, FillRect, GdiFlush, GetCurrentObject,
+    GetStockObject, HBITMAP, HDC, HFONT, HGDIOBJ, OBJ_FONT, OUT_DEFAULT_PRECIS, SYSTEM_FONT,
+    SelectObject, SetBkMode, SetDCBrushColor, SetTextColor, TRANSPARENT,
 };
 
 use super::{Rect, Rgb};
@@ -42,11 +42,17 @@ pub struct Canvas {
     bits: *mut u8,
     pub(super) width: i32,
     pub(super) height: i32,
-    /// Created fonts by (pixel height, bold).
+    /// Created fonts by (pixel height, bold), oldest first; at most
+    /// [`MAX_FONTS`].
     fonts: Vec<((i32, bool), HFONT)>,
     /// Coverage scratch for [`Canvas::polyline`], reused between calls.
     coverage: Vec<f32>,
+    /// UTF-16 scratch for [`Canvas::text`], reused between calls.
+    utf16: Vec<u16>,
 }
+
+/// The most fonts a canvas keeps; the oldest is deleted to make room.
+const MAX_FONTS: usize = 16;
 
 impl Canvas {
     pub fn new(width: i32, height: i32) -> io::Result<Self> {
@@ -93,6 +99,7 @@ impl Canvas {
             height,
             fonts: Vec::new(),
             coverage: Vec::new(),
+            utf16: Vec::new(),
         })
     }
 
@@ -108,17 +115,18 @@ impl Canvas {
         let r = RECT {
             left: x,
             top: y,
-            right: x + w,
-            bottom: y + h,
+            right: x.saturating_add(w),
+            bottom: y.saturating_add(h),
         };
-        // SAFETY: valid DC; the brush is deleted right after use.
+        // SAFETY: valid DC and a pointer to a local RECT. The DC brush is a
+        // stock object: it is never deleted, and its colour is the one set
+        // on this DC by SetDCBrushColor.
         unsafe {
-            let brush = CreateSolidBrush(color.colorref());
-            if brush.is_null() {
+            let brush = GetStockObject(DC_BRUSH);
+            if brush.is_null() || SetDCBrushColor(self.dc, color.colorref()) == CLR_INVALID {
                 return;
             }
             FillRect(self.dc, &r, brush);
-            DeleteObject(brush);
         }
     }
 
@@ -317,15 +325,18 @@ impl Canvas {
             right: rect.right,
             bottom: rect.bottom,
         };
-        let text: Vec<u16> = text.encode_utf16().collect();
+        self.utf16.clear();
+        self.utf16.extend(text.encode_utf16());
+        let text = &self.utf16;
         let align = match style.align {
             Align::Left => DT_LEFT,
             Align::Center => DT_CENTER,
             Align::Right => DT_RIGHT,
         };
-        // SAFETY: valid DC and font; the text buffer is not empty (DrawTextW
-        // reads the first character even when the count is 0, and an empty
-        // Vec has a dangling pointer) and outlives the call.
+        // SAFETY: valid DC and font; the text buffer is not empty, as `text`
+        // was not (DrawTextW reads the first character even when the count
+        // is 0, and an empty Vec may have a dangling pointer), and it is not
+        // changed or freed during the call.
         unsafe {
             let prev = SelectObject(self.dc, font);
             SetTextColor(self.dc, style.color.colorref());
@@ -368,6 +379,19 @@ impl Canvas {
         };
         if f.is_null() {
             return None;
+        }
+        if self.fonts.len() >= MAX_FONTS {
+            let (_, old) = self.fonts.remove(0);
+            // SAFETY: valid DC; `old` was created by this canvas and is
+            // dropped from the cache, so it is deleted once. A font selected
+            // into a DC must not be deleted, so it is swapped for a stock font
+            // first when it is the current one.
+            unsafe {
+                if GetCurrentObject(self.dc, OBJ_FONT as u32) == old {
+                    SelectObject(self.dc, GetStockObject(SYSTEM_FONT));
+                }
+                DeleteObject(old);
+            }
         }
         self.fonts.push(((px, bold), f));
         Some(f)
@@ -566,6 +590,35 @@ mod tests {
         c.polyline(&[(100.0, 100.0), (200.0, 100.0)], 3.0, RED, 1.0);
         assert_eq!(c.pixel(-1, 0), None);
         assert_eq!(c.pixel(20, 0), None);
+    }
+
+    #[test]
+    fn fill_rect_near_the_integer_limit_does_not_overflow() {
+        let mut c = bg_canvas(10, 10);
+        c.fill_rect(i32::MAX - 1, i32::MAX - 1, 10, 10, RED);
+        c.fill_rect(2, 2, i32::MAX, i32::MAX, RED);
+        assert_eq!(c.pixel(1, 1), Some(BLACK));
+        assert_eq!(c.pixel(9, 9), Some(RED));
+    }
+
+    #[test]
+    fn font_cache_is_capped() {
+        let mut c = Canvas::new(40, 20).unwrap();
+        for px in 1..=40 {
+            c.text(
+                Rect::from_size(0, 0, 40, 20),
+                "x",
+                TextStyle {
+                    px,
+                    bold: px % 2 == 0,
+                    color: Rgb(255, 255, 255),
+                    align: Align::Left,
+                },
+            );
+            assert!(c.fonts.len() <= MAX_FONTS);
+        }
+        assert_eq!(c.fonts.len(), MAX_FONTS);
+        assert_eq!(c.fonts.last().unwrap().0, (40, true), "newest is kept");
     }
 
     #[test]

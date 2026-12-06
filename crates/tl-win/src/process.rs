@@ -1,7 +1,7 @@
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
-use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -16,11 +16,15 @@ use crate::from_wide;
 /// Returns the PID of the first match. Only enumerates the process list; the
 /// process itself is never opened.
 pub fn find_process(exe_name: &str) -> io::Result<Option<u32>> {
-    // SAFETY: plain FFI call; the returned handle is checked and closed below.
+    // SAFETY: plain FFI call; the returned handle is checked below.
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snap == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: `snap` was just created and checked, and nothing else owns it.
+    // It is closed on drop, on every return path.
+    let owned = unsafe { OwnedHandle::from_raw_handle(snap) };
+    let snap = owned.as_raw_handle();
 
     // SAFETY: PROCESSENTRY32W is plain old data; all-zero is a valid value.
     let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
@@ -38,8 +42,7 @@ pub fn find_process(exe_name: &str) -> io::Result<Option<u32>> {
         ok = unsafe { Process32NextW(snap, &mut entry) } != 0;
     }
 
-    // SAFETY: `snap` is valid and not used afterwards.
-    unsafe { CloseHandle(snap) };
+    // `owned` is dropped here, which closes the snapshot.
     Ok(found)
 }
 
