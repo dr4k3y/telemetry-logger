@@ -186,6 +186,7 @@ impl Viewer {
                 // Time lost (+) or gained (-) against the first shown run.
                 if let Some(reference) = delta_reference(&runs)
                     && runs.len() > 1
+                    && plot_visible(ui)
                 {
                     let out = delta_plot(
                         ui, &runs, reference, axis, link, reset, zoom, &marks, &mut lines,
@@ -207,6 +208,9 @@ impl Viewer {
                             ui.spinner();
                             ui.label(format!("decoding {name}..."));
                         });
+                        continue;
+                    }
+                    if !plot_visible(ui) {
                         continue;
                     }
                     let out = channel_plot(
@@ -375,6 +379,33 @@ fn full_x_range(runs: &[Shown<'_>], axis: XAxis) -> Option<(f64, f64)> {
 /// Widens the y range `acc` to cover `lo..=hi`. `None` starts a new range.
 fn merge_range(acc: Option<(f32, f32)>, lo: f32, hi: f32) -> Option<(f32, f32)> {
     Some(acc.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))))
+}
+
+/// Space of one plot in the stack: the full width and [`PLOT_HEIGHT`].
+fn reserve_plot_space(ui: &mut egui::Ui) {
+    ui.allocate_space(egui::vec2(ui.available_width(), PLOT_HEIGHT));
+}
+
+/// Reserves the space of a plot that is scrolled out of view instead of
+/// drawing it. True if the plot must be drawn.
+///
+/// This is safe because egui_plot reads the x bounds of the link group each
+/// time a plot is shown (`Plot::compute_bounds`). A plot that missed a zoom
+/// or a reset picks up the current range when it scrolls back into view.
+///
+/// A pass that egui discards (`is_visible` is false, e.g. the first frame of
+/// the scroll area) still draws every plot. A zoom or reset taken in that
+/// pass is applied to the plots' stored bounds, so it is not lost.
+fn plot_visible(ui: &mut egui::Ui) -> bool {
+    let rect = egui::Rect::from_min_size(
+        ui.cursor().min,
+        egui::vec2(ui.available_width(), PLOT_HEIGHT),
+    );
+    if !ui.is_visible() || ui.is_rect_visible(rect) {
+        return true;
+    }
+    reserve_plot_space(ui);
+    false
 }
 
 /// A plot of the stack: fixed height, x axis and cursor linked to the other
@@ -663,5 +694,84 @@ mod tests {
         assert_eq!(range, Some((-2.0, 3.0)));
         let (_, range) = cache.delta_line(delta_key(1), Vec::new);
         assert_eq!(range, None);
+    }
+
+    /// Runs `f` once in a headless 800×600 frame.
+    fn run_headless(mut f: impl FnMut(&mut egui::Ui)) {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| f(ui));
+        // No GPU here: texture changes are dropped, as in `bench::frame`.
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn reserved_space_matches_a_drawn_plot() {
+        let (mut drawn, mut reserved) = (0.0, 0.0);
+        run_headless(|ui| {
+            let top = ui.cursor().min.y;
+            linked_plot("a", Id::unique("x-link"), false).show(ui, |_| ());
+            drawn = ui.cursor().min.y - top;
+
+            let top = ui.cursor().min.y;
+            reserve_plot_space(ui);
+            reserved = ui.cursor().min.y - top;
+        });
+        assert!(drawn > 0.0, "the plot moved the cursor by {drawn}");
+        assert!(
+            (drawn - reserved).abs() <= 0.5,
+            "drawn {drawn} px, reserved {reserved} px"
+        );
+    }
+
+    #[test]
+    fn plot_below_the_clip_rect_is_skipped() {
+        let mut visible = None;
+        run_headless(|ui| {
+            // Clip rect: the top 50 px. The cursor ends up near y = 200.
+            ui.set_clip_rect(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 50.0),
+            ));
+            ui.allocate_space(egui::vec2(800.0, 200.0));
+            visible = Some(plot_visible(ui));
+        });
+        assert_eq!(visible, Some(false));
+    }
+
+    #[test]
+    fn plot_inside_the_clip_rect_is_drawn() {
+        let mut visible = None;
+        run_headless(|ui| {
+            ui.set_clip_rect(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            ));
+            ui.allocate_space(egui::vec2(800.0, 200.0));
+            visible = Some(plot_visible(ui));
+        });
+        assert_eq!(visible, Some(true));
+    }
+
+    #[test]
+    fn plot_is_drawn_in_an_invisible_pass() {
+        // Like a pass egui discards: outside the clip rect, but still drawn.
+        let mut visible = None;
+        run_headless(|ui| {
+            ui.set_clip_rect(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 50.0),
+            ));
+            ui.allocate_space(egui::vec2(800.0, 200.0));
+            ui.set_invisible();
+            visible = Some(plot_visible(ui));
+        });
+        assert_eq!(visible, Some(true));
     }
 }
