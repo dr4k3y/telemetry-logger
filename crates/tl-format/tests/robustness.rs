@@ -3,7 +3,7 @@
 
 use std::io::Cursor;
 
-use tl_format::{ChunkKind, Error, Event, Header, PageInfo, Reader, Writer};
+use tl_format::{ChunkKind, Codec, Error, Event, Header, PageInfo, Reader, Writer};
 
 /// Deterministic pseudo-random generator (xorshift64), so tests need no dependencies.
 struct Rng(u64);
@@ -195,4 +195,25 @@ fn header_errors() {
     for len in 0..14 {
         assert!(Reader::new(Cursor::new(&good[..len])).is_err());
     }
+}
+
+#[test]
+fn zstd_chunk_with_a_wrong_raw_len_is_rejected() {
+    let zstd_chunk = |bytes: &[u8]| {
+        let mut r = Reader::new(Cursor::new(bytes)).unwrap();
+        r.scan()
+            .unwrap()
+            .chunks
+            .into_iter()
+            .find(|c| c.header.codec == Codec::Zstd)
+    };
+    let mut bytes = sample();
+    let chunk = zstd_chunk(&bytes).expect("the sample has a zstd chunk");
+    // `raw_len` sits at byte 28 of the 40-byte chunk header.
+    let at = chunk.offset as usize - 40 + 28;
+    bytes[at..at + 4].copy_from_slice(&(200u32 << 20).to_le_bytes());
+    let chunk = zstd_chunk(&bytes).unwrap();
+    assert_eq!(chunk.header.raw_len, 200 << 20);
+    let mut r = Reader::new(Cursor::new(&bytes)).unwrap();
+    assert!(r.read_payload(&chunk).is_err());
 }

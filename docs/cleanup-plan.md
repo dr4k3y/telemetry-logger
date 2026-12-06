@@ -88,7 +88,7 @@ T78 and T79 both add a module line to `tl-widgets/src/lib.rs`: apply T79 after T
 
 ### T67 No huge allocations from file data (behaviour change: bad data is rejected)
 - `tl_analysis::corners::resample`: return `None` when `dn - d0` is not finite or above `MAX_RUN_M` (100 km); compute the count with checked maths and cap it.
-- `tl_format::reader::read_payload`: reject a chunk whose `raw_len` is above `stored_len * 64 + 4096` (still also capped by `MAX_RAW_LEN`).
+- `tl_format::reader::read_payload`: reject a zstd chunk whose header `raw_len` differs from the content size in its zstd frame, before allocating. (A fixed ratio such as 64x is not usable: repetitive data compresses over 2000x.)
 - Tests: a run with one huge distance sample, and a chunk header with a large `raw_len` and a tiny payload.
 
 ### T68 tl-win robustness
