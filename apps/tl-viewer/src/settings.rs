@@ -50,6 +50,9 @@ pub struct SettingsWindow {
     confirm_trim: bool,
     /// A trim job that has not been reported yet.
     trimmer: Option<Trimmer>,
+    /// The last request of the Overlays tab to open the overlay editor
+    /// (`None` inside: a new widget); see [`Self::take_editor_request`].
+    editor_request: Option<Option<u32>>,
 }
 
 /// What the window did this frame.
@@ -78,6 +81,29 @@ impl SettingsWindow {
             overlays: OverlaysTab::new(),
             confirm_trim: false,
             trimmer: None,
+            editor_request: None,
+        }
+    }
+
+    /// The overlay editor the Overlays tab asked for since the last call:
+    /// `Some(Some(id))` for the custom widget `id`, `Some(None)` for a new
+    /// widget.
+    // wired to the overlay editor by the main window (after T57)
+    #[allow(dead_code)]
+    pub fn take_editor_request(&mut self) -> Option<Option<u32>> {
+        self.editor_request.take()
+    }
+
+    /// Re-read the custom widgets from the settings file into the draft
+    /// (after the overlay editor saved one). Every other unsaved change of
+    /// the draft is kept; unsaved changes of the widgets list (switches,
+    /// placements, copies, deletions) are replaced by what the file has.
+    // wired to the overlay editor by the main window (after T57)
+    #[allow(dead_code)]
+    pub fn reload_widgets(&mut self) {
+        match Config::load(&self.path) {
+            Ok(c) => self.draft.overlays.widgets = c.overlays.widgets,
+            Err(e) => self.message = Some(Message::Error(format!("{e:#}"))),
         }
     }
 
@@ -175,11 +201,12 @@ impl SettingsWindow {
                     .max_height(640.0)
                     .show(ui, |ui| {
                         self.overlays
-                            .show(ui, &mut self.draft.overlays.delta, &self.path, &dir)
+                            .show(ui, &mut self.draft.overlays, &self.path, &dir)
                     })
                     .inner;
                 match action {
                     Action::None => {}
+                    Action::OpenEditor(id) => self.editor_request = Some(id),
                     Action::SaveAndPreview => {
                         outcome = self.save();
                         if matches!(outcome, Outcome::Saved { .. }) {
@@ -215,7 +242,12 @@ impl SettingsWindow {
                     }
                     Tab::Overlays => overlays_tab::defaults(&mut self.draft),
                 }
-                self.message = None;
+                self.message = match self.tab {
+                    Tab::General => None,
+                    Tab::Overlays => Some(Message::Info(
+                        "Time delta settings reset; your widgets were kept.".into(),
+                    )),
+                };
             }
         });
         if let Some(message) = &self.message {
@@ -488,7 +520,7 @@ impl SettingsWindow {
             self.message = Some(Message::Error("The file name must not be empty.".into()));
             return Outcome::None;
         }
-        if let Err(e) = overlays_tab::validate(&self.draft.overlays.delta) {
+        if let Err(e) = overlays_tab::validate(&self.draft.overlays) {
             self.tab = Tab::Overlays;
             self.message = Some(Message::Error(e));
             return Outcome::None;

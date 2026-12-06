@@ -1,27 +1,45 @@
-//! "Overlays" tab of the settings window: the in-game time delta overlay.
+//! "Overlays" tab of the settings window: the in-game overlays.
 //!
-//! The overlay itself is a separate program (`tl-overlay`) started by the
-//! logger; this tab edits its settings, and can show it for placing it on
-//! the screen (dragged with the mouse) or for testing.
+//! The overlays are drawn by a separate program (`tl-overlay`) started by
+//! the logger. This tab lists the widgets (the built-in time delta and the
+//! custom ones), edits where and how they are shown, and can show them on
+//! the screen for dragging into place or for testing. Custom widgets
+//! themselves are edited in the overlay editor window.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, RichText, Sense, Stroke, StrokeKind};
+use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, RichText, Sense, Stroke, StrokeKind};
 use tl_settings::Config;
 use tl_settings::overlay_config::{
-    BAR_RANGE_S, DeltaOverlay, OPACITY_RANGE, ReferenceMode, SCALE_RANGE, fractions, place,
+    BAR_RANGE_S, DeltaOverlay, OPACITY_RANGE, OverlaysSection, Placement, ReferenceMode,
+    SCALE_RANGE, WidgetId, delta_layout, fractions, place, unit_px,
+};
+use tl_widgets::{
+    Align, DisplayList, DrawOp, EDIT_OUTLINE, PxRect, Rgba, SampleValues, Widget, build,
 };
 use tl_win::overlay::{Monitor, monitors};
 
 use crate::settings::form_grid;
+use crate::widget_preview::paint_list;
 
 /// How often the position is read back from the settings file while the
 /// overlay is being dragged into place.
 const EDIT_RELOAD: Duration = Duration::from_millis(500);
 /// Width of the screen thumbnail.
 const THUMB_WIDTH: f32 = 300.0;
+/// Seconds between updates of the thumbnail's sample values (10 Hz at most).
+const PREVIEW_STEP: f64 = 0.1;
+/// Longest widget name shown in the list before it is cut.
+const NAME_CHARS: usize = 24;
+/// How far a duplicated widget is moved, as a fraction of the room left.
+const DUPLICATE_NUDGE: f64 = 0.05;
+/// Name shown for a widget without a name.
+const UNNAMED: &str = "(unnamed)";
+/// Name of the built-in widget.
+const DELTA_NAME: &str = "Time delta";
 
 /// What the tab asks the settings window to do.
 pub enum Action {
@@ -30,6 +48,37 @@ pub enum Action {
     SaveAndPreview,
     /// Start or stop dragging the overlay into place.
     ToggleEdit,
+    /// Open the overlay editor on the custom widget with this id, or on a
+    /// new widget (`None`).
+    OpenEditor(Option<u32>),
+}
+
+/// A widget being dragged in the thumbnail.
+struct Drag {
+    id: WidgetId,
+    /// Top-left corner of the widget in monitor pixels when the drag began.
+    start: Pos2,
+    size: (i32, i32),
+    /// Pointer position (thumbnail points) when the drag began.
+    origin: Pos2,
+}
+
+/// Sample values of one custom widget for the thumbnail.
+struct Preview {
+    widget: Widget,
+    values: SampleValues,
+    /// The time the values were last moved to.
+    last_t: f64,
+}
+
+impl Preview {
+    fn new(widget: &Widget) -> Self {
+        Self {
+            widget: widget.clone(),
+            values: SampleValues::new(widget),
+            last_t: f64::NEG_INFINITY,
+        }
+    }
 }
 
 pub struct OverlaysTab {
@@ -39,6 +88,14 @@ pub struct OverlaysTab {
     /// When the overlay's edit mode was started, and the last reload.
     editing: Option<Instant>,
     monitors: Vec<Monitor>,
+    /// The widget "Position and look" works on.
+    selected: WidgetId,
+    /// The custom widget whose delete button waits for confirmation.
+    confirm_delete: Option<u32>,
+    /// The widget being dragged in the thumbnail.
+    drag: Option<Drag>,
+    /// Sample values of the custom widgets shown in the thumbnail.
+    previews: HashMap<u32, Preview>,
 }
 
 impl OverlaysTab {
@@ -48,6 +105,10 @@ impl OverlaysTab {
             file_rx: None,
             editing: None,
             monitors: Vec::new(),
+            selected: WidgetId::Delta,
+            confirm_delete: None,
+            drag: None,
+            previews: HashMap::new(),
         }
     }
 
@@ -67,28 +128,133 @@ impl OverlaysTab {
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
-        d: &mut DeltaOverlay,
+        o: &mut OverlaysSection,
         settings_path: &Path,
         recordings_dir: &Path,
     ) -> Action {
-        self.follow_edit(ui.ctx(), d, settings_path);
+        self.follow_edit(ui.ctx(), o, settings_path);
+        self.keep_selection_valid(o);
 
-        ui.heading("Time delta");
-        ui.checkbox(&mut d.enabled, "Show the time delta in the game");
+        ui.heading("Widgets");
+        let mut action = self.widget_list(ui, o);
+
+        ui.add_space(6.0);
+        ui.label(RichText::new("Position and look").strong());
+        self.placement(ui, o);
+        let buttons = self.buttons(ui);
+        if matches!(action, Action::None) {
+            action = buttons;
+        }
+
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(RichText::new("Time delta options").strong())
+            .default_open(false)
+            .show(ui, |ui| {
+                self.reference(ui, &mut o.delta, recordings_dir);
+                Self::show_options(ui, &mut o.delta);
+            });
+        action
+    }
+
+    /// The selection, a pending delete and a drag follow widgets that no
+    /// longer exist.
+    fn keep_selection_valid(&mut self, o: &OverlaysSection) {
+        if o.placement(self.selected).is_none() {
+            self.selected = WidgetId::Delta;
+        }
+        if let Some(n) = self.confirm_delete
+            && o.widget(n).is_none()
+        {
+            self.confirm_delete = None;
+        }
+        if let Some(d) = &self.drag
+            && o.placement(d.id).is_none()
+        {
+            self.drag = None;
+        }
+    }
+
+    /// The list of widgets with their switches and buttons, and the button
+    /// for a new widget.
+    fn widget_list(&mut self, ui: &mut egui::Ui, o: &mut OverlaysSection) -> Action {
+        let mut action = Action::None;
+        let mut duplicate = None;
+        let mut delete = None;
+        egui::Grid::new("overlay_widgets")
+            .num_columns(5)
+            .spacing([12.0, 4.0])
+            .show(ui, |ui| {
+                ui.checkbox(&mut o.delta.enabled, "");
+                self.name_cell(ui, WidgetId::Delta, DELTA_NAME);
+                ui.label("built-in");
+                ui.label("all games");
+                ui.label("");
+                ui.end_row();
+
+                for w in &mut o.widgets {
+                    let id = w.widget.id;
+                    ui.checkbox(&mut w.widget.enabled, "");
+                    self.name_cell(ui, WidgetId::Custom(id), &w.widget.name);
+                    ui.label("custom");
+                    ui.label(games_text(&w.widget.games));
+                    ui.horizontal(|ui| {
+                        if self.confirm_delete == Some(id) {
+                            ui.label("Delete?");
+                            if ui.small_button("Yes").clicked() {
+                                delete = Some(id);
+                            }
+                            if ui.small_button("No").clicked() {
+                                self.confirm_delete = None;
+                            }
+                        } else {
+                            if ui.small_button("Edit...").clicked() {
+                                action = Action::OpenEditor(Some(id));
+                            }
+                            if ui.small_button("Duplicate").clicked() {
+                                duplicate = Some(id);
+                            }
+                            if ui.small_button("Delete").clicked() {
+                                self.confirm_delete = Some(id);
+                            }
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+
+        if let Some(id) = duplicate
+            && let Some(new) = duplicate_widget(o, id)
+        {
+            self.selected = WidgetId::Custom(new);
+        }
+        if let Some(id) = delete {
+            delete_widget(o, id);
+            self.confirm_delete = None;
+        }
+
+        if ui.button("New widget...").clicked() {
+            action = Action::OpenEditor(None);
+        }
         ui.small(
-            "Shown while driving, over the game in windowed or borderless mode (not in exclusive \
-             fullscreen). Started by the logger; nothing is injected into the game.",
+            "Shown while driving, over the game in windowed or borderless mode (not in \
+             exclusive fullscreen). Started by the logger; nothing is injected into the game.",
         );
+        action
+    }
 
-        self.reference(ui, d, recordings_dir);
-        Self::show_options(ui, d);
-        self.placement(ui, d);
-        self.buttons(ui)
+    /// The name of a widget; clicking it selects the widget.
+    fn name_cell(&mut self, ui: &mut egui::Ui, id: WidgetId, name: &str) {
+        if ui
+            .selectable_label(self.selected == id, short_name(name))
+            .on_hover_text("Choose this widget in \"Position and look\"")
+            .clicked()
+        {
+            self.selected = id;
+        }
     }
 
     /// Which recording the delta is compared with.
     fn reference(&mut self, ui: &mut egui::Ui, d: &mut DeltaOverlay, recordings_dir: &Path) {
-        ui.add_space(6.0);
         ui.label(RichText::new("Reference").strong());
         ui.radio_value(
             &mut d.reference,
@@ -138,11 +304,23 @@ impl OverlaysTab {
         });
     }
 
-    /// Monitor, position, size and opacity of the overlay.
-    fn placement(&mut self, ui: &mut egui::Ui, d: &mut DeltaOverlay) {
-        ui.add_space(6.0);
-        ui.label(RichText::new("Position and look").strong());
+    /// Widget, monitor, position, size and opacity of the selected widget.
+    fn placement(&mut self, ui: &mut egui::Ui, o: &mut OverlaysSection) {
         form_grid("overlay_look").show(ui, |ui| {
+            ui.label("Widget");
+            let mut selected = self.selected;
+            egui::ComboBox::from_id_salt("overlay_widget")
+                .selected_text(widget_name(o, selected))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut selected, WidgetId::Delta, DELTA_NAME);
+                    for w in &o.widgets {
+                        let id = WidgetId::Custom(w.widget.id);
+                        ui.selectable_value(&mut selected, id, short_name(&w.widget.name));
+                    }
+                });
+            self.selected = selected;
+            ui.end_row();
+
             ui.label("Monitor");
             let label = |i: usize, m: &Monitor| {
                 format!(
@@ -153,40 +331,46 @@ impl OverlaysTab {
                     m.rect.height()
                 )
             };
-            let current = self.monitors.get(d.placement.monitor).map_or(
-                format!("{} (not connected)", d.placement.monitor + 1),
-                |m| label(d.placement.monitor, m),
-            );
-            egui::ComboBox::from_id_salt("overlay_monitor")
-                .selected_text(current)
-                .show_ui(ui, |ui| {
-                    for (i, m) in self.monitors.iter().enumerate() {
-                        ui.selectable_value(&mut d.placement.monitor, i, label(i, m));
-                    }
-                });
+            if let Some(p) = o.placement_mut(self.selected) {
+                let current = self
+                    .monitors
+                    .get(p.monitor)
+                    .map_or(format!("{} (not connected)", p.monitor + 1), |m| {
+                        label(p.monitor, m)
+                    });
+                egui::ComboBox::from_id_salt("overlay_monitor")
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        for (i, m) in self.monitors.iter().enumerate() {
+                            ui.selectable_value(&mut p.monitor, i, label(i, m));
+                        }
+                    });
+            }
             ui.end_row();
 
             ui.label("Position");
-            ui.horizontal(|ui| {
-                let mut x = d.placement.x * 100.0;
-                let mut y = d.placement.y * 100.0;
-                ui.add(
-                    egui::DragValue::new(&mut x)
-                        .range(0.0..=100.0)
-                        .speed(0.5)
-                        .prefix("X ")
-                        .suffix(" %"),
-                );
-                ui.add(
-                    egui::DragValue::new(&mut y)
-                        .range(0.0..=100.0)
-                        .speed(0.5)
-                        .prefix("Y ")
-                        .suffix(" %"),
-                );
-                d.placement.x = x / 100.0;
-                d.placement.y = y / 100.0;
-            });
+            if let Some(p) = o.placement_mut(self.selected) {
+                ui.horizontal(|ui| {
+                    let mut x = p.x * 100.0;
+                    let mut y = p.y * 100.0;
+                    ui.add(
+                        egui::DragValue::new(&mut x)
+                            .range(0.0..=100.0)
+                            .speed(0.5)
+                            .prefix("X ")
+                            .suffix(" %"),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut y)
+                            .range(0.0..=100.0)
+                            .speed(0.5)
+                            .prefix("Y ")
+                            .suffix(" %"),
+                    );
+                    p.x = x / 100.0;
+                    p.y = y / 100.0;
+                });
+            }
             ui.end_row();
 
             ui.label("");
@@ -199,41 +383,47 @@ impl OverlaysTab {
                     ("Bottom", 0.5, 1.0),
                     ("Bottom right", 1.0, 1.0),
                 ] {
-                    if ui.small_button(text).clicked() {
-                        d.placement.x = x;
-                        d.placement.y = y;
+                    if ui.small_button(text).clicked()
+                        && let Some(p) = o.placement_mut(self.selected)
+                    {
+                        p.x = x;
+                        p.y = y;
                     }
                 }
             });
             ui.end_row();
 
             ui.label("");
-            self.thumbnail(ui, d);
+            self.thumbnail(ui, o);
             ui.end_row();
 
             ui.label("Size");
-            ui.add(
-                egui::Slider::new(&mut d.placement.scale, SCALE_RANGE)
-                    .step_by(0.05)
-                    .suffix("x"),
-            );
+            if let Some(p) = o.placement_mut(self.selected) {
+                ui.add(
+                    egui::Slider::new(&mut p.scale, SCALE_RANGE)
+                        .step_by(0.05)
+                        .suffix("x"),
+                );
+            }
             ui.end_row();
 
             ui.label("Opacity");
-            let mut pct = d.opacity * 100.0;
-            ui.add(
-                egui::Slider::new(
-                    &mut pct,
-                    OPACITY_RANGE.start() * 100.0..=OPACITY_RANGE.end() * 100.0,
-                )
-                .suffix(" %"),
-            );
-            d.opacity = pct / 100.0;
+            if let Some(opacity) = o.opacity_mut(self.selected) {
+                let mut pct = *opacity * 100.0;
+                ui.add(
+                    egui::Slider::new(
+                        &mut pct,
+                        OPACITY_RANGE.start() * 100.0..=OPACITY_RANGE.end() * 100.0,
+                    )
+                    .suffix(" %"),
+                );
+                *opacity = pct / 100.0;
+            }
             ui.end_row();
         });
     }
 
-    /// Buttons to place the overlay on screen and to test it.
+    /// Buttons to place the overlays on screen and to test them.
     fn buttons(&self, ui: &mut egui::Ui) -> Action {
         let mut action = Action::None;
         ui.horizontal(|ui| {
@@ -245,8 +435,9 @@ impl OverlaysTab {
             if ui
                 .button(text)
                 .on_hover_text(
-                    "Shows the overlay with a frame: drag it anywhere on any monitor, Ctrl + mouse \
-                     wheel changes its size, Enter or this button ends. The position is saved at once.",
+                    "Shows every enabled widget with a frame: drag each one anywhere on any \
+                     monitor, Ctrl + mouse wheel changes the size of the one under the mouse, \
+                     Enter or this button ends. The positions are saved at once.",
                 )
                 .clicked()
             {
@@ -254,7 +445,9 @@ impl OverlaysTab {
             }
             if ui
                 .button("Save and show test overlay")
-                .on_hover_text("Saves the settings and shows the overlay with sample values for 10 s")
+                .on_hover_text(
+                    "Saves the settings and shows the overlays with sample values for 10 s",
+                )
                 .clicked()
             {
                 action = Action::SaveAndPreview;
@@ -263,9 +456,10 @@ impl OverlaysTab {
         action
     }
 
-    /// While the overlay is dragged into place, it saves its position:
-    /// read it back, so Save does not overwrite it with old values.
-    fn follow_edit(&mut self, ctx: &egui::Context, d: &mut DeltaOverlay, path: &Path) {
+    /// While the overlays are dragged into place, they save their
+    /// positions: read them back, so Save does not overwrite them with old
+    /// values.
+    fn follow_edit(&mut self, ctx: &egui::Context, o: &mut OverlaysSection, path: &Path) {
         let Some(last) = self.editing else { return };
         ctx.request_repaint_after(EDIT_RELOAD);
         if last.elapsed() < EDIT_RELOAD {
@@ -273,8 +467,7 @@ impl OverlaysTab {
         }
         self.editing = Some(Instant::now());
         if let Ok(c) = Config::load(path) {
-            let saved = c.overlays.delta;
-            d.placement = saved.placement;
+            apply_saved_placements(o, &c.overlays);
         }
     }
 
@@ -351,44 +544,339 @@ impl OverlaysTab {
         "Reading...".into()
     }
 
-    /// Screen thumbnail with the overlay; drag the rectangle to move it.
-    fn thumbnail(&mut self, ui: &mut egui::Ui, d: &mut DeltaOverlay) {
-        let Some(m) = self
-            .monitors
-            .get(d.placement.monitor)
-            .or(self.monitors.first())
-            .copied()
-        else {
+    /// Screen thumbnail with every enabled widget on the monitor of the
+    /// selected one. Click a widget to select it; drag it to move it.
+    fn thumbnail(&mut self, ui: &mut egui::Ui, o: &mut OverlaysSection) {
+        let count = self.monitors.len();
+        let Some(selected) = o.placement(self.selected) else {
+            return;
+        };
+        let mon = effective_monitor(selected.monitor, count);
+        let Some(m) = self.monitors.get(mon).copied() else {
             ui.weak("No monitor found");
             return;
         };
-        let area = (0, 0, m.rect.width(), m.rect.height());
-        let size = d.size_px(m.dpi);
-        let k = THUMB_WIDTH / m.rect.width().max(1) as f32;
-        let thumb = egui::vec2(THUMB_WIDTH, m.rect.height() as f32 * k);
-        let (resp, painter) = ui.allocate_painter(thumb, Sense::drag());
-        let screen = resp.rect;
-        painter.rect_filled(screen, 2.0, Color32::from_gray(30));
-        painter.rect_stroke(
-            screen,
-            2.0,
-            Stroke::new(1.0, Color32::from_gray(90)),
-            StrokeKind::Inside,
-        );
-        let (x, y) = place(area, size, d.placement.x, d.placement.y);
-        let mut r = egui::Rect::from_min_size(
-            screen.min + egui::vec2(x as f32 * k, y as f32 * k),
-            egui::vec2(size.0 as f32 * k, size.1 as f32 * k),
-        );
-        if resp.dragged() {
-            r = r.translate(resp.drag_delta());
-            let pos = ((r.min.x - screen.min.x) / k, (r.min.y - screen.min.y) / k);
-            let (fx, fy) = fractions(area, size, (pos.0.round() as i32, pos.1.round() as i32));
-            d.placement.x = fx;
-            d.placement.y = fy;
+        let (mw, mh) = (m.rect.width(), m.rect.height());
+        let area = (0, 0, mw, mh);
+        let k = THUMB_WIDTH / mw.max(1) as f32;
+
+        ui.vertical(|ui| {
+            let thumb = egui::vec2(THUMB_WIDTH, mh as f32 * k);
+            let (resp, painter) = ui.allocate_painter(thumb, Sense::click_and_drag());
+            let screen = resp.rect;
+            let to_monitor =
+                |p: Pos2| Pos2::new((p.x - screen.min.x) / k, (p.y - screen.min.y) / k);
+
+            // Pointer: only a widget under the pointer reacts.
+            let slots = thumb_slots(o, self.selected, mon, count, (mw, mh), m.dpi);
+            if resp.drag_started()
+                && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            {
+                self.drag = hit(&slots, to_monitor(origin))
+                    .and_then(|id| slots.iter().find(|s| s.id == id))
+                    .map(|s| Drag {
+                        id: s.id,
+                        start: s.rect.min,
+                        size: (s.rect.width() as i32, s.rect.height() as i32),
+                        origin,
+                    });
+                if let Some(d) = &self.drag {
+                    self.selected = d.id;
+                }
+            }
+            if resp.clicked()
+                && let Some(p) = resp.interact_pointer_pos()
+                && let Some(id) = hit(&slots, to_monitor(p))
+            {
+                self.selected = id;
+            }
+            if resp.dragged()
+                && let Some(d) = &self.drag
+                && let Some(now) = resp.interact_pointer_pos()
+            {
+                let moved = (now - d.origin) / k;
+                let pos = (
+                    (d.start.x + moved.x).round() as i32,
+                    (d.start.y + moved.y).round() as i32,
+                );
+                let (fx, fy) = fractions(area, d.size, pos);
+                if let Some(p) = o.placement_mut(d.id) {
+                    p.x = fx;
+                    p.y = fy;
+                }
+            }
+            if resp.drag_stopped() {
+                self.drag = None;
+            }
+            // The cursor shows what a drag would do.
+            if self.drag.is_some() {
+                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            } else if let Some(p) = resp.hover_pos()
+                && hit(&slots, to_monitor(p)).is_some()
+            {
+                ui.ctx().set_cursor_icon(CursorIcon::Grab);
+            }
+
+            // Paint with the placements of this frame.
+            let slots = thumb_slots(o, self.selected, mon, count, (mw, mh), m.dpi);
+            painter.rect_filled(screen, 2.0, Color32::from_gray(30));
+            painter.rect_stroke(
+                screen,
+                2.0,
+                Stroke::new(1.0, Color32::from_gray(90)),
+                StrokeKind::Inside,
+            );
+            let now = ui.input(|i| i.time);
+            let mut animated = false;
+            for slot in &slots {
+                let origin = screen.min + slot.rect.min.to_vec2() * k;
+                let list = match slot.id {
+                    WidgetId::Delta => {
+                        let unit = o.delta.unit_px(m.dpi);
+                        delta_sample_list(slot.size_px(), unit)
+                    }
+                    WidgetId::Custom(n) => {
+                        let Some(cfg) = o.widget(n) else { continue };
+                        animated = true;
+                        let unit = unit_px(cfg.placement.scale, m.dpi);
+                        self.custom_list(now, &cfg.widget, unit)
+                    }
+                };
+                paint_list(&painter, origin, k, &list);
+                if slot.id == self.selected {
+                    let r = Rect::from_min_size(origin, slot.rect.size() * k);
+                    painter.rect_stroke(
+                        r,
+                        2.0,
+                        Stroke::new(
+                            1.5,
+                            Color32::from_rgb(EDIT_OUTLINE.0, EDIT_OUTLINE.1, EDIT_OUTLINE.2),
+                        ),
+                        StrokeKind::Outside,
+                    );
+                }
+            }
+            if animated {
+                ui.ctx()
+                    .request_repaint_after(Duration::from_secs_f64(PREVIEW_STEP));
+            }
+            self.previews.retain(|id, _| o.widget(*id).is_some());
+            resp.on_hover_text("Click a widget to choose it, drag it to move it on this monitor");
+            if !is_enabled(o, self.selected) {
+                ui.small("The chosen widget is switched off, so it is not drawn.");
+            }
+        });
+    }
+
+    /// The display list of a custom widget with sample values at `now`.
+    fn custom_list(&mut self, now: f64, widget: &Widget, unit: f32) -> DisplayList {
+        let p = self
+            .previews
+            .entry(widget.id)
+            .or_insert_with(|| Preview::new(widget));
+        if p.widget != *widget {
+            *p = Preview::new(widget);
         }
-        painter.rect_filled(r, 2.0, Color32::from_rgb(0x3c, 0xc8, 0x6e));
-        resp.on_hover_text("Drag the green box to move the overlay on this monitor");
+        if now - p.last_t >= PREVIEW_STEP {
+            p.values.set_time(now);
+            p.last_t = now;
+        }
+        let phase = (now * 3.0) as i64 % 2 == 0;
+        build(&p.widget, &p.values, unit, false, phase)
+    }
+}
+
+/// A widget in the thumbnail: where it is on the monitor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Slot {
+    id: WidgetId,
+    /// Rectangle in pixels of the monitor.
+    rect: Rect,
+}
+
+impl Slot {
+    fn size_px(&self) -> (i32, i32) {
+        (
+            self.rect.width().round() as i32,
+            self.rect.height().round() as i32,
+        )
+    }
+}
+
+/// The monitor a widget is shown on: its own if it is connected, else the
+/// first (what the overlay does).
+fn effective_monitor(index: usize, count: usize) -> usize {
+    if index < count { index } else { 0 }
+}
+
+/// Whether the widget exists and is switched on.
+fn is_enabled(o: &OverlaysSection, id: WidgetId) -> bool {
+    match id {
+        WidgetId::Delta => o.delta.enabled,
+        WidgetId::Custom(n) => o.widget(n).is_some_and(|w| w.widget.enabled),
+    }
+}
+
+/// The enabled widgets shown on monitor `mon` (of `count`, `size` pixels at
+/// `dpi`), in drawing order: the selected one last, so it is on top.
+fn thumb_slots(
+    o: &OverlaysSection,
+    selected: WidgetId,
+    mon: usize,
+    count: usize,
+    size: (i32, i32),
+    dpi: u32,
+) -> Vec<Slot> {
+    let area = (0, 0, size.0, size.1);
+    let slot = |id: WidgetId, p: Placement, px: (i32, i32)| {
+        (effective_monitor(p.monitor, count) == mon).then(|| {
+            let (x, y) = place(area, px, p.x, p.y);
+            Slot {
+                id,
+                rect: Rect::from_min_size(
+                    Pos2::new(x as f32, y as f32),
+                    egui::vec2(px.0 as f32, px.1 as f32),
+                ),
+            }
+        })
+    };
+    let delta = o
+        .delta
+        .enabled
+        .then(|| slot(WidgetId::Delta, o.delta.placement, o.delta.size_px(dpi)))
+        .flatten();
+    let custom = o
+        .widgets
+        .iter()
+        .filter(|w| w.widget.enabled)
+        .filter_map(|w| slot(WidgetId::Custom(w.widget.id), w.placement, w.size_px(dpi)));
+    let mut slots: Vec<Slot> = delta.into_iter().chain(custom).collect();
+    // Stable: the others keep their order.
+    slots.sort_by_key(|s| s.id == selected);
+    slots
+}
+
+/// The widget at `pos` (monitor pixels): the one drawn last wins.
+fn hit(slots: &[Slot], pos: Pos2) -> Option<WidgetId> {
+    slots
+        .iter()
+        .rev()
+        .find(|s| s.rect.contains(pos))
+        .map(|s| s.id)
+}
+
+/// How the time delta looks in the thumbnail: a dark rounded box of its
+/// real size `size` (pixels, `unit` pixels per design unit) with a sample
+/// delta. A shared display list of the delta could move to `tl-widgets`.
+fn delta_sample_list(size: (i32, i32), unit: f32) -> DisplayList {
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    let pad = delta_layout::PAD * unit;
+    DisplayList {
+        width: size.0,
+        height: size.1,
+        ops: vec![
+            DrawOp::Rect {
+                r: PxRect {
+                    x: 0.0,
+                    y: 0.0,
+                    w,
+                    h,
+                },
+                color: Rgba(0x14, 0x16, 0x1a, 0xff),
+                radius: 6.0 * unit,
+            },
+            DrawOp::Text {
+                r: PxRect {
+                    x: pad,
+                    y: pad,
+                    w: (w - 2.0 * pad).max(0.0),
+                    h: delta_layout::MAIN_H * unit,
+                },
+                text: "+0.42".into(),
+                px: 40.0 * unit,
+                bold: true,
+                color: Rgba(0xf0, 0xf0, 0xf0, 0xff),
+                align: Align::Center,
+            },
+        ],
+    }
+}
+
+/// Name of a widget for lists (cut when long, a placeholder when empty).
+fn short_name(name: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() {
+        return UNNAMED.into();
+    }
+    if name.chars().count() <= NAME_CHARS {
+        return name.into();
+    }
+    let cut: String = name.chars().take(NAME_CHARS - 1).collect();
+    format!("{cut}\u{2026}")
+}
+
+/// Name of a widget.
+fn widget_name(o: &OverlaysSection, id: WidgetId) -> String {
+    match id {
+        WidgetId::Delta => DELTA_NAME.into(),
+        WidgetId::Custom(n) => o
+            .widget(n)
+            .map_or_else(|| UNNAMED.into(), |w| short_name(&w.widget.name)),
+    }
+}
+
+/// "all games", or the game ids.
+fn games_text(games: &[String]) -> String {
+    if games.is_empty() {
+        "all games".into()
+    } else {
+        games
+            .iter()
+            .map(|g| g.to_uppercase())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// Adds a copy of the custom widget `id` right after it, with a new id, the
+/// name plus " (copy)" and a position moved a little so it does not hide
+/// the original. Returns the new id.
+fn duplicate_widget(o: &mut OverlaysSection, id: u32) -> Option<u32> {
+    let index = o.widgets.iter().position(|w| w.widget.id == id)?;
+    let new_id = o.next_widget_id();
+    let mut copy = o.widgets[index].clone();
+    copy.widget.id = new_id;
+    copy.widget.name = format!("{} (copy)", copy.widget.name.trim());
+    let nudge = |v: f64| {
+        if v + DUPLICATE_NUDGE <= 1.0 {
+            v + DUPLICATE_NUDGE
+        } else {
+            (v - DUPLICATE_NUDGE).max(0.0)
+        }
+    };
+    copy.placement.x = nudge(copy.placement.x);
+    copy.placement.y = nudge(copy.placement.y);
+    o.widgets.insert(index + 1, copy);
+    Some(new_id)
+}
+
+/// Removes the custom widget `id`. Returns whether it existed.
+fn delete_widget(o: &mut OverlaysSection, id: u32) -> bool {
+    let before = o.widgets.len();
+    o.widgets.retain(|w| w.widget.id != id);
+    o.widgets.len() != before
+}
+
+/// Takes the placements of `saved` (read from the settings file while the
+/// overlays were dragged into place) into `draft`, matching widgets by id.
+/// Everything else in the draft stays as it is; widgets that are not in
+/// `saved` keep their placement.
+fn apply_saved_placements(draft: &mut OverlaysSection, saved: &OverlaysSection) {
+    draft.delta.placement = saved.delta.placement;
+    for w in &mut draft.widgets {
+        if let Some(s) = saved.widget(w.widget.id) {
+            w.placement = s.placement;
+        }
     }
 }
 
@@ -414,8 +902,10 @@ fn describe(path: &Path) -> String {
     }
 }
 
-/// The reference file must exist when it is chosen.
-pub fn validate(d: &DeltaOverlay) -> Result<(), String> {
+/// The reference file must exist when it is chosen, and the computed
+/// channels of every custom widget must be valid.
+pub fn validate(o: &OverlaysSection) -> Result<(), String> {
+    let d = &o.delta;
     if d.reference == ReferenceMode::File {
         match &d.reference_file {
             None => return Err("Choose a recording as the reference (Overlays).".into()),
@@ -425,10 +915,211 @@ pub fn validate(d: &DeltaOverlay) -> Result<(), String> {
             _ => {}
         }
     }
+    for w in &o.widgets {
+        let (_, errors) = w.widget.compile();
+        if let Some(e) = errors.first() {
+            return Err(format!(
+                "Widget \"{}\", computed channel {e} (Overlays).",
+                short_name(&w.widget.name)
+            ));
+        }
+    }
     Ok(())
 }
 
-/// Default settings of the tab (the others are kept).
+/// Default settings of the tab (the others are kept): the time delta
+/// settings are reset. The custom widgets are kept, since resetting them
+/// would delete work the user built in the editor.
 pub fn defaults(c: &mut Config) {
-    c.overlays = Default::default();
+    c.overlays.delta = DeltaOverlay::default();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tl_settings::overlay_config::CustomWidgetConfig;
+    use tl_widgets::Computed;
+
+    fn custom(id: u32, name: &str) -> CustomWidgetConfig {
+        let mut c = CustomWidgetConfig::default();
+        c.widget.id = id;
+        c.widget.name = name.into();
+        c
+    }
+
+    fn section(ids: &[u32]) -> OverlaysSection {
+        OverlaysSection {
+            widgets: ids.iter().map(|&i| custom(i, &format!("W{i}"))).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn topmost_widget_is_hit() {
+        let r = |x: f32, y: f32| Rect::from_min_size(Pos2::new(x, y), egui::vec2(100.0, 50.0));
+        let slots = [
+            Slot {
+                id: WidgetId::Delta,
+                rect: r(0.0, 0.0),
+            },
+            Slot {
+                id: WidgetId::Custom(1),
+                rect: r(50.0, 20.0),
+            },
+        ];
+        // Only the first one.
+        assert_eq!(hit(&slots, Pos2::new(10.0, 10.0)), Some(WidgetId::Delta));
+        // Overlap: the one drawn last wins.
+        assert_eq!(
+            hit(&slots, Pos2::new(60.0, 30.0)),
+            Some(WidgetId::Custom(1))
+        );
+        // Only the second one, and nothing.
+        assert_eq!(
+            hit(&slots, Pos2::new(140.0, 60.0)),
+            Some(WidgetId::Custom(1))
+        );
+        assert_eq!(hit(&slots, Pos2::new(300.0, 300.0)), None);
+        assert_eq!(hit(&[], Pos2::new(1.0, 1.0)), None);
+    }
+
+    #[test]
+    fn slots_cover_enabled_widgets_on_the_monitor_with_the_selected_on_top() {
+        let mut o = section(&[1, 2, 3]);
+        o.delta.enabled = true;
+        o.widgets[1].widget.enabled = false;
+        o.widgets[2].placement.monitor = 1;
+        let slots = thumb_slots(&o, WidgetId::Delta, 0, 2, (1920, 1080), 96);
+        let ids: Vec<_> = slots.iter().map(|s| s.id).collect();
+        // Widget 2 is off, widget 3 is on the other monitor, the selected
+        // delta is drawn last.
+        assert_eq!(ids, [WidgetId::Custom(1), WidgetId::Delta]);
+        // Real size at 96 DPI and scale 1.
+        let (w, h) = o.delta.size_px(96);
+        assert_eq!(slots[1].size_px(), (w, h));
+        // The other monitor.
+        let on_second = thumb_slots(&o, WidgetId::Delta, 1, 2, (1920, 1080), 96);
+        assert_eq!(on_second.len(), 1);
+        assert_eq!(on_second[0].id, WidgetId::Custom(3));
+    }
+
+    #[test]
+    fn disconnected_monitor_falls_back_to_the_first() {
+        assert_eq!(effective_monitor(0, 2), 0);
+        assert_eq!(effective_monitor(1, 2), 1);
+        assert_eq!(effective_monitor(2, 2), 0);
+        let mut o = section(&[1]);
+        o.widgets[0].placement.monitor = 5;
+        assert_eq!(
+            thumb_slots(&o, WidgetId::Delta, 0, 1, (800, 600), 96).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn duplicate_gets_a_new_id_name_and_place() {
+        let mut o = section(&[1, 4]);
+        o.widgets[0].placement.x = 0.5;
+        o.widgets[0].placement.y = 1.0;
+        let new = duplicate_widget(&mut o, 1).unwrap();
+        assert_eq!(new, 5);
+        // Right after the original.
+        let ids: Vec<u32> = o.widgets.iter().map(|w| w.widget.id).collect();
+        assert_eq!(ids, [1, 5, 4]);
+        let copy = o.widget(5).unwrap();
+        assert_eq!(copy.widget.name, "W1 (copy)");
+        assert!((copy.placement.x - 0.55).abs() < 1e-9);
+        // At the far edge it moves back, not out.
+        assert!((copy.placement.y - 0.95).abs() < 1e-9);
+        // The original is untouched; a second copy gets yet another id.
+        assert_eq!(o.widget(1).unwrap().placement.x, 0.5);
+        assert_eq!(duplicate_widget(&mut o, 1), Some(6));
+        assert_eq!(duplicate_widget(&mut o, 99), None);
+    }
+
+    #[test]
+    fn delete_removes_only_that_widget() {
+        let mut o = section(&[1, 2]);
+        assert!(delete_widget(&mut o, 1));
+        assert!(!delete_widget(&mut o, 1));
+        assert_eq!(o.widgets.len(), 1);
+        assert_eq!(o.widgets[0].widget.id, 2);
+    }
+
+    #[test]
+    fn saved_placements_are_applied_by_id() {
+        let mut draft = section(&[1, 2, 7]);
+        draft.widgets[0].widget.name = "draft name".into();
+        draft.widgets[0].opacity = 0.3;
+        let mut saved = section(&[2, 1]);
+        saved.delta.placement.x = 0.9;
+        saved.widgets[0].placement.x = 0.1;
+        saved.widgets[1].placement.y = 0.7;
+        saved.widgets[1].widget.name = "saved name".into();
+        apply_saved_placements(&mut draft, &saved);
+        assert_eq!(draft.delta.placement.x, 0.9);
+        assert_eq!(draft.widget(2).unwrap().placement.x, 0.1);
+        assert_eq!(draft.widget(1).unwrap().placement.y, 0.7);
+        // Nothing but placements is taken; unknown widgets stay as they are.
+        assert_eq!(draft.widget(1).unwrap().widget.name, "draft name");
+        assert_eq!(draft.widget(1).unwrap().opacity, 0.3);
+        assert_eq!(draft.widget(7).unwrap().placement, Placement::default());
+    }
+
+    #[test]
+    fn validate_names_the_widget_and_channel() {
+        let mut o = section(&[1, 2]);
+        assert!(validate(&o).is_ok());
+        o.widgets[1].widget.computed.push(Computed {
+            name: "boost".into(),
+            formula: "speed *".into(),
+        });
+        let e = validate(&o).unwrap_err();
+        assert!(e.contains("W2"), "{e}");
+        assert!(e.contains("boost"), "{e}");
+        // A valid formula passes.
+        o.widgets[1].widget.computed[0].formula = "speed * 2".into();
+        assert!(validate(&o).is_ok());
+    }
+
+    #[test]
+    fn validate_still_checks_the_reference_file() {
+        let mut o = section(&[]);
+        o.delta.reference = ReferenceMode::File;
+        assert!(validate(&o).is_err());
+    }
+
+    #[test]
+    fn defaults_reset_the_delta_and_keep_the_widgets() {
+        let mut c = Config {
+            overlays: section(&[1, 2]),
+            ..Config::default()
+        };
+        c.overlays.delta.enabled = true;
+        c.overlays.delta.show_bar = false;
+        defaults(&mut c);
+        assert_eq!(c.overlays.delta, DeltaOverlay::default());
+        assert_eq!(c.overlays.widgets.len(), 2);
+    }
+
+    #[test]
+    fn names_are_cut_and_games_listed() {
+        assert_eq!(short_name("  "), UNNAMED);
+        assert_eq!(short_name("Pedals"), "Pedals");
+        let long = "x".repeat(40);
+        assert_eq!(short_name(&long).chars().count(), NAME_CHARS);
+        assert_eq!(games_text(&[]), "all games");
+        assert_eq!(games_text(&["acr".into(), "lmu".into()]), "ACR, LMU");
+    }
+
+    #[test]
+    fn delta_sample_has_its_real_size() {
+        let list = delta_sample_list((250, 80), 1.0);
+        assert_eq!((list.width, list.height), (250, 80));
+        assert!(
+            list.ops
+                .iter()
+                .any(|op| matches!(op, DrawOp::Text { text, .. } if text == "+0.42"))
+        );
+    }
 }

@@ -13,8 +13,6 @@ const SEGOE_BOLD_FILE: &str = r"C:\Windows\Fonts\segoeuib.ttf";
 
 /// Paints every op of `list` with its top-left corner at `origin`, every
 /// coordinate multiplied by `scale`.
-// used by the Overlays tab (T56) and the editor (T57)
-#[allow(dead_code)]
 pub fn paint_list(painter: &egui::Painter, origin: Pos2, scale: f32, list: &DisplayList) {
     let segoe = font_loaded(painter, SEGOE);
     let segoe_bold = font_loaded(painter, SEGOE_BOLD);
