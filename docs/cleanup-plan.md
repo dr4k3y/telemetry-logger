@@ -237,3 +237,8 @@ T78 and T79 both add a module line to `tl-widgets/src/lib.rs`: apply T79 after T
 | T77 | 6cd3bbc | Move only; test count unchanged |
 
 Frame bench after wave 2 (mean / p95 ms): hover_distance 6.71/7.68 → 6.60/8.50, play_time_full 6.12/7.74 → 5.79/6.49, play_time_zoom 2.62/3.30 → 2.53/3.31 (within noise; the wave targets the overlay and idle editor, which the bench does not cover).
+| T78 | 21f1004 | `eval` also holds `History`, `history_of`, `history_time`, `computed_value`, `Source::find_channel`; `history_len` takes `hz` (three users run at different rates) |
+| T79 | 4bb3ed1 | `DeltaLook`/`DeltaValues` in tl-widgets; `delta_layout` re-exported from tl-settings; thumbnail now shows the real delta (corner radius 8 units, was 6) |
+| T80 | dbc6bd4 | `normalise` moved to tl-settings (re-exported in `model.rs`); `write_widget` was in `overlay_editor/mod.rs`; `monitor_at` keeps its signature |
+| T81 | d1dd4ea | Bug was real. User decision: the viewer list always includes the root; trim includes it only with `per_game_subfolders = false` (warning text follows) |
+| T82 | 379d5ee | T18 had done `check_game`/`page_id`/`Preloader` only. Reviewer: `scan_pages` reads only the main and `extra_pages` (it first decompressed every page) |
