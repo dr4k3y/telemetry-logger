@@ -1,10 +1,11 @@
 //! Sampler thread: polls the game, decides when to record and copies pages
 //! into blocks. The recording path performs no allocation, no I/O and never
-//! blocks on the writer.
+//! blocks on the writer: every send to the writer is a `try_send`.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tl_format::{Event, PageInfo};
@@ -38,8 +39,8 @@ pub(crate) struct Sampler<S: GameSource> {
     source: S,
     cfg: SamplerConfig,
     shared: Shared,
-    tx: SyncSender<Msg>,
-    pool: Receiver<FrameBlock>,
+    out: Outbox,
+    pool: Pool,
     timer: HiResTimer,
     tracker: SessionTracker,
     /// Per page: block being filled.
@@ -58,6 +59,8 @@ pub(crate) struct Sampler<S: GameSource> {
     last_status: i64,
     /// Physics counter seen on the previous poll.
     last_counter: Option<i64>,
+    /// Dropped events last reported in the status.
+    reported_dropped_events: u64,
 }
 
 #[derive(Default)]
@@ -73,7 +76,7 @@ impl<S: GameSource> Sampler<S> {
         cfg: SamplerConfig,
         shared: Shared,
         tx: SyncSender<Msg>,
-        pool: Receiver<FrameBlock>,
+        pool: Pool,
         timer: HiResTimer,
     ) -> Self {
         let pages = source.pages();
@@ -95,10 +98,11 @@ impl<S: GameSource> Sampler<S> {
             last_alive_check: 0,
             last_status: 0,
             last_counter: None,
+            reported_dropped_events: 0,
             source,
             cfg,
             shared,
-            tx,
+            out: Outbox::new(tx),
             pool,
             timer,
         }
@@ -106,6 +110,10 @@ impl<S: GameSource> Sampler<S> {
 
     pub fn run(mut self) {
         while !self.shared.stop.load(Ordering::Relaxed) {
+            // Messages left over while the writer was behind, e.g. the End
+            // of a recording, also go out while nothing is recorded.
+            self.out.send_pending();
+            self.report_dropped_events();
             if !self.try_attach() {
                 continue;
             }
@@ -127,6 +135,9 @@ impl<S: GameSource> Sampler<S> {
         if self.tracker.stop_if_recording(StopReason::Shutdown) != Decision::Idle {
             self.end(qpc_now(), StopReason::Shutdown);
         }
+        // Nothing is sampled any more, so waiting for the writer is fine
+        // here; the recording must be finished on disk.
+        self.out.send_pending_blocking();
         self.source.detach();
         self.shared
             .status
@@ -150,6 +161,7 @@ impl<S: GameSource> Sampler<S> {
                 true
             }
             Ok(false) => {
+                self.free_blocks();
                 std::thread::park_timeout(self.cfg.attach_interval);
                 false
             }
@@ -157,9 +169,31 @@ impl<S: GameSource> Sampler<S> {
                 self.shared
                     .status
                     .update_quiet(|s| s.error = Some(format!("cannot attach: {e}")));
+                self.free_blocks();
                 std::thread::park_timeout(self.cfg.attach_interval);
                 false
             }
+        }
+    }
+
+    /// While the game is detached, free the blocks (also those the writer
+    /// returned since the last call). Never during a recording: its open
+    /// blocks may still hold frames.
+    fn free_blocks(&mut self) {
+        if !self.tracker.is_recording() {
+            self.pool.free(&mut self.open);
+        }
+    }
+
+    /// Put the number of dropped events in the status (and so in the log)
+    /// when it changes.
+    fn report_dropped_events(&mut self) {
+        let n = self.out.dropped_events;
+        if n != self.reported_dropped_events {
+            self.reported_dropped_events = n;
+            self.shared.status.update(|s| {
+                s.warning = Some(format!("{n} events dropped: the writer is behind"));
+            });
         }
     }
 
@@ -245,6 +279,8 @@ impl<S: GameSource> Sampler<S> {
     }
 
     fn begin(&mut self, now: i64) {
+        // Make the blocks on the first recording after attaching.
+        self.pool.fill();
         self.source.reset_change_tracking();
         self.next_read.fill(i64::MIN / 2);
         self.last_phase = None;
@@ -281,7 +317,7 @@ impl<S: GameSource> Sampler<S> {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as i64),
         };
-        let _ = self.tx.send(Msg::Begin(Box::new(start)));
+        self.out.control(Msg::Begin(Box::new(start)));
         self.send_event(now, events::RECORDING_START, Vec::new());
         self.shared.status.update(|s| {
             s.state = CaptureState::Recording;
@@ -293,7 +329,7 @@ impl<S: GameSource> Sampler<S> {
 
     fn end(&mut self, now: i64, reason: StopReason) {
         for slot in &mut self.open {
-            flush(slot, &self.tx, &mut self.stats.dropped);
+            self.out.flush(slot, &mut self.stats.dropped);
         }
         self.send_event(
             now,
@@ -311,9 +347,8 @@ impl<S: GameSource> Sampler<S> {
             .collect();
         stats.push(("dropped_frames".into(), self.stats.dropped.to_string()));
         stats.push(("duration_s".into(), format!("{secs:.3}")));
-        let _ = self
-            .tx
-            .send(Msg::End(Box::new(SessionEnd { reason, stats })));
+        self.out
+            .control(Msg::End(Box::new(SessionEnd { reason, stats })));
 
         let attached = self.source.is_attached();
         let dropped = self.stats.dropped;
@@ -349,17 +384,17 @@ impl<S: GameSource> Sampler<S> {
             };
 
             if self.open[i].as_ref().is_some_and(|b| !b.has_room()) {
-                flush(&mut self.open[i], &self.tx, &mut self.stats.dropped);
+                self.out.flush(&mut self.open[i], &mut self.stats.dropped);
             }
             let block = match &mut self.open[i] {
                 Some(b) => b,
-                slot @ None => match self.pool.try_recv() {
-                    Ok(mut b) => {
+                slot @ None => match self.pool.take() {
+                    Some(mut b) => {
                         b.reset(page.id, page.size);
                         slot.insert(b)
                     }
                     // Writer is behind and all blocks are in flight: skip, never wait.
-                    Err(_) => {
+                    None => {
                         self.stats.dropped += 1;
                         continue;
                     }
@@ -377,13 +412,13 @@ impl<S: GameSource> Sampler<S> {
                 .and_then(FrameBlock::first_ts)
                 .is_some_and(|t| now - t >= self.flush_ticks)
             {
-                flush(slot, &self.tx, &mut self.stats.dropped);
+                self.out.flush(slot, &mut self.stats.dropped);
             }
         }
     }
 
-    fn send_event(&self, ts: i64, kind: u16, data: Vec<u8>) {
-        let _ = self.tx.send(Msg::Event(Event { ts, kind, data }));
+    fn send_event(&mut self, ts: i64, kind: u16, data: Vec<u8>) {
+        self.out.event(Event { ts, kind, data });
     }
 }
 
@@ -399,28 +434,171 @@ fn min_interval(page: &PageDesc, rates: &[(&str, u32)]) -> i64 {
     }
 }
 
-/// Hand a non-empty block to the writer. If the writer queue is full, the
-/// block's frames are dropped (counted) and the block is kept for reuse.
-fn flush(slot: &mut Option<FrameBlock>, tx: &SyncSender<Msg>, dropped: &mut u64) {
-    let Some(block) = slot.take_if(|b| !b.is_empty()) else {
-        return;
-    };
-    match tx.try_send(Msg::Frames(block)) {
-        Ok(()) => {}
-        Err(TrySendError::Full(Msg::Frames(mut block))) => {
-            *dropped += block.len() as u64;
-            let (page, size) = (block.page, block.page_size);
-            block.reset(page, size);
-            *slot = Some(block);
+/// Most messages kept while the writer queue is full. Events beyond this
+/// are dropped (and counted).
+const PENDING_LEN: usize = 32;
+/// Room kept on top of [`PENDING_LEN`] for Begin and End, which are never
+/// dropped, so keeping them does not allocate either.
+const PENDING_CONTROL: usize = 4;
+
+/// The sampler's end of the writer queue. Nothing here waits for the
+/// writer: a message that does not fit is kept in a small queue (allocated
+/// once) and sent first, in order, at the next flush or loop pass.
+pub(crate) struct Outbox {
+    tx: SyncSender<Msg>,
+    pending: VecDeque<Msg>,
+    /// Events dropped because the pending queue was full.
+    pub dropped_events: u64,
+}
+
+impl Outbox {
+    pub fn new(tx: SyncSender<Msg>) -> Self {
+        Self {
+            tx,
+            pending: VecDeque::with_capacity(PENDING_LEN + PENDING_CONTROL),
+            dropped_events: 0,
         }
-        Err(_) => {}
+    }
+
+    /// Send the pending messages, oldest first, while the writer queue has
+    /// room. Returns whether none is left.
+    pub fn send_pending(&mut self) -> bool {
+        while let Some(msg) = self.pending.pop_front() {
+            match self.tx.try_send(msg) {
+                Ok(()) => {}
+                Err(TrySendError::Full(msg)) => {
+                    self.pending.push_front(msg);
+                    return false;
+                }
+                // The writer is gone: nothing can be delivered any more.
+                Err(TrySendError::Disconnected(_)) => self.pending.clear(),
+            }
+        }
+        true
+    }
+
+    /// Send the pending messages, waiting for room. Only for shutdown.
+    pub fn send_pending_blocking(&mut self) {
+        while let Some(msg) = self.pending.pop_front() {
+            if self.tx.send(msg).is_err() {
+                self.pending.clear();
+            }
+        }
+    }
+
+    /// Send an event, or keep it for later; drop it when too many wait.
+    pub fn event(&mut self, event: Event) {
+        let msg = Msg::Event(event);
+        if self.send_pending() {
+            self.send_or_keep(msg);
+        } else if self.pending.len() < PENDING_LEN {
+            self.pending.push_back(msg);
+        } else {
+            self.dropped_events += 1;
+        }
+    }
+
+    /// Send Begin or End, or keep it for later. These are never dropped:
+    /// without them a recording would not be opened or finished.
+    pub fn control(&mut self, msg: Msg) {
+        if self.send_pending() {
+            self.send_or_keep(msg);
+        } else {
+            self.pending.push_back(msg);
+        }
+    }
+
+    fn send_or_keep(&mut self, msg: Msg) {
+        if let Err(TrySendError::Full(msg)) = self.tx.try_send(msg) {
+            self.pending.push_back(msg);
+        }
+    }
+
+    /// Hand a non-empty block to the writer. If the writer queue is full,
+    /// or messages sent before still wait (they go first), the block's
+    /// frames are dropped (counted) and the block is kept for reuse.
+    pub fn flush(&mut self, slot: &mut Option<FrameBlock>, dropped: &mut u64) {
+        let Some(block) = slot.take_if(|b| !b.is_empty()) else {
+            return;
+        };
+        let msg = Msg::Frames(block);
+        let sent = if self.send_pending() {
+            self.tx.try_send(msg)
+        } else {
+            Err(TrySendError::Full(msg))
+        };
+        match sent {
+            Ok(()) => {}
+            Err(TrySendError::Full(Msg::Frames(mut block))) => {
+                *dropped += block.len() as u64;
+                let (page, size) = (block.page, block.page_size);
+                block.reset(page, size);
+                *slot = Some(block);
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+/// The empty blocks the sampler fills. They are made when a recording
+/// begins and freed while the game is detached, so a pipeline waiting for
+/// its game holds no block memory.
+pub(crate) struct Pool {
+    rx: Receiver<FrameBlock>,
+    tx: SyncSender<FrameBlock>,
+    size: usize,
+    /// Blocks that exist: in the pool, being filled or with the writer.
+    alive: usize,
+}
+
+impl Pool {
+    /// An empty pool for `size` blocks, and the sender the writer returns
+    /// blocks with.
+    pub fn new(size: usize) -> (Self, SyncSender<FrameBlock>) {
+        let (tx, rx) = sync_channel(size);
+        let pool = Self {
+            rx,
+            tx: tx.clone(),
+            size,
+            alive: 0,
+        };
+        (pool, tx)
+    }
+
+    /// Make the missing blocks. This allocates, so it is never called per
+    /// sample.
+    pub fn fill(&mut self) {
+        while self.alive < self.size {
+            // The channel holds `size` blocks and at most `size` exist, so
+            // this always has room.
+            if self.tx.try_send(FrameBlock::new()).is_err() {
+                break;
+            }
+            self.alive += 1;
+        }
+    }
+
+    /// An empty block, if one is back from the writer.
+    pub fn take(&mut self) -> Option<FrameBlock> {
+        self.rx.try_recv().ok()
+    }
+
+    /// Free the blocks in `open` and in the pool. Blocks still with the
+    /// writer come back later and are freed by the next call (or reused).
+    pub fn free(&mut self, open: &mut [Option<FrameBlock>]) {
+        for slot in open {
+            if slot.take().is_some() {
+                self.alive = self.alive.saturating_sub(1);
+            }
+        }
+        while self.rx.try_recv().is_ok() {
+            self.alive = self.alive.saturating_sub(1);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::sync_channel;
-
     use super::*;
 
     fn block_with(frames: usize) -> FrameBlock {
@@ -432,12 +610,44 @@ mod tests {
         b
     }
 
+    fn event(ts: i64) -> Event {
+        Event {
+            ts,
+            kind: events::PHASE,
+            data: Vec::new(),
+        }
+    }
+
+    fn end() -> Msg {
+        Msg::End(Box::new(SessionEnd {
+            reason: StopReason::Shutdown,
+            stats: Vec::new(),
+        }))
+    }
+
+    /// A short name for each message, to check the order.
+    fn kind(msg: &Msg) -> String {
+        match msg {
+            Msg::Begin(_) => "begin".into(),
+            Msg::Frames(b) => format!("frames {}", b.len()),
+            Msg::Event(e) => format!("event {}", e.ts),
+            Msg::End(_) => "end".into(),
+            Msg::SetOutput(_) => "output".into(),
+            Msg::Shutdown => "shutdown".into(),
+        }
+    }
+
+    fn received(rx: &Receiver<Msg>) -> Vec<String> {
+        rx.try_iter().map(|m| kind(&m)).collect()
+    }
+
     #[test]
     fn flush_hands_full_blocks_to_the_writer() {
         let (tx, rx) = sync_channel(1);
+        let mut out = Outbox::new(tx);
         let mut slot = Some(block_with(5));
         let mut dropped = 0;
-        flush(&mut slot, &tx, &mut dropped);
+        out.flush(&mut slot, &mut dropped);
         assert!(slot.is_none());
         assert_eq!(dropped, 0);
         assert!(matches!(rx.try_recv(), Ok(Msg::Frames(b)) if b.len() == 5));
@@ -447,13 +657,112 @@ mod tests {
     fn flush_with_a_full_queue_drops_frames_and_keeps_the_block() {
         let (tx, _rx) = sync_channel(1);
         tx.send(Msg::Shutdown).unwrap();
+        let mut out = Outbox::new(tx);
         let mut slot = Some(block_with(5));
         let mut dropped = 0;
-        flush(&mut slot, &tx, &mut dropped);
+        out.flush(&mut slot, &mut dropped);
         assert_eq!(dropped, 5);
         let b = slot.expect("block kept for reuse");
         assert!(b.is_empty());
         assert_eq!((b.page, b.page_size), (3, 8));
+    }
+
+    #[test]
+    fn an_event_on_a_full_queue_does_not_block_and_is_sent_at_the_next_flush() {
+        let (tx, rx) = sync_channel(1);
+        tx.send(Msg::Shutdown).unwrap();
+        let mut out = Outbox::new(tx);
+        out.event(event(1));
+        out.control(end());
+        assert_eq!(out.pending.len(), 2);
+        assert_eq!(received(&rx), ["shutdown"]);
+
+        // Room for one: the oldest pending message goes first, and frames
+        // never overtake what waits.
+        let mut slot = Some(block_with(2));
+        let mut dropped = 0;
+        out.flush(&mut slot, &mut dropped);
+        assert_eq!(dropped, 2);
+        assert_eq!(received(&rx), ["event 1"]);
+        // The sampler loop also sends what waits, while nothing is recorded.
+        assert!(out.send_pending());
+        assert_eq!(received(&rx), ["end"]);
+        assert!(out.pending.is_empty());
+
+        slot = Some(block_with(3));
+        out.flush(&mut slot, &mut dropped);
+        assert_eq!(received(&rx), ["frames 3"]);
+        assert_eq!(out.dropped_events, 0);
+    }
+
+    #[test]
+    fn events_beyond_the_pending_queue_are_dropped_and_counted() {
+        let (tx, rx) = sync_channel(1);
+        tx.send(Msg::Shutdown).unwrap();
+        let mut out = Outbox::new(tx);
+        let capacity = out.pending.capacity();
+        for ts in 0..PENDING_LEN as i64 + 5 {
+            out.event(event(ts));
+        }
+        assert_eq!(out.pending.len(), PENDING_LEN);
+        assert_eq!(out.dropped_events, 5);
+        // Begin and End are kept even then, without allocating.
+        out.control(end());
+        assert_eq!(out.pending.len(), PENDING_LEN + 1);
+        assert_eq!(out.pending.capacity(), capacity);
+
+        // Everything kept arrives in order.
+        let reader = std::thread::spawn(move || rx.iter().map(|m| kind(&m)).collect::<Vec<_>>());
+        out.send_pending_blocking();
+        drop(out);
+        let got = reader.join().unwrap();
+        let mut want = vec!["shutdown".to_string()];
+        want.extend((0..PENDING_LEN).map(|ts| format!("event {ts}")));
+        want.push("end".into());
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_gone_writer_does_not_block() {
+        let (tx, rx) = sync_channel(1);
+        drop(rx);
+        let mut out = Outbox::new(tx);
+        out.event(event(1));
+        out.control(end());
+        out.flush(&mut Some(block_with(1)), &mut 0);
+        out.send_pending_blocking();
+        assert!(out.pending.is_empty());
+        assert_eq!(out.dropped_events, 0);
+    }
+
+    #[test]
+    fn the_pool_is_made_on_fill_and_freed_on_free() {
+        let (mut pool, writer) = Pool::new(3);
+        assert!(
+            pool.take().is_none(),
+            "no blocks before the first recording"
+        );
+        pool.fill();
+        assert_eq!(pool.alive, 3);
+
+        // One block being filled, one with the writer, one in the pool.
+        let mut open = [pool.take(), None];
+        let with_writer = pool.take().unwrap();
+        pool.fill();
+        assert_eq!(pool.alive, 3, "fill makes only missing blocks");
+
+        pool.free(&mut open);
+        assert!(open.iter().all(Option::is_none));
+        assert_eq!(pool.alive, 1, "the block with the writer still exists");
+
+        // It comes back later and is freed by the next call.
+        writer.try_send(with_writer).unwrap();
+        pool.free(&mut open);
+        assert_eq!(pool.alive, 0);
+        assert!(pool.take().is_none());
+
+        pool.fill();
+        assert_eq!(pool.alive, 3);
     }
 
     fn page(min_interval: Duration) -> PageDesc {
@@ -514,7 +823,7 @@ mod tests {
     fn empty_blocks_are_not_sent() {
         let (tx, rx) = sync_channel(1);
         let mut slot = Some(block_with(0));
-        flush(&mut slot, &tx, &mut 0);
+        Outbox::new(tx).flush(&mut slot, &mut 0);
         assert!(slot.is_some());
         assert!(rx.try_recv().is_err());
     }

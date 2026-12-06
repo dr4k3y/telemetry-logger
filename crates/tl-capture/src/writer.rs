@@ -272,7 +272,7 @@ impl Worker {
     }
 
     /// Run the hook on its own thread, so the writer never waits for it
-    /// (the sampler blocks on sends to the writer). The thread is started
+    /// (a slow writer makes the sampler drop frames). The thread is started
     /// in background mode, like the writer. If it cannot be started, the
     /// hook is skipped: the recording is saved either way.
     fn post_process(&mut self, hook: AfterFinish, path: PathBuf) {

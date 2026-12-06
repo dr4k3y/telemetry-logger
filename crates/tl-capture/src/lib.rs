@@ -10,8 +10,15 @@
 //!
 //! The sampler copies raw pages into preallocated [`block::FrameBlock`]s and
 //! hands full (or ~1 s old) blocks to the writer, which turns each block into
-//! one chunk. Blocks come back through a bounded pool; if the writer falls
-//! behind, the sampler drops frames and counts them instead of blocking.
+//! one chunk. Blocks come back through a bounded pool, which is filled when
+//! the first recording begins and freed while the game is detached.
+//!
+//! Neither the sampler nor the UI ever waits for the writer. If the writer
+//! falls behind, the sampler drops frames and counts them; events, and the
+//! begin and end of a recording, wait in a small queue and are sent at the
+//! next flush (events that do not fit are dropped, counted and reported in
+//! the status). New output settings that do not fit are kept and sent at the
+//! next [`Capture::set_output`] or [`Capture::status`] call.
 
 pub mod block;
 mod capture;
