@@ -84,6 +84,9 @@ enum State {
     Done,
 }
 
+/// Errors found so far, each with the index of the channel it belongs to.
+type Found = Vec<(usize, CompileError)>;
+
 impl Widget {
     /// Parses and checks the computed channels.
     ///
@@ -99,21 +102,33 @@ impl Widget {
     ///   reported);
     /// - it uses a channel that is left out.
     pub fn compile(&self) -> (CompiledWidget, Vec<CompileError>) {
-        let n = self.computed.len();
-        let mut errors: Vec<(usize, CompileError)> = Vec::new();
-        let mut fail = |i: usize, column: Option<usize>, message: String| {
-            errors.push((
-                i,
-                CompileError {
-                    channel: self.computed[i].name.clone(),
-                    column,
-                    message,
-                },
-            ));
-        };
+        let mut found = Found::new();
+        let mut state = self.check_names(&mut found);
+        let mut parsed = self.parse_formulas(&mut state, &mut found);
+        let deps = self.dependencies(&parsed);
+        let ready = self.order(&deps, &mut state, &mut found);
+        self.report_cycles(&deps, &state, &mut found);
+        let compiled = self.build(&ready, &mut parsed);
+        found.sort_by_key(|(i, _)| *i);
+        (compiled, found.into_iter().map(|(_, e)| e).collect())
+    }
 
-        // 1. Names.
-        let mut state = vec![State::Pending; n];
+    /// Records an error for channel `i`.
+    fn fail(&self, found: &mut Found, i: usize, column: Option<usize>, message: String) {
+        found.push((
+            i,
+            CompileError {
+                channel: self.computed[i].name.clone(),
+                column,
+                message,
+            },
+        ));
+    }
+
+    /// Name checks. Returns the state of every channel; a channel with a bad
+    /// name is `Invalid`, the others are `Pending`.
+    fn check_names(&self, found: &mut Found) -> Vec<State> {
+        let mut state = vec![State::Pending; self.computed.len()];
         for (i, c) in self.computed.iter().enumerate() {
             let name = c.name.as_str();
             let problem = if !expr::is_identifier(name) {
@@ -132,17 +147,21 @@ impl Widget {
                 None
             };
             if let Some(p) = problem {
-                fail(i, None, p.to_string());
+                self.fail(found, i, None, p.to_string());
                 state[i] = State::Invalid;
             }
         }
+        state
+    }
 
-        // 2. Formulas. Only channels with a good name can be referred to.
-        let names: Vec<&str> = (0..n)
+    /// Parses the formulas. Only channels with a good name can be referred
+    /// to. Returns the parsed formula of every channel that is still valid.
+    fn parse_formulas(&self, state: &mut [State], found: &mut Found) -> Vec<Option<Expr>> {
+        let names: Vec<&str> = (0..state.len())
             .filter(|&i| state[i] != State::Invalid)
             .map(|i| self.computed[i].name.as_str())
             .collect();
-        let mut parsed: Vec<Option<Expr>> = Vec::with_capacity(n);
+        let mut parsed: Vec<Option<Expr>> = Vec::with_capacity(state.len());
         for (i, c) in self.computed.iter().enumerate() {
             if state[i] == State::Invalid {
                 parsed.push(None);
@@ -151,15 +170,19 @@ impl Widget {
             match expr::parse(&c.formula, &names) {
                 Ok(e) => parsed.push(Some(e)),
                 Err(e) => {
-                    fail(i, Some(e.column), e.message);
+                    self.fail(found, i, Some(e.column), e.message);
                     state[i] = State::Invalid;
                     parsed.push(None);
                 }
             }
         }
+        parsed
+    }
 
-        // 3. Dependencies between computed channels, as indices.
-        let mut deps: Vec<Vec<usize>> = vec![Vec::new(); n];
+    /// The computed channels each channel uses, as indices into
+    /// `self.computed`.
+    fn dependencies(&self, parsed: &[Option<Expr>]) -> Vec<Vec<usize>> {
+        let mut deps: Vec<Vec<usize>> = vec![Vec::new(); parsed.len()];
         for (i, e) in parsed.iter().enumerate() {
             let Some(e) = e else { continue };
             let mut sources = Vec::new();
@@ -172,14 +195,19 @@ impl Widget {
                 }
             }
         }
+        deps
+    }
 
-        // 4. Order: repeat over the channels until nothing changes. A channel
-        // is ready when all its dependencies are done, and invalid when one
-        // of them is invalid. What stays pending is in or behind a cycle.
+    /// Orders the channels, dependencies first. Repeats over the channels
+    /// until nothing changes: a channel is ready when all its dependencies
+    /// are done, and invalid when one of them is invalid. Returns the ready
+    /// channels in order. What stays `Pending` is in or behind a cycle; see
+    /// [`Self::report_cycles`].
+    fn order(&self, deps: &[Vec<usize>], state: &mut [State], found: &mut Found) -> Vec<usize> {
         let mut ready: Vec<usize> = Vec::new();
         loop {
             let mut changed = false;
-            for i in 0..n {
+            for i in 0..state.len() {
                 if state[i] != State::Pending {
                     continue;
                 }
@@ -188,7 +216,7 @@ impl Widget {
                         "it uses the computed channel '{}', which is not valid",
                         self.computed[bad].name
                     );
-                    fail(i, None, msg);
+                    self.fail(found, i, None, msg);
                     state[i] = State::Invalid;
                     changed = true;
                 } else if deps[i].iter().all(|&j| state[j] == State::Done) {
@@ -201,22 +229,31 @@ impl Widget {
                 break;
             }
         }
-        for i in 0..n {
+        ready
+    }
+
+    /// Cycle detection: reports every channel still `Pending`, which is
+    /// either in a cycle or uses one.
+    fn report_cycles(&self, deps: &[Vec<usize>], state: &[State], found: &mut Found) {
+        for i in 0..state.len() {
             if state[i] != State::Pending {
                 continue;
             }
-            let message = if reaches(&deps, &state, i, i) {
+            let message = if reaches(deps, state, i, i) {
                 "it is part of a circular reference between computed channels"
             } else {
                 "it uses a computed channel that is part of a circular reference"
             };
-            fail(i, None, message.to_string());
+            self.fail(found, i, None, message.to_string());
         }
+    }
 
-        // 5. Result, with the sources of every channel expanded.
+    /// The result for the `ready` channels, with the sources of every
+    /// channel expanded.
+    fn build(&self, ready: &[usize], parsed: &mut [Option<Expr>]) -> CompiledWidget {
         let mut order: Vec<(String, Expr)> = Vec::with_capacity(ready.len());
         let mut leaves: Vec<Vec<Source>> = Vec::with_capacity(ready.len());
-        for i in ready {
+        for &i in ready {
             let Some(e) = parsed[i].take() else { continue };
             let mut direct = Vec::new();
             e.sources(&mut direct);
@@ -244,12 +281,7 @@ impl Widget {
             order.push((self.computed[i].name.clone(), e));
             leaves.push(own);
         }
-
-        errors.sort_by_key(|(i, _)| *i);
-        (
-            CompiledWidget { order, leaves },
-            errors.into_iter().map(|(_, e)| e).collect(),
-        )
+        CompiledWidget { order, leaves }
     }
 }
 
