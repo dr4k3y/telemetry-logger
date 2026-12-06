@@ -11,97 +11,87 @@ use crate::layout::{Telemetry, Vec3, Wheel};
 
 const MS2_TO_G: f32 = 1.0 / 9.806_65;
 
-struct Builder(Vec<Channel>);
+/// Where the values of a [`Spec`] are in the record.
+#[derive(Clone, Copy)]
+enum Shape {
+    /// One value at this offset.
+    One(usize),
+    /// A vector at this offset: `name x`, `name y`, `name z`.
+    Vec3(usize),
+    /// One value per wheel (FL, FR, RL, RR) at this offset inside [`Wheel`].
+    Wheel(usize),
+}
 
-impl Builder {
-    #[allow(clippy::too_many_arguments)]
-    fn add(
-        &mut self,
-        group: &'static str,
-        name: String,
-        offset: usize,
-        kind: ValueKind,
-        unit: &'static str,
-        scale: f32,
-        add: f32,
-    ) {
-        self.0.push(Channel {
-            page: TELEMETRY_PAGE,
-            group,
-            name,
-            offset,
-            kind,
-            unit,
-            scale,
-            add,
-        });
+/// One row of [`CHANNELS`]: a channel, or one channel per axis or wheel.
+#[derive(Clone, Copy)]
+struct Spec {
+    /// Name of the channel, or the base name of an axis or wheel group.
+    name: &'static str,
+    shape: Shape,
+    kind: ValueKind,
+    unit: &'static str,
+    scale: f32,
+    add: f32,
+}
+
+const fn one(
+    name: &'static str,
+    offset: usize,
+    kind: ValueKind,
+    unit: &'static str,
+    scale: f32,
+) -> Spec {
+    Spec {
+        name,
+        shape: Shape::One(offset),
+        kind,
+        unit,
+        scale,
+        add: 0.0,
     }
+}
 
-    /// One `f64` value.
-    fn f64(&mut self, name: &'static str, offset: usize, unit: &'static str, scale: f32, add: f32) {
-        self.add(
-            name,
-            name.to_string(),
-            offset,
-            ValueKind::F64,
-            unit,
-            scale,
-            add,
-        );
+/// One `f64` value.
+const fn f64v(name: &'static str, offset: usize, unit: &'static str, scale: f32) -> Spec {
+    one(name, offset, ValueKind::F64, unit, scale)
+}
+
+/// One `f32` value.
+const fn f32v(name: &'static str, offset: usize, unit: &'static str, scale: f32) -> Spec {
+    one(name, offset, ValueKind::F32, unit, scale)
+}
+
+/// One `i32` value.
+const fn i32v(name: &'static str, offset: usize, unit: &'static str, scale: f32) -> Spec {
+    one(name, offset, ValueKind::I32, unit, scale)
+}
+
+/// One `u8` flag.
+const fn u8v(name: &'static str, offset: usize) -> Spec {
+    one(name, offset, ValueKind::U8, "", 1.0)
+}
+
+/// A vector of three `f64` values.
+const fn vec3(name: &'static str, offset: usize, unit: &'static str, scale: f32) -> Spec {
+    Spec {
+        name,
+        shape: Shape::Vec3(offset),
+        kind: ValueKind::F64,
+        unit,
+        scale,
+        add: 0.0,
     }
+}
 
-    /// One `f32` value.
-    fn f32(&mut self, name: &'static str, offset: usize, unit: &'static str, scale: f32, add: f32) {
-        self.add(
-            name,
-            name.to_string(),
-            offset,
-            ValueKind::F32,
-            unit,
-            scale,
-            add,
-        );
-    }
-
-    /// A vector: `name x`, `name y`, `name z`.
-    fn vec3(&mut self, name: &'static str, offset: usize, unit: &'static str, scale: f32) {
-        for (axis, part) in [
-            ("x", offset_of!(Vec3, x)),
-            ("y", offset_of!(Vec3, y)),
-            ("z", offset_of!(Vec3, z)),
-        ] {
-            self.add(
-                name,
-                format!("{name} {axis}"),
-                offset + part,
-                ValueKind::F64,
-                unit,
-                scale,
-                0.0,
-            );
-        }
-    }
-
-    /// A wheel value for FL, FR, RL, RR; `field` is its offset in [`Wheel`].
-    fn wheel(
-        &mut self,
-        name: &'static str,
-        field: usize,
-        unit: &'static str,
-        scale: f32,
-        add: f32,
-    ) {
-        for (i, w) in WHEELS.iter().enumerate() {
-            self.add(
-                name,
-                format!("{name} {w}"),
-                offset_of!(Telemetry, wheel) + i * size_of::<Wheel>() + field,
-                ValueKind::F64,
-                unit,
-                scale,
-                add,
-            );
-        }
+/// An `f64` value for each wheel; `field` is its offset in [`Wheel`].
+const fn wheel(name: &'static str, field: usize, unit: &'static str, scale: f32) -> Spec {
+    Spec {
+        name,
+        shape: Shape::Wheel(field),
+        kind: ValueKind::F64,
+        unit,
+        scale,
+        add: 0.0,
     }
 }
 
@@ -116,269 +106,230 @@ macro_rules! w {
     };
 }
 
-/// All channels of the telemetry record.
-pub fn telemetry_channels() -> Vec<Channel> {
-    let mut b = Builder(Vec::new());
+/// The channels of the telemetry record, in the order they are listed.
+static CHANNELS: &[Spec] = &[
     // Driving: forward speed is -z in the local frame (+z points backwards).
-    b.add(
+    f64v(
         "speed_kmh",
-        "speed_kmh".into(),
         t!(local_vel) + offset_of!(Vec3, z),
-        ValueKind::F64,
         "km/h",
         -3.6,
-        0.0,
-    );
-    b.f64("engine_rpm", t!(engine_rpm), "rpm", 1.0, 0.0);
-    b.add(
-        "gear",
-        "gear".into(),
-        t!(gear),
-        ValueKind::I32,
-        "",
-        1.0,
-        0.0,
-    );
-    b.f64("throttle", t!(unfiltered_throttle), "%", 100.0, 0.0);
-    b.f64("brake", t!(unfiltered_brake), "%", 100.0, 0.0);
-    b.f64("steering", t!(unfiltered_steering), "%", 100.0, 0.0);
+    ),
+    f64v("engine_rpm", t!(engine_rpm), "rpm", 1.0),
+    i32v("gear", t!(gear), "", 1.0),
+    f64v("throttle", t!(unfiltered_throttle), "%", 100.0),
+    f64v("brake", t!(unfiltered_brake), "%", 100.0),
+    f64v("steering", t!(unfiltered_steering), "%", 100.0),
     // The same input as published, -1 (left) to 1 (right): the common
     // steering channel of overlay widgets uses this range in every game.
-    b.f64("steering_input", t!(unfiltered_steering), "", 1.0, 0.0);
+    f64v("steering_input", t!(unfiltered_steering), "", 1.0),
     // Lock-to-lock rotation of the wheel the driver sees, in degrees.
-    b.f32(
+    f32v(
         "steering_wheel_range",
         t!(visual_steering_wheel_range),
         "°",
         1.0,
-        0.0,
-    );
-    b.f64("clutch", t!(unfiltered_clutch), "%", 100.0, 0.0);
-    b.f64("filtered_throttle", t!(filtered_throttle), "%", 100.0, 0.0);
-    b.f64("filtered_brake", t!(filtered_brake), "%", 100.0, 0.0);
-    b.f64("filtered_steering", t!(filtered_steering), "%", 100.0, 0.0);
-    b.f64("filtered_clutch", t!(filtered_clutch), "%", 100.0, 0.0);
-    b.f64(
+    ),
+    f64v("clutch", t!(unfiltered_clutch), "%", 100.0),
+    f64v("filtered_throttle", t!(filtered_throttle), "%", 100.0),
+    f64v("filtered_brake", t!(filtered_brake), "%", 100.0),
+    f64v("filtered_steering", t!(filtered_steering), "%", 100.0),
+    f64v("filtered_clutch", t!(filtered_clutch), "%", 100.0),
+    f64v(
         "steering_shaft_torque",
         t!(steering_shaft_torque),
         "Nm",
         1.0,
-        0.0,
-    );
+    ),
     // Engine and hybrid.
-    b.f64("engine_torque", t!(engine_torque), "Nm", 1.0, 0.0);
-    b.f64("engine_max_rpm", t!(engine_max_rpm), "rpm", 1.0, 0.0);
-    b.f64("clutch_rpm", t!(clutch_rpm), "rpm", 1.0, 0.0);
-    b.f64("engine_water_temp", t!(engine_water_temp), "°C", 1.0, 0.0);
-    b.f64("engine_oil_temp", t!(engine_oil_temp), "°C", 1.0, 0.0);
-    b.f64(
-        "turbo_boost_pressure",
-        t!(turbo_boost_pressure),
-        "",
-        1.0,
-        0.0,
-    );
-    b.f64("fuel", t!(fuel), "l", 1.0, 0.0);
-    b.f64(
-        "battery_charge",
-        t!(battery_charge_fraction),
-        "%",
-        100.0,
-        0.0,
-    );
-    b.f64(
+    f64v("engine_torque", t!(engine_torque), "Nm", 1.0),
+    f64v("engine_max_rpm", t!(engine_max_rpm), "rpm", 1.0),
+    f64v("clutch_rpm", t!(clutch_rpm), "rpm", 1.0),
+    f64v("engine_water_temp", t!(engine_water_temp), "°C", 1.0),
+    f64v("engine_oil_temp", t!(engine_oil_temp), "°C", 1.0),
+    f64v("turbo_boost_pressure", t!(turbo_boost_pressure), "", 1.0),
+    f64v("fuel", t!(fuel), "l", 1.0),
+    f64v("battery_charge", t!(battery_charge_fraction), "%", 100.0),
+    f64v(
         "electric_motor_torque",
         t!(electric_boost_motor_torque),
         "Nm",
         1.0,
-        0.0,
-    );
-    b.f64(
+    ),
+    f64v(
         "electric_motor_rpm",
         t!(electric_boost_motor_rpm),
         "rpm",
         1.0,
-        0.0,
-    );
-    b.f64(
+    ),
+    f64v(
         "electric_motor_temp",
         t!(electric_boost_motor_temperature),
         "°C",
         1.0,
-        0.0,
-    );
-    b.add(
-        "regen",
-        "regen".into(),
-        t!(regen),
-        ValueKind::F32,
-        "kW",
-        1.0,
-        0.0,
-    );
-    b.add("soc", "soc".into(), t!(soc), ValueKind::F32, "", 1.0, 0.0);
-    b.add(
-        "virtual_energy",
-        "virtual_energy".into(),
-        t!(virtual_energy),
-        ValueKind::F32,
-        "",
-        1.0,
-        0.0,
-    );
+    ),
+    f32v("regen", t!(regen), "kW", 1.0),
+    f32v("soc", t!(soc), "", 1.0),
+    f32v("virtual_energy", t!(virtual_energy), "", 1.0),
     // Driver aids and settings.
-    for (name, off) in [
-        ("abs_active", t!(abs_active)),
-        ("tc_active", t!(tc_active)),
-        ("tc", t!(tc)),
-        ("tc_slip", t!(tc_slip)),
-        ("tc_cut", t!(tc_cut)),
-        ("abs", t!(abs)),
-        ("motor_map", t!(motor_map)),
-        ("migration", t!(migration)),
-        ("front_anti_sway", t!(front_anti_sway)),
-        ("rear_anti_sway", t!(rear_anti_sway)),
-        ("speed_limiter_active", t!(speed_limiter_active)),
-        ("lap_invalidated", t!(lap_invalidated)),
-        ("track_limits_steps", t!(track_limits_steps)),
-    ] {
-        b.add(name, name.into(), off, ValueKind::U8, "", 1.0, 0.0);
-    }
-    b.f64("rear_brake_bias", t!(rear_brake_bias), "%", 100.0, 0.0);
-    b.f64("delta_best", t!(delta_best), "s", 1.0, 0.0);
-    b.add(
-        "lap_number",
-        "lap_number".into(),
-        t!(lap_number),
-        ValueKind::I32,
-        "",
-        1.0,
-        0.0,
-    );
+    u8v("abs_active", t!(abs_active)),
+    u8v("tc_active", t!(tc_active)),
+    u8v("tc", t!(tc)),
+    u8v("tc_slip", t!(tc_slip)),
+    u8v("tc_cut", t!(tc_cut)),
+    u8v("abs", t!(abs)),
+    u8v("motor_map", t!(motor_map)),
+    u8v("migration", t!(migration)),
+    u8v("front_anti_sway", t!(front_anti_sway)),
+    u8v("rear_anti_sway", t!(rear_anti_sway)),
+    u8v("speed_limiter_active", t!(speed_limiter_active)),
+    u8v("lap_invalidated", t!(lap_invalidated)),
+    u8v("track_limits_steps", t!(track_limits_steps)),
+    f64v("rear_brake_bias", t!(rear_brake_bias), "%", 100.0),
+    f64v("delta_best", t!(delta_best), "s", 1.0),
+    i32v("lap_number", t!(lap_number), "", 1.0),
     // Chassis and aero.
-    b.vec3("local_vel", t!(local_vel), "m/s", 1.0);
-    b.vec3("local_accel", t!(local_accel), "g", MS2_TO_G);
-    b.vec3("local_rot", t!(local_rot), "°/s", RAD_TO_DEG);
-    b.f64(
-        "front_ride_height",
-        t!(front_ride_height),
-        "mm",
-        1000.0,
-        0.0,
-    );
-    b.f64("rear_ride_height", t!(rear_ride_height), "mm", 1000.0, 0.0);
-    b.f64(
-        "front_wing_height",
-        t!(front_wing_height),
-        "mm",
-        1000.0,
-        0.0,
-    );
-    b.f64("front_downforce", t!(front_downforce), "N", 1.0, 0.0);
-    b.f64("rear_downforce", t!(rear_downforce), "N", 1.0, 0.0);
-    b.f64("drag", t!(drag), "N", 1.0, 0.0);
-    b.f64(
+    vec3("local_vel", t!(local_vel), "m/s", 1.0),
+    vec3("local_accel", t!(local_accel), "g", MS2_TO_G),
+    vec3("local_rot", t!(local_rot), "°/s", RAD_TO_DEG),
+    f64v("front_ride_height", t!(front_ride_height), "mm", 1000.0),
+    f64v("rear_ride_height", t!(rear_ride_height), "mm", 1000.0),
+    f64v("front_wing_height", t!(front_wing_height), "mm", 1000.0),
+    f64v("front_downforce", t!(front_downforce), "N", 1.0),
+    f64v("rear_downforce", t!(rear_downforce), "N", 1.0),
+    f64v("drag", t!(drag), "N", 1.0),
+    f64v(
         "front_3rd_deflection",
         t!(front_3rd_deflection),
         "mm",
         1000.0,
-        0.0,
-    );
-    b.f64(
-        "rear_3rd_deflection",
-        t!(rear_3rd_deflection),
-        "mm",
-        1000.0,
-        0.0,
-    );
-    b.vec3("pos", t!(pos), "m", 1.0);
+    ),
+    f64v("rear_3rd_deflection", t!(rear_3rd_deflection), "mm", 1000.0),
+    vec3("pos", t!(pos), "m", 1.0),
     // Wheels.
-    b.wheel(
+    wheel(
         "suspension_deflection",
         w!(suspension_deflection),
         "mm",
         1000.0,
-        0.0,
-    );
-    b.wheel("ride_height", w!(ride_height), "mm", 1000.0, 0.0);
-    b.wheel("susp_force", w!(susp_force), "N", 1.0, 0.0);
-    b.wheel("brake_temp", w!(brake_temp), "°C", 1.0, 0.0);
-    b.wheel("brake_pressure", w!(brake_pressure), "%", 100.0, 0.0);
-    b.wheel("wheel_rotation", w!(rotation), "rad/s", 1.0, 0.0);
-    b.wheel("camber", w!(camber), "°", RAD_TO_DEG, 0.0);
-    b.wheel("toe", w!(toe), "°", RAD_TO_DEG, 0.0);
-    b.wheel("lateral_force", w!(lateral_force), "N", 1.0, 0.0);
-    b.wheel("longitudinal_force", w!(longitudinal_force), "N", 1.0, 0.0);
-    b.wheel("tire_load", w!(tire_load), "N", 1.0, 0.0);
-    b.wheel("grip_fract", w!(grip_fract), "", 1.0, 0.0);
-    b.wheel("tire_pressure", w!(pressure), "kPa", 1.0, 0.0);
-    b.wheel("tire_wear", w!(wear), "%", 100.0, 0.0);
+    ),
+    wheel("ride_height", w!(ride_height), "mm", 1000.0),
+    wheel("susp_force", w!(susp_force), "N", 1.0),
+    wheel("brake_temp", w!(brake_temp), "°C", 1.0),
+    wheel("brake_pressure", w!(brake_pressure), "%", 100.0),
+    wheel("wheel_rotation", w!(rotation), "rad/s", 1.0),
+    wheel("camber", w!(camber), "°", RAD_TO_DEG),
+    wheel("toe", w!(toe), "°", RAD_TO_DEG),
+    wheel("lateral_force", w!(lateral_force), "N", 1.0),
+    wheel("longitudinal_force", w!(longitudinal_force), "N", 1.0),
+    wheel("tire_load", w!(tire_load), "N", 1.0),
+    wheel("grip_fract", w!(grip_fract), "", 1.0),
+    wheel("tire_pressure", w!(pressure), "kPa", 1.0),
+    wheel("tire_wear", w!(wear), "%", 100.0),
     // Tyre temperatures: left, centre, right; Kelvin in the game.
-    for (i, name) in ["tire_temp_l", "tire_temp_c", "tire_temp_r"]
-        .into_iter()
-        .enumerate()
-    {
-        b.wheel(
-            name,
-            w!(temperature) + i * 8,
+    Spec {
+        add: -(ZERO_CELSIUS_K as f32),
+        ..wheel("tire_temp_l", w!(temperature), "°C", 1.0)
+    },
+    Spec {
+        add: -(ZERO_CELSIUS_K as f32),
+        ..wheel("tire_temp_c", w!(temperature) + 8, "°C", 1.0)
+    },
+    Spec {
+        add: -(ZERO_CELSIUS_K as f32),
+        ..wheel("tire_temp_r", w!(temperature) + 16, "°C", 1.0)
+    },
+    Spec {
+        add: -(ZERO_CELSIUS_K as f32),
+        ..wheel("tire_carcass_temp", w!(tire_carcass_temperature), "°C", 1.0)
+    },
+    Spec {
+        add: -(ZERO_CELSIUS_K as f32),
+        ..wheel(
+            "tire_inner_temp_l",
+            w!(tire_inner_layer_temperature),
             "°C",
             1.0,
-            -(ZERO_CELSIUS_K as f32),
-        );
-    }
-    b.wheel(
-        "tire_carcass_temp",
-        w!(tire_carcass_temperature),
-        "°C",
-        1.0,
-        -(ZERO_CELSIUS_K as f32),
-    );
-    for (i, name) in [
-        "tire_inner_temp_l",
-        "tire_inner_temp_c",
-        "tire_inner_temp_r",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        b.wheel(
-            name,
-            w!(tire_inner_layer_temperature) + i * 8,
+        )
+    },
+    Spec {
+        add: -(ZERO_CELSIUS_K as f32),
+        ..wheel(
+            "tire_inner_temp_c",
+            w!(tire_inner_layer_temperature) + 8,
             "°C",
             1.0,
-            -(ZERO_CELSIUS_K as f32),
-        );
-    }
-    b.wheel(
+        )
+    },
+    Spec {
+        add: -(ZERO_CELSIUS_K as f32),
+        ..wheel(
+            "tire_inner_temp_r",
+            w!(tire_inner_layer_temperature) + 16,
+            "°C",
+            1.0,
+        )
+    },
+    wheel(
         "vertical_tire_deflection",
         w!(vertical_tire_deflection),
         "mm",
         1000.0,
-        0.0,
-    );
-    b.wheel("lateral_patch_vel", w!(lateral_patch_vel), "m/s", 1.0, 0.0);
-    b.wheel(
+    ),
+    wheel("lateral_patch_vel", w!(lateral_patch_vel), "m/s", 1.0),
+    wheel(
         "longitudinal_patch_vel",
         w!(longitudinal_patch_vel),
         "m/s",
         1.0,
-        0.0,
-    );
-    b.wheel(
-        "lateral_ground_vel",
-        w!(lateral_ground_vel),
-        "m/s",
-        1.0,
-        0.0,
-    );
-    b.wheel(
+    ),
+    wheel("lateral_ground_vel", w!(lateral_ground_vel), "m/s", 1.0),
+    wheel(
         "longitudinal_ground_vel",
         w!(longitudinal_ground_vel),
         "m/s",
         1.0,
-        0.0,
-    );
-    b.0
+    ),
+];
+
+/// All channels of the telemetry record, from [`CHANNELS`].
+pub fn telemetry_channels() -> Vec<Channel> {
+    let mut out = Vec::new();
+    for spec in CHANNELS {
+        let mut push = |name: String, offset: usize| {
+            out.push(Channel {
+                page: TELEMETRY_PAGE,
+                group: spec.name,
+                name,
+                offset,
+                kind: spec.kind,
+                unit: spec.unit,
+                scale: spec.scale,
+                add: spec.add,
+            });
+        };
+        match spec.shape {
+            Shape::One(offset) => push(spec.name.to_string(), offset),
+            Shape::Vec3(offset) => {
+                for (axis, part) in [
+                    ("x", offset_of!(Vec3, x)),
+                    ("y", offset_of!(Vec3, y)),
+                    ("z", offset_of!(Vec3, z)),
+                ] {
+                    push(format!("{} {axis}", spec.name), offset + part);
+                }
+            }
+            Shape::Wheel(field) => {
+                for (i, w) in WHEELS.iter().enumerate() {
+                    push(
+                        format!("{} {w}", spec.name),
+                        offset_of!(Telemetry, wheel) + i * size_of::<Wheel>() + field,
+                    );
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -416,5 +367,21 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), ch.len());
+    }
+
+    /// The whole output, one `Debug` line per channel in order: names, groups,
+    /// offsets, types, units, scales and offsets of the values.
+    fn dump() -> String {
+        telemetry_channels()
+            .iter()
+            .map(|c| format!("{c:?}\n"))
+            .collect()
+    }
+
+    #[test]
+    fn output_matches_snapshot() {
+        // Git may check the file out with CRLF line ends.
+        let snapshot = include_str!("channels/snapshot.txt").replace("\r\n", "\n");
+        assert_eq!(dump(), snapshot);
     }
 }

@@ -3,7 +3,7 @@
 Every game lives in its own crate. A change for one game (layout fixes, polling, run detection, channel names) is made in that crate only, so it cannot affect another game.
 
 ```text
-apps:            tl-logger ──starts──> tl-overlay      tl-viewer       tl-dev (ACR tools)
+apps:            tl-logger ──starts──> tl-overlay      tl-viewer       tl-dev (game tools)
                      \                    |             /                |
 registry:              tl-games  (list of games)   tl-settings           |
                      /     |      \                                      |
@@ -21,7 +21,7 @@ shared crates:   tl-capture   tl-analysis   tl-live   tl-widgets   tl-format   t
 | Registry (`tl-games`, `tl-settings`) | shared and game crates | apps |
 | Apps (`tl-logger`, `tl-viewer`, `tl-overlay`) | shared crates, `tl-games`, `tl-settings` | game crates directly, other apps |
 
-`crates/tl-games/tests/architecture.rs` checks these rules from the `Cargo.toml` files, so `cargo test` fails when they are broken. `tl-dev` is the one exception: it holds ACR diagnostics and uses `tl-acr` directly.
+`crates/tl-games/tests/architecture.rs` checks these rules from the `Cargo.toml` files, so `cargo test` fails when they are broken. `tl-dev` is the one exception: it holds ACR and LMU diagnostics and uses `tl-acr` and `tl-lmu` directly.
 
 ## What a game provides
 

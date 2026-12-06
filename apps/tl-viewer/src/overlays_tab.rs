@@ -12,6 +12,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, RichText, Sense, Stroke, StrokeKind};
+use tl_analysis::CommonChannel;
+use tl_games::Game;
 use tl_settings::Config;
 use tl_settings::overlay_config::{
     BAR_RANGE_S, DeltaOverlay, OPACITY_RANGE, OverlaysSection, Placement, ReferenceMode,
@@ -183,9 +185,10 @@ impl OverlaysTab {
 
     /// The per-car steering lock table.
     fn steering_locks(&self, ui: &mut egui::Ui, locks: &mut Vec<SteeringLock>) {
-        ui.label(
-            "Used when the game does not publish the steering lock (Assetto Corsa Rally). The car name must match the game's name for it, as stored in recordings.",
-        );
+        ui.label(format!(
+            "Used when the game does not publish the steering lock ({}). The car name must match the game's name for it, as stored in recordings.",
+            lock_game_names(),
+        ));
         let mut delete = None;
         for (i, l) in locks.iter_mut().enumerate() {
             ui.horizontal(|ui| {
@@ -218,8 +221,11 @@ impl OverlaysTab {
         }
         ui.horizontal_wrapped(|ui| {
             if ui.button("Add").clicked() {
+                let game = lock_games()
+                    .next()
+                    .map_or_else(String::new, |g| g.id.to_string());
                 locks.push(SteeringLock {
-                    game: "acr".to_string(),
+                    game,
                     ..SteeringLock::default()
                 });
             }
@@ -978,6 +984,20 @@ fn widget_name(o: &OverlaysSection, id: WidgetId) -> String {
             .widget(n)
             .map_or_else(|| UNNAMED.into(), |w| short_name(&w.widget.name)),
     }
+}
+
+/// The games that publish no steering lock, so the table fills it in.
+fn lock_games() -> impl Iterator<Item = &'static Game> {
+    tl_games::GAMES.iter().filter(|g| {
+        g.decoder
+            .common_channel(CommonChannel::SteeringLock)
+            .is_none()
+    })
+}
+
+/// Names of the games in [`lock_games`], joined for the help text.
+fn lock_game_names() -> String {
+    lock_games().map(|g| g.name).collect::<Vec<_>>().join(", ")
 }
 
 /// "all games", or the game ids.

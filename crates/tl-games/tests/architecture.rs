@@ -3,8 +3,8 @@
 //!
 //! - shared crates never depend on a game crate,
 //! - a game crate never depends on another game crate,
-//! - apps reach games only through `tl-games` (`tl-dev`, the ACR probing
-//!   tool, is the one exception),
+//! - apps reach games only through `tl-games` (`tl-dev`, the developer
+//!   tool for ACR and LMU, is the one exception),
 //! - apps never depend on another app; shared code goes into a crate.
 
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ const SHARED_CRATES: &[&str] = &[
     "tl-live",
     "tl-widgets",
 ];
-/// Apps allowed to use a game crate directly (developer tools for that game).
+/// Apps allowed to use game crates directly (developer tools for the games).
 const GAME_TOOLS: &[&str] = &["tl-dev"];
 /// Registry crates: they list or wrap the games, so they may use game crates
 /// through `tl-games`.

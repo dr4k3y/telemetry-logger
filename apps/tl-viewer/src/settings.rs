@@ -377,7 +377,7 @@ impl SettingsWindow {
                 let running = self.trimmer.is_some();
                 if ui
                     .add_enabled(!running, egui::Button::new("Trim recordings..."))
-                    .on_hover_text(TRIM_HELP)
+                    .on_hover_text(trim_help())
                     .clicked()
                 {
                     self.confirm_trim = true;
@@ -627,7 +627,13 @@ fn game_folder_names() -> String {
     }
 }
 
-const TRIM_HELP: &str = "Remove unfinished runs from every recording in the game subfolders (ACR, LMU) of the folder and delete recordings without a finished run or complete lap.";
+/// Hover text of the trim button, naming the game subfolders.
+fn trim_help() -> String {
+    format!(
+        "Remove unfinished runs from every recording in the game subfolders ({}) of the folder and delete recordings without a finished run or complete lap.",
+        game_folder_names()
+    )
+}
 
 const DISCARD_HELP: &str = "When a recording ends, its unfinished runs are removed; a recording without a finished run is deleted. Applies after the current recording.";
 

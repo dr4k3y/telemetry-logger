@@ -66,13 +66,6 @@ pub fn paint_list(painter: &egui::Painter, origin: Pos2, scale: f32, list: &Disp
     }
 }
 
-/// Size on screen of `list` at `scale`.
-// used by the Overlays tab (T56) and the editor (T57)
-#[allow(dead_code)]
-pub fn list_size(list: &DisplayList, scale: f32) -> Vec2 {
-    Vec2::new(list.width as f32 * scale, list.height as f32 * scale)
-}
-
 /// Loads the Segoe UI fonts as the families `"segoe"` and `"segoe-bold"`.
 /// Does nothing when either file is missing. The default fonts stay in place.
 /// Call once at start-up, never per frame.
@@ -182,18 +175,6 @@ mod tests {
             text_anchor(rect, Align::Right),
             (Pos2::new(110.0, 40.0), Align2::RIGHT_CENTER)
         );
-    }
-
-    #[test]
-    fn list_size_scales_width_and_height() {
-        let list = DisplayList {
-            width: 200,
-            height: 50,
-            ops: Vec::new(),
-        };
-        assert_eq!(list_size(&list, 1.0), Vec2::new(200.0, 50.0));
-        assert_eq!(list_size(&list, 0.5), Vec2::new(100.0, 25.0));
-        assert_eq!(list_size(&DisplayList::default(), 2.0), Vec2::ZERO);
     }
 
     #[test]
