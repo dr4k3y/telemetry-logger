@@ -15,6 +15,7 @@ mod plots;
 mod settings;
 mod trim;
 mod update;
+mod widget_preview;
 
 #[cfg(test)]
 mod tests;
@@ -63,7 +64,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Telemetry viewer",
         options,
-        Box::new(move |cc| Ok(Box::new(Viewer::new(cc, paths)))),
+        Box::new(move |cc| {
+            widget_preview::install_segoe_fonts(&cc.egui_ctx);
+            Ok(Box::new(Viewer::new(cc, paths)))
+        }),
     )
 }
 
