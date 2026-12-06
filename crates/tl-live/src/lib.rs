@@ -20,4 +20,4 @@ pub use delta::{DeltaTracker, DeltaView, RefSource, SavedRef};
 pub use follower::{FollowEvent, LiveFollower};
 pub use reference::{RefLap, best_finished_run};
 pub use source::{Completed, LiveSource, LiveState, RunProgress};
-pub use values::{LiveValues, WidgetValues};
+pub use values::{LiveValues, TimingSnapshot, WidgetValues};

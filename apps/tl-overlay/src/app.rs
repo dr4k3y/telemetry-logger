@@ -18,7 +18,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use tl_analysis::Channel;
 use tl_capture::OutputConfig;
-use tl_live::{DeltaView, FollowEvent, LiveFollower, LiveSource, LiveValues, RefSource};
+use tl_live::{
+    DeltaView, FollowEvent, LiveFollower, LiveSource, LiveValues, RefSource, TimingSnapshot,
+};
 use tl_settings::Config;
 use tl_settings::applog::AppLog;
 use tl_settings::overlay_config::{
@@ -546,6 +548,15 @@ impl App {
             }
         }
         let live = !sample && driving && self.custom_hz(game).is_some();
+        if live {
+            let view = self.follower.tracker().view();
+            self.values.set_timing(TimingSnapshot {
+                delta: view.delta.map(|v| v as f32),
+                predicted: view.predicted.map(|v| v as f32),
+                run_time: self.follower.run_time().map(|v| v as f32),
+                reference: view.reference.map(|(t, _)| t as f32),
+            });
+        }
         if live && let Some(src) = self.follower.source_mut() {
             self.values.update(src);
         }

@@ -18,8 +18,7 @@
 //! # Missing data
 //!
 //! A value is `None` when its source is not resolved (unknown channel, a
-//! channel of another game, a timing value, which is not provided yet), when
-//! its page could not be read this tick, when it decodes to NaN, or when a
+//! channel of another game), when its page could not be read this tick, when it decodes to NaN, or when a
 //! formula gives no result. Values are never kept from an earlier tick: a
 //! failed read gives `None` straight away.
 //!
@@ -30,9 +29,16 @@
 //! gets one entry per successful update. A tick where the source has no value
 //! pushes `NaN`, so the time axis stays even: treat NaN as a gap. A failed
 //! update (no page could be read) pushes nothing.
+//!
+//! # Timing values
+//!
+//! [`Source::Timing`] sources need no page. The app hands the current numbers
+//! to [`LiveValues::set_timing`] before each [`LiveValues::update`]; timing
+//! leaves take them like any other leaf, so computed channels and history
+//! work with them. A widget that only uses timing values reads no page.
 
 use tl_analysis::{Channel, CommonChannel};
-use tl_widgets::{CompiledWidget, ElementKind, Expr, Source, Values, Widget};
+use tl_widgets::{CompiledWidget, ElementKind, Expr, Source, TimingValue, Values, Widget};
 
 use crate::source::LiveSource;
 
@@ -94,6 +100,32 @@ fn push_history(ring: &mut Option<Ring>, v: Option<f32>) {
     }
 }
 
+/// The timing numbers of the current run, in seconds. See
+/// [`LiveValues::set_timing`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TimingSnapshot {
+    /// Time lost (+) or gained (-) against the reference.
+    pub delta: Option<f32>,
+    /// Predicted time of the run.
+    pub predicted: Option<f32>,
+    /// Time of the current run so far.
+    pub run_time: Option<f32>,
+    /// Time of the reference.
+    pub reference: Option<f32>,
+}
+
+impl TimingSnapshot {
+    fn get(&self, t: TimingValue) -> Option<f32> {
+        let v = match t {
+            TimingValue::Delta => self.delta,
+            TimingValue::Predicted => self.predicted,
+            TimingValue::RunTime => self.run_time,
+            TimingValue::Reference => self.reference,
+        };
+        v.filter(|v| !v.is_nan())
+    }
+}
+
 struct PageBuf {
     name: String,
     buf: Vec<u8>,
@@ -129,6 +161,9 @@ pub struct LiveValues {
     pages: Vec<PageBuf>,
     leaves: Vec<Leaf>,
     widgets: Vec<WidgetState>,
+    timing: TimingSnapshot,
+    /// Some leaf is a timing source.
+    has_timing: bool,
 }
 
 impl LiveValues {
@@ -147,8 +182,9 @@ impl LiveValues {
     /// - `tick_hz` is the expected number of updates per second; it sets the
     ///   length of graph histories.
     ///
-    /// A [`Source::Channel`] of another game, an unknown channel name and a
-    /// [`Source::Timing`] resolve to nothing and always give `None`.
+    /// A [`Source::Channel`] of another game and an unknown channel name
+    /// resolve to nothing and always give `None`. A [`Source::Timing`] is
+    /// filled from [`LiveValues::set_timing`].
     pub fn set_needs(
         &mut self,
         game: &str,
@@ -165,6 +201,7 @@ impl LiveValues {
                 if self.leaves.iter().any(|l| l.source == source) {
                     continue;
                 }
+                self.has_timing |= matches!(source, Source::Timing(_));
                 let decode = self.resolve(&source, channels, common);
                 self.leaves.push(Leaf {
                     source,
@@ -222,7 +259,7 @@ impl LiveValues {
         let name = match source {
             Source::Common(c) => common(*c)?,
             Source::Channel { game, name } if *game == self.game => name.as_str(),
-            // Computed channels are not leaves; timing values come later.
+            // Computed channels are not leaves; timing values need no page.
             _ => return None,
         };
         let channel = channels.iter().find(|c| c.name == name)?;
@@ -246,6 +283,13 @@ impl LiveValues {
         self.pages.clear();
         self.leaves.clear();
         self.widgets.clear();
+        self.has_timing = false;
+    }
+
+    /// Sets the timing numbers the next [`LiveValues::update`] uses. Call it
+    /// before `update` each tick.
+    pub fn set_timing(&mut self, t: TimingSnapshot) {
+        self.timing = t;
     }
 
     /// Names of the raw pages [`LiveValues::update`] reads.
@@ -256,20 +300,24 @@ impl LiveValues {
     /// Reads every needed page once, decodes the leaf channels, evaluates the
     /// computed channels of each widget in order and pushes graph history.
     ///
-    /// Returns false when nothing could be read (no page is needed, or every
-    /// read failed). Then all values are `None` and no history is pushed.
-    /// When only some pages fail, the values that depend on them are `None`
-    /// and the rest are updated.
+    /// Returns false when there was nothing to update: no page is needed and
+    /// no timing source is used, or every page read failed and no timing
+    /// source is used. Then no history is pushed. Timing sources need no
+    /// page, so with one in use this always returns true. When some pages
+    /// fail, the values that depend on them are `None` and the rest are
+    /// updated.
     pub fn update(&mut self, src: &mut dyn LiveSource) -> bool {
         let mut any = false;
         for p in &mut self.pages {
             p.ok = src.read_page(&p.name, &mut p.buf);
             any |= p.ok;
         }
+        let any = any || self.has_timing;
 
         for leaf in &mut self.leaves {
-            leaf.value = match &leaf.decode {
-                Some((page, channel)) if any && self.pages[*page].ok => {
+            leaf.value = match (&leaf.source, &leaf.decode) {
+                (Source::Timing(t), _) => self.timing.get(*t),
+                (_, Some((page, channel))) if self.pages[*page].ok => {
                     let v = channel.value(&self.pages[*page].buf);
                     (!v.is_nan()).then_some(v)
                 }
@@ -279,16 +327,12 @@ impl LiveValues {
 
         for w in &mut self.widgets {
             for i in 0..w.computed.len() {
-                let value = if any {
-                    let (done, rest) = w.computed.split_at(i);
-                    let leaves = &self.leaves;
-                    rest[0].expr.eval(&|s: &Source| match s {
-                        Source::Computed(n) => done.iter().find(|c| &c.name == n)?.value,
-                        _ => leaves.iter().find(|l| &l.source == s)?.value,
-                    })
-                } else {
-                    None
-                };
+                let (done, rest) = w.computed.split_at(i);
+                let leaves = &self.leaves;
+                let value = rest[0].expr.eval(&|s: &Source| match s {
+                    Source::Computed(n) => done.iter().find(|c| &c.name == n)?.value,
+                    _ => leaves.iter().find(|l| &l.source == s)?.value,
+                });
                 w.computed[i].value = value;
             }
         }
@@ -546,6 +590,68 @@ mod tests {
     }
 
     #[test]
+    fn timing_only_widget_reads_no_page() {
+        use tl_widgets::TimingValue as T;
+        let timing = |t| Source::Timing(t);
+        let w = widget(
+            1,
+            &[("sum", "run_time + delta")],
+            vec![
+                value(timing(T::Delta)),
+                value(timing(T::Reference)),
+                value(comp("sum")),
+                graph(timing(T::RunTime), 0.2),
+            ],
+        );
+        let mut v = needs(&[w], 20.0);
+        assert_eq!(v.needed_pages().count(), 0);
+        let mut src = Fake::new();
+        // Nothing set yet: values are missing but the update still runs.
+        assert!(v.update(&mut src));
+        assert_eq!(v.get(&timing(T::Delta)), None);
+        for i in 0..6 {
+            v.set_timing(TimingSnapshot {
+                delta: Some(-0.5),
+                predicted: None,
+                run_time: Some(10.0 + i as f32),
+                reference: Some(120.0),
+            });
+            assert!(v.update(&mut src));
+        }
+        assert_eq!(src.reads("a") + src.reads("b"), 0);
+        assert_eq!(v.get(&timing(T::Delta)), Some(-0.5));
+        assert_eq!(v.get(&timing(T::Reference)), Some(120.0));
+        assert_eq!(v.get(&timing(T::Predicted)), None);
+        assert_eq!(v.for_widget(1).get(&comp("sum")), Some(14.5));
+        // History: 0.2 s at 20 Hz keeps 4 values; the first update pushed NaN.
+        let h = v.history(&timing(T::RunTime));
+        assert_eq!(h, [12.0, 13.0, 14.0, 15.0]);
+    }
+
+    #[test]
+    fn timing_with_failing_page_still_updates() {
+        use tl_widgets::TimingValue as T;
+        let w = widget(
+            1,
+            &[],
+            vec![
+                value(com(CommonChannel::Throttle)),
+                value(Source::Timing(T::Delta)),
+            ],
+        );
+        let mut v = needs(&[w], 20.0);
+        let mut src = Fake::new();
+        src.failing.push("a");
+        v.set_timing(TimingSnapshot {
+            delta: Some(1.0),
+            ..TimingSnapshot::default()
+        });
+        assert!(v.update(&mut src));
+        assert_eq!(v.get(&com(CommonChannel::Throttle)), None);
+        assert_eq!(v.get(&Source::Timing(T::Delta)), Some(1.0));
+    }
+
+    #[test]
     fn reads_only_the_needed_pages() {
         let w = widget(
             1,
@@ -603,6 +709,7 @@ mod tests {
         assert_eq!(v.get(&own), Some(7000.0));
         assert_eq!(v.get(&other), None);
         assert_eq!(v.get(&unknown), None);
+        // No timing numbers were set.
         assert_eq!(v.get(&Source::Timing(tl_widgets::TimingValue::Delta)), None);
         assert_eq!(v.get(&com(CommonChannel::Fuel)), None);
         assert_eq!(src.reads("a"), 0);

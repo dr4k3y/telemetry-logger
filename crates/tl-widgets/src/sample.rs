@@ -36,6 +36,10 @@ const STEERING_S: f64 = 4.0;
 /// Period of the slow sines of game channels and timing values.
 const SLOW_S: f64 = 10.0;
 const DELTA_S: f64 = 8.0;
+/// Seconds of the sample reference time.
+const REFERENCE_S: f64 = 120.0;
+/// The sample run time restarts after this many seconds.
+const RUN_S: f64 = 100.0;
 
 /// Past values of one graph source, oldest first.
 struct History {
@@ -163,10 +167,19 @@ fn sample(s: &Source, t: f64) -> Option<f32> {
         Source::Common(c) => common(*c, t),
         Source::Channel { name, .. } => slow(t, phase_of(name)),
         Source::Computed(_) => return None,
-        Source::Timing(TimingValue::Delta) => (0.5 * (TAU * t / DELTA_S).sin()) as f32,
-        Source::Timing(other) => slow(t, phase_of(other.key())),
+        Source::Timing(timing) => match timing {
+            TimingValue::Delta => sample_delta(t),
+            TimingValue::Predicted => (REFERENCE_S + f64::from(sample_delta(t))) as f32,
+            TimingValue::RunTime => t.rem_euclid(RUN_S) as f32,
+            TimingValue::Reference => REFERENCE_S as f32,
+        },
     };
     v.is_finite().then_some(v)
+}
+
+/// Sample delta, within plus and minus half a second.
+fn sample_delta(t: f64) -> f32 {
+    (0.5 * (TAU * t / DELTA_S).sin()) as f32
 }
 
 fn common(c: CommonChannel, t: f64) -> f32 {
@@ -278,6 +291,10 @@ mod tests {
             assert!((-0.5..=0.5).contains(&d), "{d}");
             let r = v.get(&Source::Timing(TimingValue::RunTime)).unwrap();
             assert!((0.0..=100.0).contains(&r), "{r}");
+            let reference = v.get(&Source::Timing(TimingValue::Reference)).unwrap();
+            assert_eq!(reference, 120.0);
+            let p = v.get(&Source::Timing(TimingValue::Predicted)).unwrap();
+            assert!((p - reference - d).abs() < 1e-3, "{p}");
             gears.push(get(CommonChannel::Gear) as u8);
         }
         // Every gear comes up; the values move.

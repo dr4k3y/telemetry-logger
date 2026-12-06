@@ -34,6 +34,8 @@ pub struct LiveFollower {
     next_alive: f64,
     session: Option<u64>,
     driving: bool,
+    /// Time of the current run from the last poll.
+    run_time: Option<f64>,
     tracker: DeltaTracker,
 }
 
@@ -48,6 +50,7 @@ impl LiveFollower {
             next_alive: 0.0,
             session: None,
             driving: false,
+            run_time: None,
             tracker: DeltaTracker::new(),
         }
     }
@@ -56,6 +59,7 @@ impl LiveFollower {
     pub fn poll(&mut self, now: f64, mut event: impl FnMut(FollowEvent)) {
         let Some(i) = self.active else {
             self.driving = false;
+            self.run_time = None;
             if now < self.next_attach {
                 return;
             }
@@ -80,6 +84,7 @@ impl LiveFollower {
                 source.detach();
                 self.active = None;
                 self.driving = false;
+                self.run_time = None;
                 return;
             }
         }
@@ -112,6 +117,7 @@ impl LiveFollower {
                 new_best: v.new_best,
             });
         }
+        self.run_time = state.run.and_then(|p| p.time);
         if let Some(p) = state.run {
             self.tracker.update(&p);
         }
@@ -137,6 +143,12 @@ impl LiveFollower {
     /// The player is driving in the followed game.
     pub fn driving(&self) -> bool {
         self.driving
+    }
+
+    /// Time of the current run in seconds, from the last poll. `None` when
+    /// no game is followed or the game gave no run time.
+    pub fn run_time(&self) -> Option<f64> {
+        self.run_time
     }
 
     pub fn tracker(&self) -> &DeltaTracker {
