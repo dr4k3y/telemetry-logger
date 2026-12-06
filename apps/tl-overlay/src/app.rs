@@ -1,10 +1,13 @@
-//! The overlay's message loop: polls the running game, keeps the delta and
-//! shows it in a click-through window.
+//! The overlay's message loop: polls the running game, keeps the delta,
+//! reads the values custom widgets need and shows every widget in its own
+//! click-through window ([`Slot`]).
 //!
 //! The thread sleeps in `GetMessageW` between ticks of a thread timer: every
-//! 2 s while no game runs, every 250 ms in menus and pauses and every 50 ms
-//! (20 Hz) while driving. The window is redrawn only when what it shows
-//! changes, and new values at most 10 times per second.
+//! 2 s while no game runs, every 250 ms in menus and pauses, and while
+//! driving at the rate of the fastest shown widget (the delta: 50 ms, a
+//! custom widget: its redraw rate, at most 30 Hz). A window is redrawn only
+//! when what it shows changes, and new values at most at its redraw rate
+//! (the delta: 10 times per second).
 
 use std::ops::ControlFlow;
 use std::path::PathBuf;
@@ -13,34 +16,42 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use tl_analysis::Channel;
 use tl_capture::OutputConfig;
-use tl_live::{DeltaView, FollowEvent, LiveFollower, LiveSource, RefSource};
+use tl_live::{DeltaView, FollowEvent, LiveFollower, LiveSource, LiveValues, RefSource};
 use tl_settings::Config;
 use tl_settings::applog::AppLog;
-use tl_settings::overlay_config::{DeltaOverlay, ReferenceMode, fractions, place};
+use tl_settings::overlay_config::{
+    CustomWidgetConfig, DeltaOverlay, Placement, ReferenceMode, WidgetId, fractions, place,
+    save_widget_placement, unit_px,
+};
+use tl_widgets::{CompiledWidget, SampleValues, Values, Widget, build_into};
 use tl_win::ProcessWatch;
-use tl_win::overlay::{Canvas, Monitor, OverlayWindow, WindowEvent, monitors};
+use tl_win::overlay::{Monitor, WindowEvent, monitors};
 use tl_win::ui::{LoopEvent, NamedEvent, ThreadTimer, Waker, run_message_loop};
 
 use crate::reference::{Loader, Request};
-use crate::widgets::{
-    self,
-    delta::{self, DeltaFrame},
-};
+use crate::slots::{Slot, reconcile};
+use crate::widgets::delta;
 
 const IDLE_MS: u32 = 2000;
 const MENU_MS: u32 = 250;
+/// Tick while driving with the delta shown.
 const DRIVING_MS: u32 = 50;
 const EDIT_MS: u32 = 100;
+/// Fastest tick for custom widgets while driving.
+const MAX_WIDGET_HZ: u8 = 30;
 /// How long the sample values are shown after "test overlay".
 const PREVIEW: Duration = Duration::from_secs(10);
-/// How often the window is put on top again while shown.
+/// How often the windows are put on top again while shown.
 const TOPMOST_EVERY_S: f64 = 2.0;
 /// Scale step of Ctrl + mouse wheel in edit mode.
 const SCALE_STEP: f32 = 0.1;
-/// Values are redrawn at most this often (10 Hz); a change of what is shown
-/// (appearing, the result at the finish, edit mode) is drawn at once.
-const REDRAW_EVERY_S: f64 = 0.1;
+/// The delta's values are redrawn at most this often (10 Hz); a change of
+/// size or position (appearing, edit mode) is drawn at once.
+const DELTA_REDRAW_EVERY_S: f64 = 0.1;
+/// Shift lights blink: the phase flips this often (4 times per second).
+const PHASE_S: f64 = 0.25;
 /// How often the monitor list (positions, DPI) is read again.
 const MONITORS_EVERY_S: f64 = 2.0;
 /// Used when the system reports no monitor.
@@ -83,6 +94,35 @@ impl Flags {
     }
 }
 
+/// An enabled custom widget with its checked formulas.
+struct Custom {
+    cfg: CustomWidgetConfig,
+    compiled: CompiledWidget,
+    /// Values for edit mode and the preview.
+    sample: SampleValues,
+}
+
+impl Custom {
+    fn new(cfg: CustomWidgetConfig, log: &mut AppLog) -> Self {
+        let (compiled, errors) = cfg.widget.compile();
+        for e in errors {
+            log.line(&format!(
+                "widget '{}': computed channel {e} (left out)",
+                cfg.widget.name
+            ));
+        }
+        Self {
+            sample: SampleValues::new(&cfg.widget),
+            compiled,
+            cfg,
+        }
+    }
+
+    fn widget(&self) -> &Widget {
+        &self.cfg.widget
+    }
+}
+
 pub struct App {
     opts: Options,
     log: AppLog,
@@ -90,17 +130,22 @@ pub struct App {
     parent: Option<ProcessWatch>,
     epoch: Instant,
 
-    cfg: DeltaOverlay,
+    delta: DeltaOverlay,
+    /// Enabled custom widgets, in settings order.
+    custom: Vec<Custom>,
     output: OutputConfig,
 
     follower: LiveFollower,
     loader: Loader,
+    /// Values of the custom widgets of the running game.
+    values: LiveValues,
+    /// The game `values` was set up for; `None`: set up again.
+    needs_for: Option<&'static str>,
+    /// `live_channels` per game, read once.
+    channels: Vec<(&'static str, Vec<Channel>)>,
 
-    window: OverlayWindow,
-    canvas: Option<Canvas>,
-    shown: Option<(DeltaFrame, i32, i32)>,
-    /// When the window was last drawn.
-    drawn_at: f64,
+    /// One window per widget: the delta first, then the custom widgets.
+    slots: Vec<Slot>,
     monitors: Vec<Monitor>,
     next_monitors: f64,
     next_topmost: f64,
@@ -144,17 +189,19 @@ pub fn run(opts: Options) -> Result<()> {
         log,
         flags,
         epoch: Instant::now(),
-        cfg: DeltaOverlay::default(),
+        delta: DeltaOverlay::default(),
+        custom: Vec::new(),
         output: OutputConfig::default(),
         follower: LiveFollower::new(sources, f64::from(IDLE_MS) / 1000.0),
         loader: {
             let waker = waker.clone();
             Loader::start(move || waker.wake())?
         },
-        window: OverlayWindow::new("Telemetry overlay")?,
-        canvas: None,
-        shown: None,
-        drawn_at: f64::MIN,
+        values: LiveValues::new(),
+        needs_for: None,
+        channels: Vec::new(),
+        // The delta's window always exists.
+        slots: vec![Slot::new(WidgetId::Delta, DELTA_REDRAW_EVERY_S)?],
         monitors: Vec::new(),
         next_monitors: 0.0,
         next_topmost: 0.0,
@@ -176,6 +223,11 @@ impl App {
         self.epoch.elapsed().as_secs_f64()
     }
 
+    /// Edit mode or preview: widgets show sample values.
+    fn sample_mode(&self) -> bool {
+        self.edit || self.preview_until.is_some()
+    }
+
     /// Handle everything that may have happened, then wait for the next tick.
     fn tick(&mut self) -> ControlFlow<()> {
         if Flags::take(&self.flags.quit) || self.parent.as_ref().is_some_and(|p| p.has_exited()) {
@@ -193,8 +245,13 @@ impl App {
         if Flags::take(&self.flags.edit_end) {
             self.set_edit(false);
         }
-        for e in self.window.take_events() {
-            self.on_window_event(e);
+        // Each window keeps its own events.
+        let mut events = Vec::new();
+        for s in &self.slots {
+            events.extend(s.window.take_events().into_iter().map(|e| (s.id, e)));
+        }
+        for (id, e) in events {
+            self.on_window_event(id, e);
         }
         if let Some(loaded) = self.loader.try_recv() {
             self.log.line(&loaded.note);
@@ -216,22 +273,58 @@ impl App {
     fn reload_settings(&mut self) {
         match Config::load(&self.opts.config) {
             Ok(c) => {
-                self.cfg = c.overlays.delta.clamped();
+                let overlays = c.overlays.clamped();
+                self.delta = overlays.delta;
+                let log = &mut self.log;
+                self.custom = overlays
+                    .widgets
+                    .into_iter()
+                    .filter(|w| w.widget.enabled)
+                    .map(|cfg| Custom::new(cfg, log))
+                    .collect();
                 self.output = c.output_config();
             }
             Err(e) => self.log.line(&format!("cannot read the settings: {e:#}")),
         }
+        // The widgets may have changed: work out their needs again.
+        self.needs_for = None;
+        let wanted: Vec<WidgetId> = std::iter::once(WidgetId::Delta)
+            .chain(self.custom.iter().map(|c| WidgetId::Custom(c.widget().id)))
+            .collect();
+        let (log, edit) = (&mut self.log, self.edit);
+        reconcile(
+            &mut self.slots,
+            &wanted,
+            |s: &Slot| s.id,
+            |id| match Slot::new(id, DELTA_REDRAW_EVERY_S) {
+                Ok(mut s) => {
+                    s.window.set_interactive(edit);
+                    Some(s)
+                }
+                Err(e) => {
+                    log.line(&format!("cannot create an overlay window: {e}"));
+                    None
+                }
+            },
+        );
+        for slot in &mut self.slots {
+            if let WidgetId::Custom(n) = slot.id
+                && let Some(c) = self.custom.iter().find(|c| c.widget().id == n)
+            {
+                slot.redraw_every_s = 1.0 / f64::from(c.widget().redraw_hz.max(1));
+            }
+            slot.invalidate();
+        }
         // A changed file is read again: it may be a new recording.
         self.loader.reload();
         self.request_reference();
-        self.shown = None;
     }
 
     /// Ask for the saved reference the settings and the session call for.
     fn request_reference(&mut self) {
-        let req = match self.cfg.reference {
+        let req = match self.delta.reference {
             ReferenceMode::Session => Request::None,
-            ReferenceMode::File => match &self.cfg.reference_file {
+            ReferenceMode::File => match &self.delta.reference_file {
                 Some(p) => Request::File(p.clone()),
                 None => Request::None,
             },
@@ -280,19 +373,37 @@ impl App {
 
     fn set_edit(&mut self, on: bool) {
         self.edit = on;
-        self.window.set_interactive(on);
-        self.shown = None;
+        for s in &mut self.slots {
+            s.window.set_interactive(on);
+            s.invalidate();
+        }
         self.log
             .line(if on { "edit mode on" } else { "edit mode off" });
     }
 
-    fn on_window_event(&mut self, e: WindowEvent) {
+    /// Placement of the widget with this id, if it is shown.
+    fn placement_mut(&mut self, id: WidgetId) -> Option<&mut Placement> {
+        match id {
+            WidgetId::Delta => Some(&mut self.delta.placement),
+            WidgetId::Custom(n) => self
+                .custom
+                .iter_mut()
+                .find(|c| c.widget().id == n)
+                .map(|c| &mut c.cfg.placement),
+        }
+    }
+
+    fn on_window_event(&mut self, id: WidgetId, e: WindowEvent) {
         match e {
             WindowEvent::Moved { x, y } => {
-                let Some((frame, ..)) = &self.shown else {
+                let Some(size) = self
+                    .slots
+                    .iter()
+                    .find(|s| s.id == id)
+                    .and_then(Slot::shown_size)
+                else {
                     return;
                 };
-                let size = (frame.width, frame.height);
                 let all = monitors();
                 self.monitors.clone_from(&all);
                 let centre = (x + size.0 / 2, y + size.1 / 2);
@@ -302,29 +413,36 @@ impl App {
                     .unwrap_or(0);
                 let Some(m) = all.get(index) else { return };
                 let (fx, fy) = fractions(area(m), size, (x, y));
-                self.cfg.placement.monitor = index;
-                self.cfg.placement.x = fx;
-                self.cfg.placement.y = fy;
-                self.save_placement();
+                let Some(p) = self.placement_mut(id) else {
+                    return;
+                };
+                p.monitor = index;
+                p.x = fx;
+                p.y = fy;
+                self.save_placement(id);
             }
             WindowEvent::Scale(step) => {
-                self.cfg.placement.scale = (self.cfg.placement.scale + step as f32 * SCALE_STEP)
-                    .clamp(
-                        *tl_settings::overlay_config::SCALE_RANGE.start(),
-                        *tl_settings::overlay_config::SCALE_RANGE.end(),
-                    );
-                self.save_placement();
+                let Some(p) = self.placement_mut(id) else {
+                    return;
+                };
+                p.scale = (p.scale + step as f32 * SCALE_STEP).clamp(
+                    *tl_settings::overlay_config::SCALE_RANGE.start(),
+                    *tl_settings::overlay_config::SCALE_RANGE.end(),
+                );
+                self.save_placement(id);
             }
             WindowEvent::Done => self.set_edit(false),
         }
-        self.shown = None;
+        if let Some(s) = self.slots.iter_mut().find(|s| s.id == id) {
+            s.invalidate();
+        }
     }
 
-    fn save_placement(&mut self) {
-        match tl_settings::overlay_config::save_delta_placement(
-            &self.opts.config,
-            self.cfg.placement,
-        ) {
+    fn save_placement(&mut self, id: WidgetId) {
+        let Some(placement) = self.placement_mut(id).map(|p| *p) else {
+            return;
+        };
+        match save_widget_placement(&self.opts.config, id, placement) {
             Ok(()) => {
                 // The logger reloads too, and starts the overlay if this one
                 // was only started for placing it.
@@ -336,96 +454,173 @@ impl App {
         }
     }
 
-    /// What to show now, if anything.
-    fn view(&self) -> Option<DeltaView> {
-        if self.edit || self.preview_until.is_some() {
+    /// What the delta shows now, if anything.
+    fn delta_view(&self) -> Option<DeltaView> {
+        if self.sample_mode() {
             return Some(sample_view());
         }
-        (self.cfg.enabled && self.follower.is_active() && self.follower.driving())
+        (self.delta.enabled && self.follower.is_active() && self.follower.driving())
             .then(|| *self.follower.tracker().view())
     }
 
-    fn render(&mut self) {
-        let Some(view) = self.view() else {
-            self.window.hide();
-            self.shown = None;
+    /// The fastest redraw rate of the custom widgets shown for `game`.
+    fn custom_hz(&self, game: Option<&str>) -> Option<u8> {
+        let game = game?;
+        self.custom
+            .iter()
+            .filter(|c| c.widget().shows_for(game))
+            .map(|c| c.widget().redraw_hz)
+            .max()
+    }
+
+    /// Set up `values` for the custom widgets of `game`, unless already done.
+    fn ensure_needs(&mut self, game: &'static str) {
+        if self.needs_for == Some(game) {
+            return;
+        }
+        self.needs_for = Some(game);
+        let shown: Vec<(&Widget, &CompiledWidget)> = self
+            .custom
+            .iter()
+            .filter(|c| c.widget().shows_for(game))
+            .map(|c| (c.widget(), &c.compiled))
+            .collect();
+        let Some(g) = tl_games::get(game).filter(|_| !shown.is_empty()) else {
+            self.values.clear();
             return;
         };
+        let i = match self.channels.iter().position(|(id, _)| *id == game) {
+            Some(i) => i,
+            None => {
+                self.channels.push((game, g.decoder.live_channels()));
+                self.channels.len() - 1
+            }
+        };
+        let ms = driving_ms(
+            self.delta.enabled,
+            shown.iter().map(|(w, _)| w.redraw_hz).max(),
+        )
+        .unwrap_or(DRIVING_MS);
+        self.values.set_needs(
+            game,
+            &self.channels[i].1,
+            &|c| g.decoder.common_channel(c),
+            &shown,
+            1000.0 / ms as f32,
+        );
+        let pages: Vec<&str> = self.values.needed_pages().collect();
+        self.log.line(&format!(
+            "{} widget(s) for {game}, reading page(s): {}",
+            shown.len(),
+            if pages.is_empty() {
+                "none".to_string()
+            } else {
+                pages.join(", ")
+            }
+        ));
+    }
+
+    fn render(&mut self) {
         let now = self.now();
         if now >= self.next_monitors {
             self.next_monitors = now + MONITORS_EVERY_S;
             self.monitors = monitors();
         }
-        let monitor = self
-            .monitors
-            .get(self.cfg.placement.monitor)
-            .or_else(|| self.monitors.first())
-            .copied()
-            .unwrap_or(FALLBACK_MONITOR);
-        let unit = self.cfg.unit_px(monitor.dpi);
-        let frame = delta::frame(&view, &self.cfg, unit, self.edit);
-        let (x, y) = place(
-            area(&monitor),
-            (frame.width, frame.height),
-            self.cfg.placement.x,
-            self.cfg.placement.y,
-        );
-        let same_place = |f: &DeltaFrame, sx: i32, sy: i32| {
-            (sx, sy) == (x, y) && f.width == frame.width && f.height == frame.height
-        };
-        let unchanged = match &self.shown {
-            Some((f, sx, sy)) if *f == frame && (*sx, *sy) == (x, y) => true,
-            // Only the values moved on: not more often than REDRAW_EVERY_S.
-            Some((f, sx, sy)) if same_place(f, *sx, *sy) && f.edit == frame.edit => {
-                now - self.drawn_at < REDRAW_EVERY_S
+        let sample = self.sample_mode();
+        let game = self.follower.game();
+        let driving = self.follower.is_active() && self.follower.driving();
+
+        // Custom widgets: sample values, or the game's (read only while one
+        // is shown).
+        if sample {
+            for c in &mut self.custom {
+                c.sample.set_time(now);
             }
-            _ => false,
-        };
-        if unchanged {
-            self.keep_on_top();
-            return;
         }
-        let fits = self
-            .canvas
-            .as_ref()
-            .is_some_and(|c| (c.width(), c.height()) == (frame.width, frame.height));
-        if !fits {
-            match Canvas::new(frame.width, frame.height) {
-                Ok(c) => self.canvas = Some(c),
-                Err(e) => {
-                    self.log.line(&format!("cannot draw: {e}"));
-                    return;
+        match game {
+            Some(g) => self.ensure_needs(g),
+            None => {
+                if self.needs_for.take().is_some() {
+                    self.values.clear();
                 }
             }
         }
-        let Some(canvas) = self.canvas.as_mut() else {
-            return;
-        };
-        widgets::paint_list(&delta::display_list(&frame), canvas);
-        canvas.finish(
-            self.cfg.opacity.max(if self.edit { 0.9 } else { 0.0 }),
-            delta::corner_px(&frame),
-        );
-        self.window.present(canvas, x, y);
-        self.shown = Some((frame, x, y));
-        self.drawn_at = now;
-        self.keep_on_top();
-    }
+        let live = !sample && driving && self.custom_hz(game).is_some();
+        if live && let Some(src) = self.follower.source_mut() {
+            self.values.update(src);
+        }
 
-    fn keep_on_top(&mut self) {
-        let now = self.now();
+        let phase = (now / PHASE_S).floor() as i64 % 2 == 0;
+        let delta_view = self.delta_view();
+        let edit_opacity = if self.edit { 0.9 } else { 0.0 };
+        for slot in &mut self.slots {
+            // Build `slot.next`; then where and how to show it.
+            let (placement, opacity, radius) = match slot.id {
+                WidgetId::Delta => {
+                    let Some(view) = &delta_view else {
+                        slot.hide();
+                        continue;
+                    };
+                    let m = monitor_at(&self.monitors, self.delta.placement.monitor);
+                    let unit = self.delta.unit_px(m.dpi);
+                    let frame = delta::frame(view, &self.delta, unit, self.edit);
+                    delta::display_list_into(&frame, &mut slot.next);
+                    (
+                        self.delta.placement,
+                        self.delta.opacity.max(edit_opacity),
+                        delta::corner_px(&frame),
+                    )
+                }
+                WidgetId::Custom(n) => {
+                    let Some(c) = self.custom.iter().find(|c| c.widget().id == n) else {
+                        slot.hide();
+                        continue;
+                    };
+                    let shown =
+                        sample || (driving && game.is_some_and(|g| c.widget().shows_for(g)));
+                    if !shown {
+                        slot.hide();
+                        continue;
+                    }
+                    let m = monitor_at(&self.monitors, c.cfg.placement.monitor);
+                    let unit = unit_px(c.cfg.placement.scale, m.dpi);
+                    let live_values = self.values.for_widget(n);
+                    let v: &dyn Values = if sample { &c.sample } else { &live_values };
+                    build_into(c.widget(), v, unit, self.edit, phase, &mut slot.next);
+                    (
+                        c.cfg.placement,
+                        c.cfg.opacity.max(edit_opacity),
+                        (c.widget().radius * unit).round() as i32,
+                    )
+                }
+            };
+            let m = monitor_at(&self.monitors, placement.monitor);
+            let pos = place(
+                area(&m),
+                (slot.next.width, slot.next.height),
+                placement.x,
+                placement.y,
+            );
+            if let Err(e) = slot.present(pos, now, opacity, radius) {
+                self.log.line(&format!("cannot draw: {e}"));
+            }
+        }
+
         if now >= self.next_topmost {
             self.next_topmost = now + TOPMOST_EVERY_S;
-            self.window.reassert_topmost();
+            for s in &self.slots {
+                s.window.reassert_topmost();
+            }
         }
     }
 
     /// Set the timer for the next tick.
     fn schedule(&mut self) {
         let ms = tick_ms(
-            self.edit || self.preview_until.is_some(),
+            self.sample_mode(),
             self.follower.driving(),
-            self.cfg.enabled,
+            self.delta.enabled,
+            self.custom_hz(self.follower.game()),
             self.follower.is_active(),
         );
         if self.timer.as_ref().is_some_and(|(p, _)| *p == ms) {
@@ -439,18 +634,45 @@ impl App {
     }
 }
 
-/// Tick interval of the message loop: edit mode and preview, then driving,
-/// then menus and pauses while a game runs, else idle.
-fn tick_ms(edit_or_preview: bool, driving: bool, enabled: bool, active: bool) -> u32 {
-    if edit_or_preview {
-        EDIT_MS
-    } else if driving && enabled {
-        DRIVING_MS
-    } else if active {
-        MENU_MS
-    } else {
-        IDLE_MS
+/// Tick interval while driving: the delta needs [`DRIVING_MS`], custom
+/// widgets their fastest redraw rate `custom_hz` (at most
+/// [`MAX_WIDGET_HZ`]); the faster of the two. `None` when nothing is shown.
+fn driving_ms(delta_enabled: bool, custom_hz: Option<u8>) -> Option<u32> {
+    let delta = delta_enabled.then_some(DRIVING_MS);
+    let custom = custom_hz.map(|hz| 1000 / u32::from(hz.clamp(1, MAX_WIDGET_HZ)));
+    match (delta, custom) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
     }
+}
+
+/// Tick interval of the message loop: edit mode and preview, then driving
+/// with a widget shown (see [`driving_ms`]), then menus and pauses while a
+/// game runs, else idle. `custom_hz` is the fastest redraw rate of the
+/// enabled custom widgets shown for the running game.
+fn tick_ms(
+    edit_or_preview: bool,
+    driving: bool,
+    delta_enabled: bool,
+    custom_hz: Option<u8>,
+    active: bool,
+) -> u32 {
+    if edit_or_preview {
+        return EDIT_MS;
+    }
+    match driving_ms(delta_enabled, custom_hz) {
+        Some(ms) if driving => ms,
+        _ if active => MENU_MS,
+        _ => IDLE_MS,
+    }
+}
+
+/// The monitor with this index, else the first, else a fallback.
+fn monitor_at(all: &[Monitor], index: usize) -> Monitor {
+    all.get(index)
+        .or_else(|| all.first())
+        .copied()
+        .unwrap_or(FALLBACK_MONITOR)
 }
 
 fn area(m: &Monitor) -> tl_settings::overlay_config::Area {
@@ -475,12 +697,41 @@ mod tests {
     #[test]
     fn tick_interval_follows_the_state() {
         // Edit mode or preview wins over everything.
-        assert_eq!(tick_ms(true, true, true, true), EDIT_MS);
-        // Driving with the overlay enabled: the fast tick.
-        assert_eq!(tick_ms(false, true, true, true), DRIVING_MS);
-        // Driving but disabled: menu rate while a game runs.
-        assert_eq!(tick_ms(false, true, false, true), MENU_MS);
+        assert_eq!(tick_ms(true, true, true, Some(30), true), EDIT_MS);
+        assert_eq!(tick_ms(true, false, false, None, false), EDIT_MS);
+        // Driving with the delta only: the delta's tick.
+        assert_eq!(tick_ms(false, true, true, None, true), DRIVING_MS);
+        // Custom widgets only: their fastest rate.
+        assert_eq!(tick_ms(false, true, false, Some(10), true), 100);
+        assert_eq!(tick_ms(false, true, false, Some(30), true), 33);
+        // At most 30 Hz.
+        assert_eq!(tick_ms(false, true, false, Some(60), true), 33);
+        // Both: the faster one.
+        assert_eq!(tick_ms(false, true, true, Some(10), true), DRIVING_MS);
+        assert_eq!(tick_ms(false, true, true, Some(25), true), 40);
+        // Driving but nothing shown: menu rate while a game runs.
+        assert_eq!(tick_ms(false, true, false, None, true), MENU_MS);
+        // Menus and pauses.
+        assert_eq!(tick_ms(false, false, true, Some(30), true), MENU_MS);
         // No game: idle.
-        assert_eq!(tick_ms(false, false, true, false), IDLE_MS);
+        assert_eq!(tick_ms(false, false, true, Some(30), false), IDLE_MS);
+    }
+
+    #[test]
+    fn monitor_falls_back() {
+        let m = |left| Monitor {
+            rect: tl_win::overlay::Rect {
+                left,
+                top: 0,
+                right: left + 100,
+                bottom: 100,
+            },
+            dpi: 96,
+            primary: left == 0,
+        };
+        let all = [m(0), m(100)];
+        assert_eq!(monitor_at(&all, 1), all[1]);
+        assert_eq!(monitor_at(&all, 7), all[0]);
+        assert_eq!(monitor_at(&[], 0), FALLBACK_MONITOR);
     }
 }

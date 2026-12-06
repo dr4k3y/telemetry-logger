@@ -39,12 +39,31 @@ const GRID_AT: [f32; 3] = [0.25, 0.5, 0.75];
 /// invalid `unit` or a widget without area gives an empty list of size 0.
 pub fn build(w: &Widget, v: &dyn Values, unit: f32, edit: bool, phase: bool) -> DisplayList {
     let mut list = DisplayList::default();
+    build_into(w, v, unit, edit, phase, &mut list);
+    list
+}
+
+/// [`build`] into `out`, replacing what it held. The allocation of
+/// `out.ops` is reused, so a caller that keeps its lists does not allocate
+/// the op list per frame (texts and graph points still do).
+pub fn build_into(
+    w: &Widget,
+    v: &dyn Values,
+    unit: f32,
+    edit: bool,
+    phase: bool,
+    out: &mut DisplayList,
+) {
+    let list = out;
+    list.width = 0;
+    list.height = 0;
+    list.ops.clear();
     if !(unit.is_finite() && unit > 0.0) {
-        return list;
+        return;
     }
     let (width, height) = (snap(w.size.w * unit), snap(w.size.h * unit));
     if width <= 0.0 || height <= 0.0 {
-        return list;
+        return;
     }
     list.width = width as i32;
     list.height = height as i32;
@@ -78,7 +97,6 @@ pub fn build(w: &Widget, v: &dyn Values, unit: f32, edit: bool, phase: bool) -> 
             });
         }
     }
-    list
 }
 
 /// The ops of one element.

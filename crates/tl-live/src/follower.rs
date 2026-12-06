@@ -122,6 +122,13 @@ impl LiveFollower {
         self.active.map(|i| self.sources[i].game_id())
     }
 
+    /// The source of the followed game, for reading its raw pages
+    /// ([`crate::LiveValues::update`]). `None` while no game is followed.
+    pub fn source_mut(&mut self) -> Option<&mut dyn LiveSource> {
+        let i = self.active?;
+        Some(self.sources[i].as_mut())
+    }
+
     /// A game is being followed.
     pub fn is_active(&self) -> bool {
         self.active.is_some()
@@ -217,6 +224,7 @@ mod tests {
     fn no_attach_before_the_next_attempt() {
         let (mut f, script) = setup();
         assert!(events(&mut f, 0.0).is_empty(), "not running yet");
+        assert!(f.source_mut().is_none());
         script.lock().unwrap().running = true;
         assert!(events(&mut f, 1.9).is_empty(), "throttled");
         assert!(!f.is_active());
@@ -226,6 +234,7 @@ mod tests {
         );
         assert!(f.is_active());
         assert_eq!(f.game(), Some("acr"));
+        assert_eq!(f.source_mut().map(|s| s.game_id()), Some("acr"));
     }
 
     #[test]

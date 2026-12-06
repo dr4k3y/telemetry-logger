@@ -599,3 +599,20 @@ fn bad_input_does_not_panic() {
         build(&w, &nan_values, 1.0, false, false)
     );
 }
+
+#[test]
+fn build_into_replaces_the_list_and_keeps_its_allocation() {
+    let w = widget(urect(0.0, 0.0, 100.0, 40.0), lights_kind(Some(max_rpm())));
+    let v = TestValues::default()
+        .with(&rpm(), 7000.0)
+        .with(&max_rpm(), 8000.0);
+    let mut out = build(&w, &v, 2.0, true, false);
+    let capacity = out.ops.capacity();
+    let ptr = out.ops.as_ptr();
+    build_into(&w, &v, 1.0, false, false, &mut out);
+    assert_eq!(out, build(&w, &v, 1.0, false, false));
+    assert_eq!((out.ops.capacity(), out.ops.as_ptr()), (capacity, ptr));
+    // An invalid unit empties the list.
+    build_into(&w, &v, f32::NAN, false, false, &mut out);
+    assert_eq!(out, DisplayList::default());
+}

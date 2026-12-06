@@ -106,12 +106,16 @@ pub fn frame(view: &DeltaView, cfg: &DeltaOverlay, unit: f32, edit: bool) -> Del
 /// Colour of the bar's empty part.
 const BAR_BACK: Rgb = Rgb(0x2a, 0x2d, 0x33);
 
-/// The drawing of `f` (of the frame's size), run by [`super::paint_list`].
-/// The caller then finishes the canvas with the radius [`corner_px`].
-pub fn display_list(f: &DeltaFrame) -> DisplayList {
+/// The drawing of `f` (of the frame's size) into `out`, replacing what it
+/// held and reusing its allocation. Run by [`super::paint_list`]; the
+/// caller then finishes the canvas with the radius [`corner_px`].
+pub fn display_list_into(f: &DeltaFrame, out: &mut DisplayList) {
     let u = |v: f32| (v * f.unit).round() as i32;
     let (w, h) = (f.width, f.height);
-    let mut ops = Vec::with_capacity(10);
+    out.width = w;
+    out.height = h;
+    let ops = &mut out.ops;
+    ops.clear();
     ops.push(rect(0, 0, w, h, BACKGROUND));
     if f.edit {
         let b = u(2.0).max(1);
@@ -157,11 +161,6 @@ pub fn display_list(f: &DeltaFrame) -> DisplayList {
             *color,
         ));
     }
-    DisplayList {
-        width: w,
-        height: h,
-        ops,
-    }
 }
 
 /// Radius of the rounded corners in pixels, for `Canvas::finish`.
@@ -204,6 +203,12 @@ mod tests {
     use tl_live::RefSource;
 
     use super::*;
+
+    fn display_list(f: &DeltaFrame) -> DisplayList {
+        let mut out = DisplayList::default();
+        display_list_into(f, &mut out);
+        out
+    }
 
     fn view(delta: Option<f64>) -> DeltaView {
         DeltaView {
