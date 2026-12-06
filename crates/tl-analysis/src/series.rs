@@ -135,6 +135,22 @@ pub fn nearest_index(xs: &[f64], x: f64) -> Option<usize> {
 /// `xs` must be sorted. Peaks are never lost, unlike plain subsampling.
 pub fn decimate(xs: &[f64], ys: &[f32], lo: f64, hi: f64, buckets: usize) -> Vec<[f64; 2]> {
     let n = xs.len().min(ys.len());
+    decimate_with(xs, ys, n, lo, hi, buckets, |i, j| scan(ys, i, j))
+}
+
+/// Body shared by [`decimate`] and [`MinMaxPyramid::decimate`], so both give
+/// the same points. `min_max(i, j)` gives the min and max indices of
+/// `ys[i..j]` (earliest index on ties). Only the first `n` samples are used.
+#[allow(clippy::too_many_arguments)]
+fn decimate_with(
+    xs: &[f64],
+    ys: &[f32],
+    n: usize,
+    lo: f64,
+    hi: f64,
+    buckets: usize,
+    min_max: impl Fn(usize, usize) -> MinMax,
+) -> Vec<[f64; 2]> {
     let start = xs[..n].partition_point(|&x| x < lo).saturating_sub(1);
     let end = (xs[..n].partition_point(|&x| x <= hi) + 1).min(n);
     if start >= end {
@@ -153,19 +169,7 @@ pub fn decimate(xs: &[f64], ys: &[f32], lo: f64, hi: f64, buckets: usize) -> Vec
     let mut i = start;
     while i < end {
         let j = (i + per).min(end);
-        let (mut lo_i, mut hi_i) = (None::<usize>, None::<usize>);
-        for k in i..j {
-            if !ys[k].is_finite() {
-                continue;
-            }
-            if lo_i.is_none_or(|m| ys[k] < ys[m]) {
-                lo_i = Some(k);
-            }
-            if hi_i.is_none_or(|m| ys[k] > ys[m]) {
-                hi_i = Some(k);
-            }
-        }
-        if let (Some(a), Some(b)) = (lo_i, hi_i) {
+        if let (Some(a), Some(b)) = min_max(i, j) {
             let (a, b) = if a <= b { (a, b) } else { (b, a) };
             out.push([xs[a], f64::from(ys[a])]);
             if b != a {
@@ -183,6 +187,208 @@ pub fn decimate(xs: &[f64], ys: &[f32], lo: f64, hi: f64, buckets: usize) -> Vec
         out.push([xs[last], f64::from(ys[last])]);
     }
     out
+}
+
+/// Min and max indices of a range; `None` when it has no finite value.
+type MinMax = (Option<usize>, Option<usize>);
+
+/// Min and max indices of the finite values in `ys[i..j]`, by a plain scan.
+fn scan(ys: &[f32], i: usize, j: usize) -> MinMax {
+    let mut best = (None, None);
+    scan_into(ys, &mut best, i, j);
+    best
+}
+
+/// Scans `ys[i..j]` into `best`. Indices must come in ascending order across
+/// calls, so that a tie keeps the earlier index.
+fn scan_into(ys: &[f32], best: &mut MinMax, i: usize, j: usize) {
+    for k in i..j {
+        if ys[k].is_finite() {
+            offer_min(ys, &mut best.0, k);
+            offer_max(ys, &mut best.1, k);
+        }
+    }
+}
+
+/// Keeps `k` as the min unless it is strictly larger than the current min.
+fn offer_min(ys: &[f32], best: &mut Option<usize>, k: usize) {
+    if best.is_none_or(|m| ys[k] < ys[m]) {
+        *best = Some(k);
+    }
+}
+
+/// Keeps `k` as the max unless it is strictly smaller than the current max.
+fn offer_max(ys: &[f32], best: &mut Option<usize>, k: usize) {
+    if best.is_none_or(|m| ys[k] > ys[m]) {
+        *best = Some(k);
+    }
+}
+
+/// Samples per leaf block of a [`MinMaxPyramid`].
+const LEAF: usize = 16;
+
+/// Min and max indices of one block, as `u32` indices with `u32::MAX` for none.
+#[derive(Debug, Clone, Copy)]
+struct Block {
+    min: u32,
+    max: u32,
+}
+
+impl Block {
+    const EMPTY: Block = Block {
+        min: u32::MAX,
+        max: u32::MAX,
+    };
+
+    fn from_range(ys: &[f32], i: usize, j: usize) -> Block {
+        let (min, max) = scan(ys, i, j);
+        Block {
+            min: encode(min),
+            max: encode(max),
+        }
+    }
+
+    /// Block covering `left` followed by `right`. Left indices are lower, so
+    /// the left block wins a tie.
+    fn merge(ys: &[f32], left: Block, right: Block) -> Block {
+        Block {
+            min: encode(pick(ys, decode(left.min), decode(right.min), |l, r| l <= r)),
+            max: encode(pick(ys, decode(left.max), decode(right.max), |l, r| l >= r)),
+        }
+    }
+}
+
+fn encode(index: Option<usize>) -> u32 {
+    // Indices are below `u32::MAX` because the pyramid is only built for
+    // series that fit (see `MinMaxPyramid::new`).
+    index.map_or(u32::MAX, |k| k as u32)
+}
+
+fn decode(index: u32) -> Option<usize> {
+    (index != u32::MAX).then_some(index as usize)
+}
+
+/// Picks the left or right index: the left one when `left_wins` says so for
+/// their values.
+fn pick(
+    ys: &[f32],
+    left: Option<usize>,
+    right: Option<usize>,
+    left_wins: impl Fn(f32, f32) -> bool,
+) -> Option<usize> {
+    match (left, right) {
+        (Some(l), Some(r)) => Some(if left_wins(ys[l], ys[r]) { l } else { r }),
+        (l, None) => l,
+        (None, r) => r,
+    }
+}
+
+/// Min and max index of blocks of raw samples, so that [`decimate`] does not
+/// scan every sample of a long run on each frame.
+///
+/// Level 0 holds blocks of [`LEAF`] samples. Each level above merges pairs of
+/// blocks of the level below, until one block is left. Indices are relative
+/// to the start of the series the pyramid was built from.
+#[derive(Debug)]
+pub struct MinMaxPyramid {
+    len: usize,
+    /// False when `len` does not fit in `u32` indices. Then the pyramid has
+    /// no levels and [`MinMaxPyramid::decimate`] falls back to [`decimate`].
+    indexed: bool,
+    levels: Vec<Vec<Block>>,
+}
+
+impl MinMaxPyramid {
+    /// Builds the levels over `ys`.
+    pub fn new(ys: &[f32]) -> Self {
+        let len = ys.len();
+        if len > u32::MAX as usize {
+            return Self {
+                len,
+                indexed: false,
+                levels: Vec::new(),
+            };
+        }
+        let leaves: Vec<Block> = (0..len.div_ceil(LEAF))
+            .map(|b| Block::from_range(ys, b * LEAF, (b * LEAF + LEAF).min(len)))
+            .collect();
+        let mut levels = vec![leaves];
+        while let Some(prev) = levels.last().filter(|level| level.len() > 1) {
+            let next: Vec<Block> = prev
+                .chunks(2)
+                .map(|pair| {
+                    let right = pair.get(1).copied().unwrap_or(Block::EMPTY);
+                    Block::merge(ys, pair[0], right)
+                })
+                .collect();
+            levels.push(next);
+        }
+        Self {
+            len,
+            indexed: true,
+            levels,
+        }
+    }
+
+    /// Same points as [`decimate`] on `xs` and `ys`, where `ys` must be the
+    /// series this pyramid was built from. Other lengths use plain
+    /// [`decimate`].
+    pub fn decimate(
+        &self,
+        xs: &[f64],
+        ys: &[f32],
+        lo: f64,
+        hi: f64,
+        buckets: usize,
+    ) -> Vec<[f64; 2]> {
+        if !self.indexed || ys.len() != self.len {
+            return decimate(xs, ys, lo, hi, buckets);
+        }
+        let n = xs.len().min(ys.len());
+        decimate_with(xs, ys, n, lo, hi, buckets, |i, j| self.min_max(ys, i, j))
+    }
+
+    /// Min and max indices of `ys[i..j]`. Uses the largest whole blocks that
+    /// fit, and scans the samples at the two edges that no block covers.
+    fn min_max(&self, ys: &[f32], i: usize, j: usize) -> MinMax {
+        let mut best = (None, None);
+        // Short ranges are scanned directly: no block would save much work.
+        if j - i < 4 * LEAF {
+            scan_into(ys, &mut best, i, j);
+            return best;
+        }
+        // Raw samples up to the next block boundary.
+        let head_end = i.next_multiple_of(LEAF).min(j);
+        scan_into(ys, &mut best, i, head_end);
+        let mut pos = head_end;
+        while let Some((size, block)) = self.whole_block(pos, j) {
+            if let Some(k) = decode(block.min) {
+                offer_min(ys, &mut best.0, k);
+            }
+            if let Some(k) = decode(block.max) {
+                offer_max(ys, &mut best.1, k);
+            }
+            pos += size;
+        }
+        scan_into(ys, &mut best, pos, j);
+        best
+    }
+
+    /// The largest block that starts at `pos` and ends at or before `j`, with
+    /// its size. `pos` must be a multiple of [`LEAF`].
+    fn whole_block(&self, pos: usize, j: usize) -> Option<(usize, Block)> {
+        self.levels
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(level, blocks)| {
+                let size = LEAF << level;
+                if !pos.is_multiple_of(size) || pos + size > j {
+                    return None;
+                }
+                blocks.get(pos / size).map(|&block| (size, block))
+            })
+    }
 }
 
 #[cfg(test)]
@@ -252,5 +458,158 @@ mod tests {
         let ys = [1.0, 2.0, 3.0, 4.0];
         assert_eq!(decimate(&xs, &ys, 1.0, 2.0, 10).len(), 4);
         assert!(decimate(&[], &[], 0.0, 1.0, 10).is_empty());
+    }
+
+    /// Deterministic series: many ties, NaN and infinities. Long series also
+    /// get a flat run, a spike and an all-NaN stretch over several blocks.
+    fn test_series(n: usize) -> Vec<f32> {
+        let mut seed = 12_345u32;
+        let mut ys: Vec<f32> = (0..n)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((seed >> 8) % 50) as f32 - 25.0
+            })
+            .collect();
+        for k in (0..n).step_by(97) {
+            ys[k] = f32::NAN;
+        }
+        for k in (5..n).step_by(1013) {
+            ys[k] = f32::INFINITY;
+        }
+        for k in (7..n).step_by(2003) {
+            ys[k] = f32::NEG_INFINITY;
+        }
+        if n >= 4000 {
+            ys[1500..1800].fill(3.0);
+            ys[n / 2] = 1.0e6;
+            ys[3000..3500].fill(f32::NAN);
+        }
+        ys
+    }
+
+    /// Ranges to check on a series of `n` samples at 0.5 s steps: whole,
+    /// inside, at the ends, outside, empty, and some pseudo-random ones.
+    fn test_ranges(n: usize) -> Vec<(f64, f64)> {
+        let top = n as f64 * 0.5;
+        let mut out = vec![
+            (f64::NEG_INFINITY, f64::INFINITY),
+            (0.0, top),
+            (-10.0, -1.0),
+            (top + 1.0, top + 10.0),
+            (0.0, 0.0),
+            (top, top),
+            (0.0, 0.5),
+            (1.0, 2.0),
+            (3.3, 3.4),
+            (top * 0.1, top * 0.3),
+            (top * 0.25, top * 0.25 + 0.5),
+            (5.0, 1.0),
+            (f64::NEG_INFINITY, top * 0.5),
+            (top * 0.5, f64::INFINITY),
+        ];
+        let mut seed = 987_654_321u32;
+        for _ in 0..20 {
+            let mut next = || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                f64::from(seed >> 8) / f64::from(1u32 << 24)
+            };
+            let (a, b) = (
+                next() * top * 1.2 - top * 0.1,
+                next() * top * 1.2 - top * 0.1,
+            );
+            out.push((a.min(b), a.max(b)));
+        }
+        out
+    }
+
+    /// The pyramid must give the same points as `decimate` for every range
+    /// and bucket count.
+    fn assert_same_as_decimate(ys: &[f32]) {
+        let xs: Vec<f64> = (0..ys.len()).map(|i| i as f64 * 0.5).collect();
+        let pyramid = MinMaxPyramid::new(ys);
+        for (lo, hi) in test_ranges(ys.len()) {
+            for buckets in [1, 2, 7, 100, 1000] {
+                assert_eq!(
+                    pyramid.decimate(&xs, ys, lo, hi, buckets),
+                    decimate(&xs, ys, lo, hi, buckets),
+                    "range {lo}..{hi} with {buckets} buckets, {} samples",
+                    ys.len(),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pyramid_matches_decimate_on_long_series() {
+        assert_same_as_decimate(&test_series(50_000));
+    }
+
+    #[test]
+    fn pyramid_matches_decimate_on_all_nan_series() {
+        assert_same_as_decimate(&[f32::NAN; 500]);
+    }
+
+    #[test]
+    fn pyramid_matches_decimate_on_short_series() {
+        for n in [0, 1, 15, 16, 17, 33] {
+            assert_same_as_decimate(&test_series(n));
+        }
+    }
+
+    #[test]
+    fn pyramid_falls_back_for_another_length() {
+        let ys = test_series(400);
+        let xs: Vec<f64> = (0..ys.len()).map(|i| i as f64 * 0.5).collect();
+        let pyramid = MinMaxPyramid::new(&ys[..100]);
+        assert_eq!(
+            pyramid.decimate(&xs, &ys, 10.0, 150.0, 7),
+            decimate(&xs, &ys, 10.0, 150.0, 7),
+        );
+    }
+
+    /// Plain scan: the earliest min and max index of the finite values.
+    fn plain_min_max(ys: &[f32], i: usize, j: usize) -> MinMax {
+        let (mut lo, mut hi) = (None::<usize>, None::<usize>);
+        for k in i..j {
+            if !ys[k].is_finite() {
+                continue;
+            }
+            if lo.is_none_or(|m| ys[k] < ys[m]) {
+                lo = Some(k);
+            }
+            if hi.is_none_or(|m| ys[k] > ys[m]) {
+                hi = Some(k);
+            }
+        }
+        (lo, hi)
+    }
+
+    #[test]
+    fn min_max_matches_plain_scan() {
+        let ys = test_series(300);
+        let pyramid = MinMaxPyramid::new(&ys);
+        for i in 0..=ys.len() {
+            for j in i..=ys.len() {
+                assert_eq!(
+                    pyramid.min_max(&ys, i, j),
+                    plain_min_max(&ys, i, j),
+                    "{i}..{j}"
+                );
+            }
+        }
+        let ys = test_series(5_000);
+        let pyramid = MinMaxPyramid::new(&ys);
+        let mut seed = 42u32;
+        for _ in 0..300 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let i = (seed >> 8) as usize % ys.len();
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let j = i + (seed >> 8) as usize % (ys.len() - i + 1);
+            assert_eq!(
+                pyramid.min_max(&ys, i, j),
+                plain_min_max(&ys, i, j),
+                "{i}..{j}"
+            );
+        }
     }
 }

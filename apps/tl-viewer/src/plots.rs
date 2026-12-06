@@ -351,10 +351,14 @@ fn channel_plot(
                     continue;
                 };
                 let key = (s.open.rec.path.clone(), s.run.index, ci, axis);
+                let pyramid = s.open.pyramids.get(&ci).and_then(|p| p.get(s.run.index));
                 let pts = lines.channel_line(key, (lo, hi, buckets), || {
                     let xs = x_axis(s.run, axis);
                     let ys = &values[s.run.frames.clone()];
-                    decimate(xs, ys, lo, hi, buckets)
+                    match pyramid {
+                        Some(p) => p.decimate(xs, ys, lo, hi, buckets),
+                        None => decimate(xs, ys, lo, hi, buckets),
+                    }
                 });
                 pu.line(Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color));
             }

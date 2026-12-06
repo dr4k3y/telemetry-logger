@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use eframe::egui;
+use tl_analysis::series::MinMaxPyramid;
 use tl_analysis::{Channel, Columns, Recording};
 
 use crate::Viewer;
@@ -35,6 +36,9 @@ pub(crate) struct Open {
     pub(crate) data: HashMap<usize, Vec<f32>>,
     /// Per channel: value range of every run, for a fixed y axis.
     pub(crate) ranges: HashMap<usize, Vec<(f32, f32)>>,
+    /// Per channel: one min/max pyramid per run, in `rec.runs` order, for
+    /// decimating the visible range of long runs.
+    pub(crate) pyramids: HashMap<usize, Vec<MinMaxPyramid>>,
     pub(crate) pending: HashSet<usize>,
     /// Channels that could not be decoded: not requested again (while ticked).
     pub(crate) failed: HashSet<usize>,
@@ -57,6 +61,7 @@ impl Open {
             rec,
             data: HashMap::new(),
             ranges: HashMap::new(),
+            pyramids: HashMap::new(),
             pending: HashSet::new(),
             failed: HashSet::new(),
         };
@@ -75,6 +80,13 @@ impl Open {
             return false;
         }
         self.ranges.insert(i, run_ranges(&self.rec.runs, &values));
+        let pyramids = self
+            .rec
+            .runs
+            .iter()
+            .map(|run| MinMaxPyramid::new(&values[run.frames.clone()]))
+            .collect();
+        self.pyramids.insert(i, pyramids);
         self.data.insert(i, values);
         true
     }
@@ -84,6 +96,7 @@ impl Open {
     pub(crate) fn retain_channels(&mut self, keep: &HashSet<usize>) {
         self.data.retain(|i, _| keep.contains(i));
         self.ranges.retain(|i, _| keep.contains(i));
+        self.pyramids.retain(|i, _| keep.contains(i));
         self.failed.retain(|i| keep.contains(i));
     }
 }
