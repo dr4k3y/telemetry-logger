@@ -250,3 +250,4 @@ Frame bench after wave 2 (mean / p95 ms): hover_distance 6.71/7.68 → 6.60/8.50
 | T88 | ee59238 | Settings errors now use the editor's red (0xff7070, was `LIGHT_RED`); `computed.rs` and `preview` still have their own `ERROR` |
 
 Frame bench after waves 4 and 5 (mean / p95 ms): hover_distance 6.46/7.30, play_time_full 5.74/6.64, play_time_zoom 2.59/3.15. No scenario is slower than before wave 2.
+| T89 | see git log | Docs: `architecture.md` updated for T66–T88; reviewer added the decoder skeleton to "Adding a game" |

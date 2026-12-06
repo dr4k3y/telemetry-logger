@@ -36,6 +36,15 @@ Game-neutral helpers for sources live in `tl_capture::process`: `GameProcess` (w
 
 Per-game settings are stored under `[games.<id>]` in `config.toml`; the viewer remembers ticked channels per game id.
 
+## Capture
+
+The logger's recording path is in `crates/tl-capture`. The sampler thread (`sampler.rs`) copies game pages into frame blocks (`block.rs`) and never waits for the writer:
+
+- Frame blocks come from a bounded pool (`Pool` in `sampler.rs`). Blocks are made when a recording starts, not up front, and are recycled, so a recording does not allocate per frame.
+- Each send to the writer is a `try_send`. Events, and the Begin and End of a recording, wait in a small outbox queue and are sent at the next flush. Begin and End are never dropped. When the writer is behind, frames and extra events are dropped and counted, and the count is reported in the status.
+- `Capture::set_output` never waits for the writer. If its queue is full, the newest settings are kept and sent on the next `set_output` or `status` call, and apply from the next recording on.
+- Each recording folder is chosen by `output::game_folder(id)` (`ACR`, `LMU`) when `per_game_subfolders` is on.
+
 ## Overlays
 
 The overlay is its own program (`apps/tl-overlay`), started and stopped by the logger, so it can never stop a recording. It shows the built-in time delta and any number of custom widgets. Each shown widget has its own click-through window (`apps/tl-overlay/src/slots.rs`), so widgets are placed and sized one by one. A widget is a panel: a background with a few elements inside it. The user guide is [docs/overlay-widgets.md](overlay-widgets.md).
@@ -45,13 +54,15 @@ The parts:
 | Part | Where | Game-neutral |
 |---|---|---|
 | Live timing, reference runs, delta against the fastest known run (`DeltaTracker`), channel values for widgets (`LiveValues`) | `crates/tl-live` | yes, tested without Windows |
-| Widget model (`widget.rs`), formulas (`expr.rs`, `compile.rs`), display list builder (`build.rs`), formatting (`format.rs`), sample values (`sample.rs`), templates (`templates.rs`) | `crates/tl-widgets` | yes, pure: no Windows code |
+| Widget model (`widget.rs`), formulas (`expr/`: `ast.rs`, `lex.rs`, `parse.rs`; `compile.rs`), shared computed-channel evaluation and graph histories (`eval.rs`), delta widget as a display list (`delta.rs`: `DeltaLook`, `DeltaValues`), display list builder (`build.rs`), formatting (`format.rs`), sample values (`sample.rs`), templates (`templates.rs`) | `crates/tl-widgets` | yes, pure: no Windows code |
 | Click-through topmost window, GDI canvas, monitors, edit mode (dragging) | `crates/tl-win/src/overlay/` (`mod.rs`, `window.rs`, `canvas.rs`, `monitors.rs`) | yes |
-| Settings (`[overlays.delta]`, `[[overlays.widgets]]`), placement maths | `crates/tl-settings/src/overlay_config.rs` | yes |
+| Settings (`[overlays.delta]`, `[[overlays.widgets]]`; widget list methods on `OverlaysSection`: `add_widget`, `duplicate_widget`, `delete_widget`, `merge_widget`, ...) | `crates/tl-settings/src/overlay_config.rs` | yes |
+| Placement maths (design units to pixels, monitor fractions to positions) | `crates/tl-settings/src/overlay_config/placement.rs` | yes |
 | Process control | `apps/tl-logger/src/overlay_process.rs` | yes |
-| Message loop, one slot per shown widget, GDI executor (`widgets/mod.rs::paint_list`), delta widget, loading references in the background | `apps/tl-overlay` | yes |
-| Overlays tab (widget list, "Position and look") | `apps/tl-viewer/src/overlays_tab.rs` | yes |
-| Overlay editor (its own viewer window) | `apps/tl-viewer/src/overlay_editor/` | yes |
+| Message loop, one slot per shown widget, GDI executor (`widgets/mod.rs::paint_list`), delta widget, loading references in the background | `apps/tl-overlay` (`app.rs`; `app/live.rs` and `app/widgets_state.rs` hold the rest of the `App` methods) | yes |
+| Overlays tab (widget list, "Position and look") | `apps/tl-viewer/src/overlays_tab/` (`list.rs`, `placement.rs`, `delta.rs`, `steering.rs`, `thumbnail.rs`) | yes |
+| Overlay editor (its own viewer window) | `apps/tl-viewer/src/overlay_editor/` (`preview/` for the recording preview, `recording_values.rs` for recorded values) | yes |
+| Colours and messages shared by the viewer's settings and editor | `apps/tl-viewer/src/ui_common.rs` | yes |
 | egui executor, used by the editor and the Settings thumbnail | `apps/tl-viewer/src/widget_preview.rs` | yes |
 
 ### Data path
@@ -72,7 +83,9 @@ DisplayList (Rect, Text, Polyline, Circle)  equal to the last list: no redraw
         └──> egui executor: apps/tl-viewer/src/widget_preview.rs (viewer)
 ```
 
-`LiveValues` reads only the pages that enabled widgets of the running game need, and decodes only the channels they bind. Each widget has its own redraw rate (5 to 30 Hz).
+`LiveValues` reads only the pages that enabled widgets of the running game need, and decodes only the channels they bind. Each widget has its own redraw rate (5 to 30 Hz). The overlay runs a full tick only on its timer or when woken (`apps/tl-overlay/src/app.rs`); other window messages only collect what the windows need.
+
+Every source of widget values implements `tl_widgets::Values`: `LiveValues` and `WidgetValues` (`tl-live`), `SampleValues` (`tl-widgets`, for templates and previews) and `RecordingValues` (viewer). They share the rules in `tl_widgets::eval`, so computed channels and graph histories agree everywhere.
 
 ### Settings
 
@@ -85,7 +98,9 @@ Old files with only `[overlays.delta]` load unchanged.
 
 ### Viewer
 
-The Overlays tab lists the widgets (enable, edit, duplicate, export, delete), has "New widget..." (empty or from a template) and "Import...", and holds "Position and look" for the selected widget. The overlay editor (`apps/tl-viewer/src/overlay_editor/`) is a separate window, opened with "Edit...". It edits one widget at a time and saves it to the settings file, then tells the overlay to reload.
+The Overlays tab (`apps/tl-viewer/src/overlays_tab/`) lists the widgets (enable, edit, duplicate, export, delete), has "New widget..." (empty or from a template) and "Import...", and holds "Position and look" for the selected widget. The overlay editor (`apps/tl-viewer/src/overlay_editor/`) is a separate window, opened with "Edit...". It edits one widget at a time and saves it to the settings file, then tells the overlay to reload. Its element properties are one function per element kind (`properties.rs`), and its recorded-value preview is in `preview/` (a loader thread and the drawing).
+
+The recordings list (`apps/tl-viewer/src/files.rs`) always includes the output root, as well as the game subfolders. Trimming includes the root only when `per_game_subfolders` is off, because the logger saves there in that case.
 
 ### Adding a widget or an element kind
 
@@ -95,7 +110,7 @@ The Overlays tab lists the widgets (enable, edit, duplicate, export, delete), ha
 
 ## Adding a game
 
-1. Create `crates/tl-<game>` with its layout, a `GameSource` and a `GameDecoder` (and a `LiveSource` for the overlay, optional); depend on shared crates only.
+1. Create `crates/tl-<game>` with its layout, a `GameSource` and a `GameDecoder` (and a `LiveSource` for the overlay, optional); depend on shared crates only. In `GameDecoder::open`, use `tl_analysis::open_checked` (open and check the game and layout) and `tl_analysis::scan_pages` (read the chunks in file order, preload the channel page, collect events, and hand the frames of the extra pages you name to a callback), as ACR and LMU do.
 2. Add one entry to `GAMES` in `crates/tl-games/src/lib.rs` (`live` returns `None` without a live source).
 3. Add the crate to `GAME_CRATES` in `crates/tl-games/tests/architecture.rs`.
 
