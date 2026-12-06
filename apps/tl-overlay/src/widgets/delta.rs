@@ -4,9 +4,9 @@
 use tl_live::DeltaView;
 use tl_settings::overlay_config::DeltaOverlay;
 use tl_settings::overlay_config::delta_layout::{BAR_GAP, BAR_H, INFO_H, MAIN_H, PAD};
-use tl_win::overlay::{Align, Canvas, Rect, Rgb, TextStyle};
+use tl_widgets::{Align, DisplayList, DrawOp, PxRect, Rgb, format_delta, format_time};
 
-use super::{BACKGROUND, BEST, DIM, EDIT, GAIN, LOSS, TEXT, format_time};
+use super::{BACKGROUND, BEST, DIM, EDIT, GAIN, LOSS, TEXT};
 
 /// Deltas smaller than this are shown white (neither gaining nor losing).
 const NEUTRAL_S: f64 = 0.005;
@@ -26,17 +26,6 @@ pub struct DeltaFrame {
     /// Small line under the delta, if shown.
     pub info: Option<(String, Rgb)>,
     pub edit: bool,
-}
-
-/// `+0.42` or `−1.37` (with a real minus sign).
-pub fn format_delta(d: f64) -> String {
-    let sign = if d < 0.0 { '\u{2212}' } else { '+' };
-    let a = d.abs();
-    if a >= 60.0 {
-        format!("{sign}{}", format_time(a))
-    } else {
-        format!("{sign}{a:.2}")
-    }
 }
 
 fn color_of(d: f64) -> Rgb {
@@ -114,65 +103,100 @@ pub fn frame(view: &DeltaView, cfg: &DeltaOverlay, unit: f32, edit: bool) -> Del
     }
 }
 
-/// Paint `f` into `canvas` (of the frame's size).
-pub fn paint(f: &DeltaFrame, canvas: &mut Canvas, opacity: f32) {
+/// Colour of the bar's empty part.
+const BAR_BACK: Rgb = Rgb(0x2a, 0x2d, 0x33);
+
+/// The drawing of `f` (of the frame's size), run by [`super::paint_list`].
+/// The caller then finishes the canvas with the radius [`corner_px`].
+pub fn display_list(f: &DeltaFrame) -> DisplayList {
     let u = |v: f32| (v * f.unit).round() as i32;
     let (w, h) = (f.width, f.height);
-    canvas.fill_rect(0, 0, w, h, BACKGROUND);
+    let mut ops = Vec::with_capacity(10);
+    ops.push(rect(0, 0, w, h, BACKGROUND));
     if f.edit {
         let b = u(2.0).max(1);
-        canvas.fill_rect(0, 0, w, b, EDIT);
-        canvas.fill_rect(0, h - b, w, b, EDIT);
-        canvas.fill_rect(0, 0, b, h, EDIT);
-        canvas.fill_rect(w - b, 0, b, h, EDIT);
+        ops.push(rect(0, 0, w, b, EDIT));
+        ops.push(rect(0, h - b, w, b, EDIT));
+        ops.push(rect(0, 0, b, h, EDIT));
+        ops.push(rect(w - b, 0, b, h, EDIT));
     }
     let pad = u(PAD);
     let mut y = pad;
-    canvas.text(
-        Rect::from_size(pad, y, w - 2 * pad, u(MAIN_H)),
+    ops.push(text(
+        (pad, y, w - 2 * pad, u(MAIN_H)),
         &f.main,
-        TextStyle {
-            px: u(40.0),
-            bold: true,
-            color: f.main_color,
-            align: Align::Center,
-        },
-    );
+        u(40.0),
+        true,
+        f.main_color,
+    ));
     y += u(MAIN_H);
     if let Some(v) = f.bar {
         y += u(BAR_GAP);
         let (bx, bw, bh) = (pad, w - 2 * pad, u(BAR_H));
-        canvas.fill_rect(bx, y, bw, bh, Rgb(0x2a, 0x2d, 0x33));
+        ops.push(rect(bx, y, bw, bh, BAR_BACK));
         let mid = bx + bw / 2;
         let len = (f64::from(bw / 2) * v.abs()).round() as i32;
-        let color = if v < 0.0 { GAIN } else { LOSS };
-        if v < 0.0 {
-            canvas.fill_rect(mid - len, y, len, bh, color);
-        } else {
-            canvas.fill_rect(mid, y, len, bh, color);
+        // An empty fill draws nothing, so it is left out.
+        if len > 0 {
+            ops.push(if v < 0.0 {
+                rect(mid - len, y, len, bh, GAIN)
+            } else {
+                rect(mid, y, len, bh, LOSS)
+            });
         }
-        canvas.fill_rect(
-            mid - u(1.0).max(1) / 2,
-            y - u(2.0),
-            u(1.0).max(1),
-            bh + u(4.0),
-            TEXT,
-        );
+        let line = u(1.0).max(1);
+        ops.push(rect(mid - line / 2, y - u(2.0), line, bh + u(4.0), TEXT));
         y += bh;
     }
-    if let Some((text, color)) = &f.info {
-        canvas.text(
-            Rect::from_size(pad, y, w - 2 * pad, u(INFO_H)),
-            text,
-            TextStyle {
-                px: u(13.0),
-                bold: false,
-                color: *color,
-                align: Align::Center,
-            },
-        );
+    if let Some((info, color)) = &f.info {
+        ops.push(text(
+            (pad, y, w - 2 * pad, u(INFO_H)),
+            info,
+            u(13.0),
+            false,
+            *color,
+        ));
     }
-    canvas.finish(opacity, u(8.0));
+    DisplayList {
+        width: w,
+        height: h,
+        ops,
+    }
+}
+
+/// Radius of the rounded corners in pixels, for `Canvas::finish`.
+pub fn corner_px(f: &DeltaFrame) -> i32 {
+    (8.0 * f.unit).round() as i32
+}
+
+/// An opaque rectangle on whole pixels.
+fn rect(x: i32, y: i32, w: i32, h: i32, color: Rgb) -> DrawOp {
+    DrawOp::Rect {
+        r: px_rect(x, y, w, h),
+        color: color.into(),
+        radius: 0.0,
+    }
+}
+
+/// A centred line of text in the rectangle `(x, y, w, h)`.
+fn text(r: (i32, i32, i32, i32), text: &str, px: i32, bold: bool, color: Rgb) -> DrawOp {
+    DrawOp::Text {
+        r: px_rect(r.0, r.1, r.2, r.3),
+        text: text.to_string(),
+        px: px as f32,
+        bold,
+        color: color.into(),
+        align: Align::Center,
+    }
+}
+
+fn px_rect(x: i32, y: i32, w: i32, h: i32) -> PxRect {
+    PxRect {
+        x: x as f32,
+        y: y as f32,
+        w: w as f32,
+        h: h as f32,
+    }
 }
 
 #[cfg(test)]
@@ -266,5 +290,116 @@ mod tests {
             ..cfg
         };
         assert_eq!(frame(&v, &off, 1.0, false).main, "--.--");
+    }
+
+    /// The overlay's sample view (`app::sample_view`).
+    fn sample() -> DeltaView {
+        DeltaView {
+            delta: Some(-0.42),
+            predicted: Some(199.99),
+            reference: Some((200.41, RefSource::Session)),
+            final_delta: None,
+            new_best: false,
+        }
+    }
+
+    #[test]
+    fn display_list_follows_the_layout() {
+        use tl_settings::overlay_config::delta_layout::WIDTH;
+
+        let cfg = DeltaOverlay::default();
+        let f = frame(&sample(), &cfg, 1.0, false);
+        let list = display_list(&f);
+        let r = |x: f32, y: f32, w: f32, h: f32| PxRect { x, y, w, h };
+        let rect = |r: PxRect, c: Rgb| DrawOp::Rect {
+            r,
+            color: c.into(),
+            radius: 0.0,
+        };
+        let text = |r: PxRect, t: &str, px: f32, bold: bool, c: Rgb| DrawOp::Text {
+            r,
+            text: t.into(),
+            px,
+            bold,
+            color: c.into(),
+            align: Align::Center,
+        };
+        let inner = WIDTH - 2.0 * PAD;
+        let bar_y = PAD + MAIN_H + BAR_GAP;
+        let mid = PAD + inner / 2.0;
+        // -0.42 s of a 2 s range fills 21 % of the half bar.
+        let len = (inner / 2.0 * 0.21).round();
+        let height = bar_y + BAR_H + INFO_H + PAD;
+        assert_eq!((list.width, list.height), (f.width, f.height));
+        assert_eq!((list.width, list.height), (WIDTH as i32, height as i32));
+        assert_eq!(
+            list.ops,
+            vec![
+                rect(r(0.0, 0.0, WIDTH, height), BACKGROUND),
+                text(r(PAD, PAD, inner, MAIN_H), "\u{2212}0.42", 40.0, true, GAIN),
+                rect(r(PAD, bar_y, inner, BAR_H), BAR_BACK),
+                rect(r(mid - len, bar_y, len, BAR_H), GAIN),
+                rect(r(mid, bar_y - 2.0, 1.0, BAR_H + 4.0), TEXT),
+                text(
+                    r(PAD, bar_y + BAR_H, inner, INFO_H),
+                    "ref 3:20.410 (session)   pred 3:19.990",
+                    13.0,
+                    false,
+                    DIM
+                ),
+            ]
+        );
+        assert_eq!(corner_px(&f), 8);
+    }
+
+    #[test]
+    fn display_list_scales_and_shows_the_edit_frame() {
+        let cfg = DeltaOverlay::default();
+        let f = frame(&sample(), &cfg, 1.5, true);
+        let list = display_list(&f);
+        assert_eq!(corner_px(&f), 12);
+        // Background, then the edit frame 3 px wide.
+        let edges: Vec<PxRect> = list.ops[1..5]
+            .iter()
+            .map(|op| match op {
+                DrawOp::Rect { r, color, .. } => {
+                    assert_eq!(*color, EDIT.into());
+                    *r
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let (w, h) = (f.width as f32, f.height as f32);
+        assert_eq!(
+            edges[0],
+            PxRect {
+                x: 0.0,
+                y: 0.0,
+                w,
+                h: 3.0
+            }
+        );
+        assert_eq!(
+            edges[3],
+            PxRect {
+                x: w - 3.0,
+                y: 0.0,
+                w: 3.0,
+                h
+            }
+        );
+        // Everything on whole pixels, as the old painting was.
+        for op in &list.ops {
+            let r = match op {
+                DrawOp::Rect { r, .. } | DrawOp::Text { r, .. } => r,
+                other => panic!("{other:?}"),
+            };
+            assert!([r.x, r.y, r.w, r.h].iter().all(|v| v.fract() == 0.0));
+        }
+        let main = list.ops.iter().find_map(|op| match op {
+            DrawOp::Text { text, px, .. } if *px == 60.0 => Some(text.as_str()),
+            _ => None,
+        });
+        assert_eq!(main, Some("\u{2212}0.42"));
     }
 }

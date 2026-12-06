@@ -23,7 +23,10 @@ use tl_win::overlay::{Canvas, Monitor, OverlayWindow, WindowEvent, monitors};
 use tl_win::ui::{LoopEvent, NamedEvent, ThreadTimer, Waker, run_message_loop};
 
 use crate::reference::{Loader, Request};
-use crate::widgets::delta::{self, DeltaFrame};
+use crate::widgets::{
+    self,
+    delta::{self, DeltaFrame},
+};
 
 const IDLE_MS: u32 = 2000;
 const MENU_MS: u32 = 250;
@@ -398,10 +401,10 @@ impl App {
         let Some(canvas) = self.canvas.as_mut() else {
             return;
         };
-        delta::paint(
-            &frame,
-            canvas,
+        widgets::paint_list(&delta::display_list(&frame), canvas);
+        canvas.finish(
             self.cfg.opacity.max(if self.edit { 0.9 } else { 0.0 }),
+            delta::corner_px(&frame),
         );
         self.window.present(canvas, x, y);
         self.shown = Some((frame, x, y));
