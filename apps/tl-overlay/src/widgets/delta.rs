@@ -38,11 +38,21 @@ fn color_of(d: f64) -> Rgb {
     }
 }
 
+/// Size in pixels of the widget with the settings `cfg` and `unit` pixels
+/// per design unit: the size of [`frame`], known without building it.
+pub fn size_px(cfg: &DeltaOverlay, unit: f32) -> (i32, i32) {
+    // The same size in edit mode, so the overlay stays where it was placed.
+    let (width, height) = cfg.size_units();
+    (
+        (width * unit).round() as i32,
+        (height * unit).round() as i32,
+    )
+}
+
 /// Describe the widget for `view` with the settings `cfg`; `unit` is pixels
 /// per design unit, `edit` draws the frame for placing it.
 pub fn frame(view: &DeltaView, cfg: &DeltaOverlay, unit: f32, edit: bool) -> DeltaFrame {
-    // The same size in edit mode, so the overlay stays where it was placed.
-    let (width, height) = cfg.size_units();
+    let (width, height) = size_px(cfg, unit);
     let show_info = cfg.shows_info();
 
     let finished = view.final_delta.filter(|_| cfg.show_final);
@@ -92,8 +102,8 @@ pub fn frame(view: &DeltaView, cfg: &DeltaOverlay, unit: f32, edit: bool) -> Del
     };
 
     DeltaFrame {
-        width: (width * unit).round() as i32,
-        height: (height * unit).round() as i32,
+        width,
+        height,
         unit,
         main,
         main_color,
@@ -295,6 +305,23 @@ mod tests {
             ..cfg
         };
         assert_eq!(frame(&v, &off, 1.0, false).main, "--.--");
+    }
+
+    #[test]
+    fn size_is_known_before_the_frame() {
+        let mut cfg = DeltaOverlay::default();
+        for unit in [1.0, 1.25, 1.5, 2.0, 0.85] {
+            for (bar, reference) in [(true, true), (false, true), (true, false), (false, false)] {
+                cfg.show_bar = bar;
+                cfg.show_reference = reference;
+                cfg.show_predicted = reference;
+                cfg.show_final = reference;
+                for edit in [false, true] {
+                    let f = frame(&view(Some(0.3)), &cfg, unit, edit);
+                    assert_eq!(size_px(&cfg, unit), (f.width, f.height));
+                }
+            }
+        }
     }
 
     /// The overlay's sample view (`app::sample_view`).

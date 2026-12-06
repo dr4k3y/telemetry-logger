@@ -106,6 +106,34 @@ impl Slot {
         self.drawn_at = now;
         Ok(true)
     }
+
+    /// Whether [`Slot::present`] would not draw a list of `size` at `pos`
+    /// now, whatever it holds (see [`too_soon`]). The caller can then skip
+    /// building it.
+    pub fn too_soon(&self, size: (i32, i32), pos: (i32, i32), now: f64) -> bool {
+        too_soon(
+            self.shown.as_ref(),
+            size,
+            pos,
+            now - self.drawn_at,
+            self.redraw_every_s,
+        )
+    }
+}
+
+/// Whether a list of `size` at `pos` cannot be drawn yet when the window
+/// shows `shown`: the size and position are the same and `since_drawn` (s)
+/// is less than `every` (s). Then [`must_draw`] is false for every such list.
+pub fn too_soon(
+    shown: Option<&(DisplayList, i32, i32)>,
+    size: (i32, i32),
+    pos: (i32, i32),
+    since_drawn: f64,
+    every: f64,
+) -> bool {
+    shown.is_some_and(|(list, x, y)| {
+        (*x, *y) == pos && (list.width, list.height) == size && since_drawn < every
+    })
 }
 
 /// Whether `next` at `pos` has to be drawn when the window shows `shown`:
@@ -240,5 +268,30 @@ mod tests {
         // Moved or resized: at once.
         assert!(must_draw(Some(&shown), &list(20, 1), (6, 5), 0.0, 0.1));
         assert!(must_draw(Some(&shown), &list(21, 1), (5, 5), 0.0, 0.1));
+    }
+
+    #[test]
+    fn too_soon_only_when_nothing_could_be_drawn() {
+        let shown = (list(20, 1), 5, 5);
+        // Nothing shown yet: build and draw.
+        assert!(!too_soon(None, (20, 10), (5, 5), 0.0, 0.1));
+        // Same size and place, new values too soon: skip.
+        assert!(too_soon(Some(&shown), (20, 10), (5, 5), 0.05, 0.1));
+        // Time for new values.
+        assert!(!too_soon(Some(&shown), (20, 10), (5, 5), 0.1, 0.1));
+        // Moved or resized: drawn at once, so built.
+        assert!(!too_soon(Some(&shown), (20, 10), (6, 5), 0.0, 0.1));
+        assert!(!too_soon(Some(&shown), (21, 10), (5, 5), 0.0, 0.1));
+        // Whenever it is too soon, no list of that size would be drawn.
+        for since in [0.0, 0.05, 0.099, 0.1, 1.0] {
+            for pos in [(5, 5), (6, 5)] {
+                for next in [list(20, 1), list(20, 2), list(21, 1)] {
+                    let size = (next.width, next.height);
+                    if too_soon(Some(&shown), size, pos, since, 0.1) {
+                        assert!(!must_draw(Some(&shown), &next, pos, since, 0.1));
+                    }
+                }
+            }
+        }
     }
 }

@@ -5,9 +5,10 @@
 //! The thread sleeps in `GetMessageW` between ticks of a thread timer: every
 //! 2 s while no game runs, every 250 ms in menus and pauses, and while
 //! driving at the rate of the fastest shown widget (the delta: 50 ms, a
-//! custom widget: its redraw rate, at most 30 Hz). A window is redrawn only
-//! when what it shows changes, and new values at most at its redraw rate
-//! (the delta: 10 times per second).
+//! custom widget: its redraw rate, at most 30 Hz). A full tick runs only on
+//! the timer or a wake; other window messages only collect what the windows
+//! report. A window is redrawn only when what it shows changes, and new
+//! values at most at its redraw rate (the delta: 10 times per second).
 
 use std::ops::ControlFlow;
 use std::path::PathBuf;
@@ -226,7 +227,18 @@ pub fn run(opts: Options) -> Result<()> {
         app.set_edit(true);
     }
     if app.tick().is_continue() {
-        run_message_loop(&waker, |_event: LoopEvent| app.tick());
+        run_message_loop(&waker, |event: LoopEvent| match event {
+            LoopEvent::Timer | LoopEvent::Wake => app.tick(),
+            // A window message (mouse, paint, ...): only handle what the
+            // windows reported. A drag, a scale step or the end of edit mode
+            // is drawn at once by the tick this wake brings.
+            LoopEvent::Dispatched => {
+                if app.handle_window_events() {
+                    waker.wake();
+                }
+                ControlFlow::Continue(())
+            }
+        });
     }
     app.log.line("exiting");
     Ok(())
@@ -259,14 +271,7 @@ impl App {
         if Flags::take(&self.flags.edit_end) {
             self.set_edit(false);
         }
-        // Each window keeps its own events.
-        let mut events = Vec::new();
-        for s in &self.slots {
-            events.extend(s.window.take_events().into_iter().map(|e| (s.id, e)));
-        }
-        for (id, e) in events {
-            self.on_window_event(id, e);
-        }
+        self.handle_window_events();
         if let Some(loaded) = self.loader.try_recv() {
             self.log.line(&loaded.note);
             self.follower.tracker_mut().set_saved(loaded.saved);
@@ -282,6 +287,21 @@ impl App {
         self.render();
         self.schedule();
         ControlFlow::Continue(())
+    }
+
+    /// Handle the events the windows reported (drag, scale, done), which
+    /// invalidates their slots. Returns whether there were any.
+    fn handle_window_events(&mut self) -> bool {
+        // Each window keeps its own events.
+        let mut events = Vec::new();
+        for s in &self.slots {
+            events.extend(s.window.take_events().into_iter().map(|e| (s.id, e)));
+        }
+        let any = !events.is_empty();
+        for (id, e) in events {
+            self.on_window_event(id, e);
+        }
+        any
     }
 
     fn reload_settings(&mut self) {
@@ -505,7 +525,7 @@ impl App {
         if self.sample_mode() {
             return Some(sample_view());
         }
-        (self.follower.is_active() && self.follower.is_active() && self.follower.driving())
+        (self.follower.is_active() && self.follower.driving())
             .then(|| *self.follower.tracker().view())
     }
 
@@ -620,6 +640,13 @@ impl App {
                     };
                     let m = monitor_at(&self.monitors, self.delta.placement.monitor);
                     let unit = self.delta.unit_px(m.dpi);
+                    // New values too soon after the last drawing, at the same
+                    // size and place, would not be drawn: do not build them.
+                    let size = delta::size_px(&self.delta, unit);
+                    let p = self.delta.placement;
+                    if slot.too_soon(size, place(area(&m), size, p.x, p.y), now) {
+                        continue;
+                    }
                     let frame = delta::frame(view, &self.delta, unit, self.edit);
                     delta::display_list_into(&frame, &mut slot.next);
                     (
