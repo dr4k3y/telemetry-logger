@@ -25,10 +25,12 @@ pub enum CommonChannel {
     Fuel,
     /// Engine water temperature in °C.
     WaterTemp,
+    /// Lock-to-lock rotation of the steering wheel in degrees.
+    SteeringLock,
 }
 
 impl CommonChannel {
-    pub const ALL: [CommonChannel; 10] = [
+    pub const ALL: [CommonChannel; 11] = [
         Self::Speed,
         Self::Gear,
         Self::Rpm,
@@ -39,6 +41,7 @@ impl CommonChannel {
         Self::Steering,
         Self::Fuel,
         Self::WaterTemp,
+        Self::SteeringLock,
     ];
 
     /// Name used in settings files and formulas (`max_rpm`).
@@ -54,6 +57,7 @@ impl CommonChannel {
             Self::Steering => "steering",
             Self::Fuel => "fuel",
             Self::WaterTemp => "water_temp",
+            Self::SteeringLock => "steering_lock",
         }
     }
 
@@ -75,6 +79,7 @@ impl CommonChannel {
             Self::Steering => "Steering",
             Self::Fuel => "Fuel",
             Self::WaterTemp => "Water temperature",
+            Self::SteeringLock => "Steering lock",
         }
     }
 
@@ -86,6 +91,7 @@ impl CommonChannel {
             Self::Throttle | Self::Brake | Self::Clutch => "%",
             Self::Fuel => "l",
             Self::WaterTemp => "°C",
+            Self::SteeringLock => "°",
         }
     }
 }

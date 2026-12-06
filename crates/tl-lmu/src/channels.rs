@@ -50,6 +50,19 @@ impl Builder {
         );
     }
 
+    /// One `f32` value.
+    fn f32(&mut self, name: &'static str, offset: usize, unit: &'static str, scale: f32, add: f32) {
+        self.add(
+            name,
+            name.to_string(),
+            offset,
+            ValueKind::F32,
+            unit,
+            scale,
+            add,
+        );
+    }
+
     /// A vector: `name x`, `name y`, `name z`.
     fn vec3(&mut self, name: &'static str, offset: usize, unit: &'static str, scale: f32) {
         for (axis, part) in [
@@ -132,6 +145,14 @@ pub fn telemetry_channels() -> Vec<Channel> {
     // The same input as published, -1 (left) to 1 (right): the common
     // steering channel of overlay widgets uses this range in every game.
     b.f64("steering_input", t!(unfiltered_steering), "", 1.0, 0.0);
+    // Lock-to-lock rotation of the wheel the driver sees, in degrees.
+    b.f32(
+        "steering_wheel_range",
+        t!(visual_steering_wheel_range),
+        "°",
+        1.0,
+        0.0,
+    );
     b.f64("clutch", t!(unfiltered_clutch), "%", 100.0, 0.0);
     b.f64("filtered_throttle", t!(filtered_throttle), "%", 100.0, 0.0);
     b.f64("filtered_brake", t!(filtered_brake), "%", 100.0, 0.0);

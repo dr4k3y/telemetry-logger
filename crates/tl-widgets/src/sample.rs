@@ -201,6 +201,7 @@ fn common(c: CommonChannel, t: f64) -> f32 {
         CommonChannel::Steering => (TAU * t / STEERING_S).sin() as f32,
         CommonChannel::Fuel => 40.0,
         CommonChannel::WaterTemp => 90.0,
+        CommonChannel::SteeringLock => 540.0,
     }
 }
 

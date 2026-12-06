@@ -67,6 +67,7 @@ Common channels have the same meaning in every game, so a widget works in every 
 | `steering` | Steering | -1 (left) to 1 (right) | yes | yes |
 | `fuel` | Fuel | l | yes | yes |
 | `water_temp` | Water temperature | °C | yes | yes |
+| `steering_lock` | Steering lock (lock-to-lock wheel rotation) | ° | from the per-car table | yes |
 
 ### Game channels
 

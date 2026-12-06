@@ -34,6 +34,8 @@ fn live_channels() -> Vec<Channel> {
 /// ACR channel (physics page, converted units) of a common channel.
 fn common_channel(c: CommonChannel) -> Option<&'static str> {
     Some(match c {
+        // Not published by ACR; a per-car table supplies it.
+        CommonChannel::SteeringLock => return None,
         CommonChannel::Speed => "speed_kmh",
         CommonChannel::Gear => "gear",
         CommonChannel::Rpm => "rpms",
@@ -247,9 +249,14 @@ mod tests {
     fn common_channels_exist_with_matching_units() {
         let live = live_channels();
         for c in CommonChannel::ALL {
+            if c == CommonChannel::SteeringLock {
+                // ACR does not publish the steering lock.
+                assert!(AcrDecoder.common_channel(c).is_none());
+                continue;
+            }
             let name = AcrDecoder
                 .common_channel(c)
-                .expect("ACR publishes every common channel");
+                .expect("ACR publishes every other common channel");
             let ch = live
                 .iter()
                 .find(|l| l.name == name)

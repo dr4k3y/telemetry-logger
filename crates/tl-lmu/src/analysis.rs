@@ -68,6 +68,7 @@ impl GameDecoder for LmuDecoder {
             CommonChannel::Steering => "steering_input",
             CommonChannel::Fuel => "fuel",
             CommonChannel::WaterTemp => "engine_water_temp",
+            CommonChannel::SteeringLock => "steering_wheel_range",
         })
     }
 }

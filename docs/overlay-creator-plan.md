@@ -294,7 +294,7 @@ Filled in by the reviewer after each task.
 | T59 | 1d12759 | Templates, import and export |
 | T60 | 9f7c6bf | Timing values as sources |
 | T61 | docs | Docs: `architecture.md`, `overlay-widgets.md`, README |
-| T62 | | |
+| T62 | (this) | ACR `steer_angle` measured -1..1 in real recordings (not radians); sign not verified |
 | T63 | | |
 | T64 | | |
 | T65 | | |
