@@ -301,9 +301,11 @@ impl LineCache {
 
 | Scenario | 0.4.0 (T38) | T40 | T42 | T43 | T45 |
 |---|---|---|---|---|---|
-| hover_distance mean / p95 ms | 12.30 / 13.19 | 6.99 / 7.94 | | | |
-| play_time_full mean / p95 ms | 7.48 / 8.07 | 6.32 / 7.21 | | | |
-| play_time_zoom mean / p95 ms | 3.99 / 4.87 | 2.67 / 3.33 | | | |
+| hover_distance mean / p95 ms | 12.30 / 13.19 | 6.99 / 7.94 | 7.88 / 9.97 | 7.58 / 9.82 | |
+| play_time_full mean / p95 ms | 7.48 / 8.07 | 6.32 / 7.21 | 7.38 / 9.26 | 6.83 / 8.56 | |
+| play_time_zoom mean / p95 ms | 3.99 / 4.87 | 2.67 / 3.33 | 3.09 / 4.15 | 2.97 / 4.03 | |
+
+Each column is the median of 3 runs. The machine was busier for T42 and T43: the T40 state measured again next to them gave hover 7.7 / 10.0, play full 7.6 / 9.7, play zoom 3.2 / 4.3. Compared run by run with the state before them, T42 is within the noise (slightly faster on play zoom) and T43 makes play full about 0.8 ms faster.
 
 ## Verification
 
