@@ -405,19 +405,41 @@ impl Canvas {
         let (w, h) = (self.width as usize, self.height as usize);
         // SAFETY: the DIB section holds w * h 32-bit pixels and lives as long as `self`.
         let px = unsafe { std::slice::from_raw_parts_mut(self.bits, w * h * 4) };
-        let a = (opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
-        let r = radius.max(0) as f32;
-        for y in 0..h {
-            for x in 0..w {
-                let inside = corner_coverage(x as f32 + 0.5, y as f32 + 0.5, w as f32, h as f32, r);
-                let alpha = (a as f32 * inside).round() as u32;
-                let p = &mut px[(y * w + x) * 4..(y * w + x) * 4 + 4];
+        apply_alpha(px, w, h, opacity, radius);
+    }
+}
+
+/// Set premultiplied alpha on the BGRA pixels `px` (`w` x `h`): every pixel
+/// gets `opacity` (0..1) and the rounded corners fade out. Only pixels in
+/// the corner squares need the coverage maths; all others are a plain
+/// multiply by the same alpha.
+fn apply_alpha(px: &mut [u8], w: usize, h: usize, opacity: f32, radius: i32) {
+    let a = (opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let r = radius.max(0) as f32;
+    let (wf, hf) = (w as f32, h as f32);
+    for y in 0..h {
+        let yc = y as f32 + 0.5;
+        // Rows outside the top and bottom corner bands have no corners.
+        let band = r > 0.0 && (yc < r || yc > hf - r);
+        for (x, p) in px[y * w * 4..(y + 1) * w * 4]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let xc = x as f32 + 0.5;
+            let alpha = if band && (xc < r || xc > wf - r) {
+                (a as f32 * corner_coverage(xc, yc, wf, hf, r)).round() as u32
+            } else {
+                a
+            };
+            if alpha != 255 {
                 // BGRA, premultiplied.
                 for c in &mut p[..3] {
                     *c = (u32::from(*c) * alpha / 255) as u8;
                 }
-                p[3] = alpha as u8;
             }
+            p[3] = alpha as u8;
         }
     }
 }
@@ -483,6 +505,49 @@ mod tests {
         assert_eq!(corner_coverage(0.5, 0.5, 100.0, 50.0, 8.0), 0.0);
         assert_eq!(corner_coverage(50.0, 25.0, 100.0, 50.0, 8.0), 1.0);
         assert_eq!(corner_coverage(8.0, 0.5, 100.0, 50.0, 8.0), 1.0);
+    }
+
+    /// The algorithm before the corner squares were special-cased.
+    fn apply_alpha_reference(px: &mut [u8], w: usize, h: usize, opacity: f32, radius: i32) {
+        let a = (opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
+        let r = radius.max(0) as f32;
+        for y in 0..h {
+            for x in 0..w {
+                let inside = corner_coverage(x as f32 + 0.5, y as f32 + 0.5, w as f32, h as f32, r);
+                let alpha = (a as f32 * inside).round() as u32;
+                let p = &mut px[(y * w + x) * 4..(y * w + x) * 4 + 4];
+                for c in &mut p[..3] {
+                    *c = (u32::from(*c) * alpha / 255) as u8;
+                }
+                p[3] = alpha as u8;
+            }
+        }
+    }
+
+    #[test]
+    fn apply_alpha_matches_the_reference() {
+        let sizes = [
+            (1, 1),
+            (2, 7),
+            (7, 2),
+            (40, 20),
+            (33, 33),
+            (100, 37),
+            (64, 128),
+        ];
+        let radii = [-3, 0, 1, 4, 8, 10, 16, 19, 50];
+        let opacities = [-0.5, 0.0, 0.003, 0.25, 0.5, 0.731, 0.999, 1.0, 2.0];
+        for (w, h) in sizes {
+            let src: Vec<u8> = (0..w * h * 4).map(|i| (i * 37 + i / 3) as u8).collect();
+            for radius in radii {
+                for opacity in opacities {
+                    let (mut new, mut old) = (src.clone(), src.clone());
+                    apply_alpha(&mut new, w, h, opacity, radius);
+                    apply_alpha_reference(&mut old, w, h, opacity, radius);
+                    assert_eq!(new, old, "{w}x{h} radius {radius} opacity {opacity}");
+                }
+            }
+        }
     }
 
     #[test]
