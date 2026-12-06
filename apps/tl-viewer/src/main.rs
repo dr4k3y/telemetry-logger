@@ -108,7 +108,12 @@ struct Shown<'a> {
 
 struct Viewer {
     settings: ViewerState,
+    /// Recordings in the folder (kept until a new listing arrives).
     files: Vec<FileEntry>,
+    /// Sequence number of the latest folder listing started.
+    list_seq: u64,
+    /// A folder listing is running in the background.
+    listing: bool,
     /// Open recordings; the first one decides the stage, the others are
     /// recordings of the same stage added for comparison.
     opens: Vec<Open>,
@@ -158,6 +163,8 @@ impl Viewer {
         let (tx, rx) = channel();
         let mut v = Self {
             files: Vec::new(),
+            list_seq: 0,
+            listing: false,
             settings,
             opens: Vec::new(),
             loading: Vec::new(),
@@ -186,7 +193,7 @@ impl Viewer {
             .folder
             .take()
             .unwrap_or_else(files::logger_output_dir);
-        v.set_folder(folder);
+        v.set_folder(folder, &cc.egui_ctx);
         for (i, p) in paths.into_iter().enumerate() {
             v.open_file(&cc.egui_ctx, p, i > 0);
         }
@@ -204,6 +211,8 @@ impl Viewer {
             .unwrap_or_default();
         Self {
             files: Vec::new(),
+            list_seq: 0,
+            listing: false,
             settings: ViewerState::default(),
             opens,
             loading: Vec::new(),
@@ -232,20 +241,35 @@ impl Viewer {
     /// List the recordings in `dir`. A game's subfolder (`...\ACR`) lists
     /// the folder above it with that game selected, so switching games is
     /// one click instead of another folder.
-    fn set_folder(&mut self, dir: PathBuf) {
+    fn set_folder(&mut self, dir: PathBuf, ctx: &egui::Context) {
         let (root, game) = files::root_and_game(&dir);
         if let Some(g) = game {
             self.settings.game_filter = Some(g.to_string());
         }
-        self.files = files::list(&root);
         self.settings.folder = Some(root);
+        self.list_folder(ctx);
     }
 
     /// Re-read the recordings folder.
-    fn refresh_files(&mut self) {
-        if let Some(dir) = &self.settings.folder {
-            self.files = files::list(dir);
-        }
+    fn refresh_files(&mut self, ctx: &egui::Context) {
+        self.list_folder(ctx);
+    }
+
+    /// Read the recordings folder on a background thread; the list is
+    /// replaced when the result arrives (see `Viewer::receive`).
+    fn list_folder(&mut self, ctx: &egui::Context) {
+        let Some(root) = self.settings.folder.clone() else {
+            return;
+        };
+        self.list_seq += 1;
+        self.listing = true;
+        let (seq, tx, ctx) = (self.list_seq, self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let files = files::list(&root);
+            // The receiver is gone only when the viewer closes: nothing to do then.
+            let _ = tx.send(Msg::Listed { seq, files });
+            ctx.request_repaint();
+        });
     }
 
     /// Ticked channels of `game` (its defaults the first time).
@@ -352,7 +376,7 @@ impl Viewer {
                 if self.settings.folder.is_none()
                     || self.settings.folder.as_ref() == Some(&old_root)
                 {
-                    self.set_folder(new);
+                    self.set_folder(new, ui.ctx());
                 }
             }
             Outcome::Trimmed { changed } => {
@@ -363,7 +387,7 @@ impl Viewer {
                     self.reset_view = true;
                     self.view_x = None;
                 }
-                self.refresh_files();
+                self.refresh_files(ui.ctx());
             }
         }
     }

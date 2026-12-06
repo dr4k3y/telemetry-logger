@@ -7,6 +7,7 @@ use eframe::egui;
 use tl_analysis::{Channel, Columns, Recording};
 
 use crate::Viewer;
+use crate::files::FileEntry;
 use crate::labels::file_name;
 use crate::map::{Tracks, run_tracks};
 use crate::plots::run_ranges;
@@ -15,6 +16,17 @@ pub(crate) enum Msg {
     Opened(PathBuf, Box<Result<(Recording, Columns), String>>),
     /// Channels (indices) requested from a recording and their values.
     Loaded(PathBuf, Vec<usize>, Result<Vec<Vec<f32>>, String>),
+    /// Recordings of a folder listing started with sequence number `seq`.
+    Listed {
+        seq: u64,
+        files: Vec<FileEntry>,
+    },
+}
+
+/// Whether a listing with sequence number `seq` is the newest one started,
+/// so its result may replace the list.
+fn is_latest(seq: u64, latest: u64) -> bool {
+    seq == latest
 }
 
 pub(crate) struct Open {
@@ -156,11 +168,13 @@ impl Viewer {
     }
 
     pub(crate) fn receive(&mut self, ctx: &egui::Context) {
-        let mut handled = false;
+        // Only messages that change the decoded values or the open recordings
+        // change the plot lines.
+        let mut lines_changed = false;
         while let Ok(msg) = self.rx.try_recv() {
-            handled = true;
             match msg {
                 Msg::Opened(path, res) => {
+                    lines_changed = true;
                     let Some(pos) = self.loading.iter().position(|(p, _)| *p == path) else {
                         continue; // superseded by another file
                     };
@@ -189,6 +203,7 @@ impl Viewer {
                     }
                 }
                 Msg::Loaded(path, channels, res) => {
+                    lines_changed = true;
                     let Some(open) = self.opens.iter_mut().find(|o| o.rec.path == path) else {
                         continue;
                     };
@@ -215,11 +230,18 @@ impl Viewer {
                         }
                     }
                 }
+                Msg::Listed { seq, files } => {
+                    // A listing that was overtaken by a newer one is dropped.
+                    if is_latest(seq, self.list_seq) {
+                        self.files = files;
+                        self.listing = false;
+                    }
+                }
             }
         }
         // Lines are made from the open recordings and their decoded values,
         // which may have changed.
-        if handled {
+        if lines_changed {
             self.lines.clear();
         }
     }
@@ -241,5 +263,21 @@ impl Viewer {
                 a.as_deref().unwrap_or("an unknown stage"),
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_latest;
+
+    #[test]
+    fn latest_listing_is_accepted() {
+        assert!(is_latest(3, 3));
+    }
+
+    #[test]
+    fn older_listing_is_rejected() {
+        assert!(!is_latest(2, 3));
+        assert!(!is_latest(0, 1));
     }
 }

@@ -158,10 +158,14 @@ impl Viewer {
                     .set_directory(self.settings.folder.clone().unwrap_or_default())
                     .pick_folder()
             {
-                self.set_folder(dir);
+                self.set_folder(dir, ui.ctx());
             }
             if ui.button("Refresh").clicked() {
-                self.refresh_files();
+                self.refresh_files(ui.ctx());
+            }
+            if self.listing {
+                ui.spinner();
+                ui.label("Listing recordings...");
             }
         });
         if let Some(dir) = &self.settings.folder {
