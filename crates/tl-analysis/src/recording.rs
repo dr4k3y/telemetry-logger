@@ -9,6 +9,7 @@ use anyhow::Result;
 use tl_format::{ChunkRef, Event, Header, Reader};
 
 use crate::channel::Channel;
+use crate::common::CommonChannel;
 use crate::trim::TrimPlan;
 
 /// Channel index (into [`Recording::channels`]) and its value at every frame.
@@ -41,6 +42,19 @@ pub trait GameDecoder: Sync {
     /// Which parts of the recording hold finished runs. `None` keeps every
     /// run; a file with no finished run is still deleted by [`crate::trim_file`].
     fn trim_plan(&self, _rec: &Recording) -> Option<TrimPlan> {
+        None
+    }
+
+    /// Every channel the game publishes live, of all pages the live source
+    /// can read (`Channel::page` names the page), without opening a file.
+    /// Used by overlay widgets. Empty for games without live widgets.
+    fn live_channels(&self) -> Vec<Channel> {
+        Vec::new()
+    }
+
+    /// Name of this game's channel (in [`GameDecoder::live_channels`]) that
+    /// holds `c`, if the game publishes it.
+    fn common_channel(&self, _c: CommonChannel) -> Option<&'static str> {
         None
     }
 }
