@@ -447,32 +447,26 @@ impl Default for DeltaOverlay {
 
 /// Layout of the delta overlay in design units (pixels at 100 % scale on a
 /// 96 DPI monitor). Shared by the overlay and the viewer's placement preview.
-pub mod delta_layout {
-    pub const WIDTH: f32 = 250.0;
-    pub const PAD: f32 = 8.0;
-    pub const MAIN_H: f32 = 44.0;
-    pub const BAR_GAP: f32 = 4.0;
-    pub const BAR_H: f32 = 10.0;
-    pub const INFO_H: f32 = 20.0;
-}
+///
+/// The constants live in `tl-widgets`, next to the drawing.
+pub use tl_widgets::delta::layout as delta_layout;
 
 impl DeltaOverlay {
-    /// Whether the small line under the delta is shown.
-    pub fn shows_info(&self) -> bool {
-        self.show_reference || self.show_predicted || self.show_final
+    /// What the widget shows, without the placement: what
+    /// [`tl_widgets::delta`] draws from.
+    pub fn look(&self) -> tl_widgets::delta::DeltaLook {
+        tl_widgets::delta::DeltaLook {
+            show_bar: self.show_bar,
+            bar_range_s: self.bar_range_s,
+            show_reference: self.show_reference,
+            show_predicted: self.show_predicted,
+            show_final: self.show_final,
+        }
     }
 
     /// Size of the overlay in design units ([`delta_layout`]).
     pub fn size_units(&self) -> (f32, f32) {
-        use delta_layout::*;
-        let mut h = PAD * 2.0 + MAIN_H;
-        if self.show_bar {
-            h += BAR_GAP + BAR_H;
-        }
-        if self.shows_info() {
-            h += INFO_H;
-        }
-        (WIDTH, h)
+        self.look().size_units()
     }
 
     /// Pixels per design unit on a monitor with `dpi`.

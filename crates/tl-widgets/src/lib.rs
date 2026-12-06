@@ -11,6 +11,7 @@
 mod build;
 mod color;
 mod compile;
+pub mod delta;
 mod draw;
 pub mod eval;
 mod expr;

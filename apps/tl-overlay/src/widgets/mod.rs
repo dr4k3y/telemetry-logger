@@ -1,22 +1,12 @@
-//! Overlay widgets. Each one turns what is known into a description (pure,
-//! compared to skip redrawing when nothing changed) and a
-//! [`DisplayList`], which [`paint_list`] paints into the canvas of its own
-//! window. A new overlay is a new module here plus its section in
-//! `tl_settings::overlay_config`.
+//! Overlay widgets. Each one is turned into a [`DisplayList`] (pure, by
+//! `tl-widgets`, compared to skip redrawing when nothing changed), which
+//! [`paint_list`] paints into the canvas of its own window. A new overlay is a
+//! new module here plus its section in `tl_settings::overlay_config`.
 
 pub mod delta;
 
 use tl_widgets::{DisplayList, DrawOp, PxRect};
 use tl_win::overlay::{Align, Canvas, Rect, Rgb, TextStyle};
-
-/// Colours shared by the widgets.
-pub const BACKGROUND: tl_widgets::Rgb = tl_widgets::Rgb(0x14, 0x16, 0x1a);
-pub const TEXT: tl_widgets::Rgb = tl_widgets::Rgb(0xf0, 0xf0, 0xf0);
-pub const DIM: tl_widgets::Rgb = tl_widgets::Rgb(0x9a, 0x9e, 0xa6);
-pub const GAIN: tl_widgets::Rgb = tl_widgets::Rgb(0x3c, 0xc8, 0x6e);
-pub const LOSS: tl_widgets::Rgb = tl_widgets::Rgb(0xe8, 0x4a, 0x5f);
-pub const BEST: tl_widgets::Rgb = tl_widgets::Rgb(0xc0, 0x6c, 0xff);
-pub const EDIT: tl_widgets::Rgb = tl_widgets::EDIT_OUTLINE;
 
 /// Run the ops of `list` in order on `canvas`. The caller finishes the
 /// canvas with [`Canvas::finish`].

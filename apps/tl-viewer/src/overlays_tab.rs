@@ -15,12 +15,11 @@ use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, RichText, Sense, Strok
 use tl_settings::Config;
 use tl_settings::overlay_config::{
     BAR_RANGE_S, DeltaOverlay, OPACITY_RANGE, OverlaysSection, Placement, ReferenceMode,
-    SCALE_RANGE, STEERING_LOCK_RANGE, SteeringLock, WidgetId, delta_layout, fractions, place,
-    unit_px,
+    SCALE_RANGE, STEERING_LOCK_RANGE, SteeringLock, WidgetId, fractions, place, unit_px,
 };
+use tl_widgets::delta::{self, DeltaLook, DeltaValues};
 use tl_widgets::{
-    Align, DisplayList, DrawOp, EDIT_OUTLINE, PxRect, Rgba, SampleValues, TEMPLATES, Widget, build,
-    template_widget,
+    DisplayList, DrawOp, EDIT_OUTLINE, SampleValues, TEMPLATES, Widget, build, template_widget,
 };
 use tl_win::overlay::{Monitor, monitors};
 
@@ -815,7 +814,7 @@ impl OverlaysTab {
                 let list = match slot.id {
                     WidgetId::Delta => {
                         let unit = o.delta.unit_px(m.dpi);
-                        delta_list = delta_sample_list(slot.size_px(), unit);
+                        delta_list = delta_thumbnail(&o.delta.look(), unit);
                         &delta_list
                     }
                     WidgetId::Custom(n) => {
@@ -887,15 +886,6 @@ struct Slot {
     rect: Rect,
 }
 
-impl Slot {
-    fn size_px(&self) -> (i32, i32) {
-        (
-            self.rect.width().round() as i32,
-            self.rect.height().round() as i32,
-        )
-    }
-}
-
 /// Whether the widget exists and is switched on.
 fn is_enabled(o: &OverlaysSection, id: WidgetId) -> bool {
     match id {
@@ -952,41 +942,19 @@ fn hit(slots: &[Slot], pos: Pos2) -> Option<WidgetId> {
         .map(|s| s.id)
 }
 
-/// How the time delta looks in the thumbnail: a dark rounded box of its
-/// real size `size` (pixels, `unit` pixels per design unit) with a sample
-/// delta. A shared display list of the delta could move to `tl-widgets`.
-fn delta_sample_list(size: (i32, i32), unit: f32) -> DisplayList {
-    let (w, h) = (size.0 as f32, size.1 as f32);
-    let pad = delta_layout::PAD * unit;
-    DisplayList {
-        width: size.0,
-        height: size.1,
-        ops: vec![
-            DrawOp::Rect {
-                r: PxRect {
-                    x: 0.0,
-                    y: 0.0,
-                    w,
-                    h,
-                },
-                color: Rgba(0x14, 0x16, 0x1a, 0xff),
-                radius: 6.0 * unit,
-            },
-            DrawOp::Text {
-                r: PxRect {
-                    x: pad,
-                    y: pad,
-                    w: (w - 2.0 * pad).max(0.0),
-                    h: delta_layout::MAIN_H * unit,
-                },
-                text: "+0.42".into(),
-                px: 40.0 * unit,
-                bold: true,
-                color: Rgba(0xf0, 0xf0, 0xf0, 0xff),
-                align: Align::Center,
-            },
-        ],
+/// How the time delta looks in the thumbnail: what the overlay draws for
+/// `look` (`unit` pixels per design unit) with the sample values, in its
+/// real size, with the overlay's rounded corners.
+fn delta_thumbnail(look: &DeltaLook, unit: f32) -> DisplayList {
+    let frame = delta::frame(&DeltaValues::SAMPLE, look, unit, false);
+    let mut list = DisplayList::default();
+    delta::display_list_into(&frame, &mut list);
+    // The overlay rounds the corners of its window; the thumbnail rounds
+    // the background instead.
+    if let Some(DrawOp::Rect { radius, .. }) = list.ops.first_mut() {
+        *radius = delta::corner_px(&frame) as f32;
     }
+    list
 }
 
 /// Name of a widget for lists (cut when long, a placeholder when empty).
@@ -1176,7 +1144,11 @@ mod tests {
         assert_eq!(ids, [WidgetId::Custom(1), WidgetId::Delta]);
         // Real size at 96 DPI and scale 1.
         let (w, h) = o.delta.size_px(96);
-        assert_eq!(slots[1].size_px(), (w, h));
+        let r = slots[1].rect;
+        assert_eq!(
+            (r.width().round() as i32, r.height().round() as i32),
+            (w, h)
+        );
         // The other monitor.
         let on_second = thumb_slots(&o, WidgetId::Delta, 1, 2, (1920, 1080), 96);
         assert_eq!(on_second.len(), 1);
@@ -1249,14 +1221,23 @@ mod tests {
     }
 
     #[test]
-    fn delta_sample_has_its_real_size() {
-        let list = delta_sample_list((250, 80), 1.0);
-        assert_eq!((list.width, list.height), (250, 80));
+    fn delta_thumbnail_has_its_real_size() {
+        let o = DeltaOverlay::default();
+        for dpi in [96, 144, 192] {
+            let list = delta_thumbnail(&o.look(), o.unit_px(dpi));
+            assert_eq!((list.width, list.height), o.size_px(dpi), "dpi {dpi}");
+        }
+        let list = delta_thumbnail(&o.look(), 1.0);
         assert!(
             list.ops
                 .iter()
-                .any(|op| matches!(op, DrawOp::Text { text, .. } if text == "+0.42"))
+                .any(|op| matches!(op, DrawOp::Text { text, .. } if text == "\u{2212}0.42"))
         );
+        // The background is rounded as the overlay's window is.
+        assert!(matches!(
+            list.ops.first(),
+            Some(DrawOp::Rect { radius, .. }) if *radius == 8.0
+        ));
     }
 
     #[test]

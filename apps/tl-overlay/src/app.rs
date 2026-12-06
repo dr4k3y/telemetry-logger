@@ -28,6 +28,7 @@ use tl_settings::overlay_config::{
     CustomWidgetConfig, DeltaOverlay, Placement, ReferenceMode, SteeringLock, WidgetId, fractions,
     place, save_widget_placement, steering_lock_in, unit_px,
 };
+use tl_widgets::delta as delta_widget;
 use tl_widgets::{CompiledWidget, SampleValues, Values, Widget, build_into};
 use tl_win::ProcessWatch;
 use tl_win::overlay::{Monitor, WindowEvent, monitors};
@@ -642,17 +643,18 @@ impl App {
                     let unit = self.delta.unit_px(m.dpi);
                     // New values too soon after the last drawing, at the same
                     // size and place, would not be drawn: do not build them.
-                    let size = delta::size_px(&self.delta, unit);
+                    let look = self.delta.look();
+                    let size = delta_widget::size_px(&look, unit);
                     let p = self.delta.placement;
                     if slot.too_soon(size, place(area(&m), size, p.x, p.y), now) {
                         continue;
                     }
-                    let frame = delta::frame(view, &self.delta, unit, self.edit);
-                    delta::display_list_into(&frame, &mut slot.next);
+                    let frame = delta_widget::frame(&delta::values(view), &look, unit, self.edit);
+                    delta_widget::display_list_into(&frame, &mut slot.next);
                     (
                         self.delta.placement,
                         self.delta.opacity.max(edit_opacity),
-                        delta::corner_px(&frame),
+                        delta_widget::corner_px(&frame),
                     )
                 }
                 WidgetId::Custom(n) => {
