@@ -118,10 +118,25 @@ fn corner_text(c: &Corner) -> Text {
     Text::new("", at, format!("T{}", c.number))
 }
 
-/// True if `p` lies in the square of half-width `half` around `center`
-/// (edges included), on both axes.
-pub(crate) fn in_box(p: [f64; 2], center: [f64; 2], half: f64) -> bool {
-    (p[0] - center[0]).abs() <= half && (p[1] - center[1]).abs() <= half
+/// True if `p` lies in the box of half-widths `half` (east, north) around
+/// `center` (edges included).
+pub(crate) fn in_box(p: [f64; 2], center: [f64; 2], half: [f64; 2]) -> bool {
+    (p[0] - center[0]).abs() <= half[0] && (p[1] - center[1]).abs() <= half[1]
+}
+
+/// Labels a little outside the visible area are still drawn, so a label
+/// whose text reaches into view is not cut off.
+const LABEL_MARGIN: f64 = 1.2;
+
+/// Half-widths (east, north) of the area a close-up map of `size` (points)
+/// shows around its centre: `half` on the shorter side, more on the longer
+/// side (the map keeps its 1:1 aspect), times [`LABEL_MARGIN`].
+pub(crate) fn label_box(half: f64, size: egui::Vec2) -> [f64; 2] {
+    let (w, h) = (f64::from(size.x.max(1.0)), f64::from(size.y.max(1.0)));
+    [
+        half * (w / h).max(1.0) * LABEL_MARGIN,
+        half * (h / w).max(1.0) * LABEL_MARGIN,
+    ]
 }
 
 /// Map position of `run`'s car at plot x `x`, interpolated between samples
@@ -246,10 +261,11 @@ pub(crate) fn zoom_map_plot(
                 }
             }
             if let Some(set) = corners {
+                let halves = label_box(half, pu.response().rect.size());
                 for c in set.list.iter() {
-                    // Labels far outside the box are not drawn. Without a
-                    // centre every label is drawn, as before.
-                    if center.is_none_or(|ce| in_box(c.apex_pos, ce, half)) {
+                    // Labels far outside the visible area are not drawn.
+                    // Without a centre every label is drawn, as before.
+                    if center.is_none_or(|ce| in_box(c.apex_pos, ce, halves)) {
                         pu.text(corner_text(c));
                     }
                 }
@@ -321,12 +337,24 @@ mod tests {
 
     #[test]
     fn in_box_includes_edges_on_both_axes() {
-        let (center, half) = ([10.0, 20.0], 5.0);
+        let center = [10.0, 20.0];
+        let half = [5.0, 2.0];
         assert!(in_box([10.0, 20.0], center, half));
-        assert!(in_box([15.0, 25.0], center, half));
-        assert!(in_box([5.0, 15.0], center, half));
+        assert!(in_box([15.0, 22.0], center, half));
+        assert!(in_box([5.0, 18.0], center, half));
         assert!(!in_box([15.1, 20.0], center, half));
-        assert!(!in_box([10.0, 25.5], center, half));
+        assert!(!in_box([10.0, 22.5], center, half));
         assert!(!in_box([4.9, 20.0], center, half));
+    }
+
+    #[test]
+    fn label_box_covers_the_longer_side() {
+        // A map twice as wide as high shows twice the distance east-west.
+        let [x, y] = label_box(100.0, egui::vec2(400.0, 200.0));
+        assert!((x - 200.0 * LABEL_MARGIN).abs() < 1e-9);
+        assert!((y - 100.0 * LABEL_MARGIN).abs() < 1e-9);
+        let [x, y] = label_box(100.0, egui::vec2(200.0, 400.0));
+        assert!((x - 100.0 * LABEL_MARGIN).abs() < 1e-9);
+        assert!((y - 200.0 * LABEL_MARGIN).abs() < 1e-9);
     }
 }
