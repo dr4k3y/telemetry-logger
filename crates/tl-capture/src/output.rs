@@ -56,10 +56,15 @@ pub struct NameFields<'a> {
     pub track: &'a str,
 }
 
+/// Name of the subfolder the recordings of game `id` go to (`ACR`, `LMU`).
+pub fn game_folder(id: &str) -> String {
+    id.to_uppercase()
+}
+
 impl OutputConfig {
     fn game_dir(&self, base: &Path, game: &str) -> PathBuf {
         if self.per_game_subfolders {
-            base.join(game.to_uppercase())
+            base.join(game_folder(game))
         } else {
             base.to_path_buf()
         }

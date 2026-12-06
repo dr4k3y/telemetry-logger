@@ -121,21 +121,9 @@ impl Viewer {
             });
             return;
         }
-        // Arrow keys step through the corners, unless a text field has focus
-        // (the channel filter). Before the flags below are taken, so a
-        // selection made in this frame applies in this frame.
-        if !ui.ctx().egui_wants_keyboard_input() {
-            let forward = ui.input(|i| {
-                (i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowRight))
-                    .then(|| i.key_pressed(egui::Key::ArrowRight))
-            });
-            let len = self.corners.as_ref().map_or(0, |c| c.list.len());
-            if let Some(forward) = forward
-                && let Some(next) = step_corner(self.selected_corner, len, forward)
-            {
-                self.select_corner(Some(next));
-            }
-        }
+        // Before the flags below are taken, so a selection made in this frame
+        // applies in this frame.
+        self.corner_keys(ui);
         // Also before the flags are taken: a page turn applies in this frame.
         self.advance_playback(ui.ctx());
         ui.horizontal(|ui| {
@@ -154,18 +142,13 @@ impl Viewer {
         // use them while `runs` borrows it; put back after the scroll area.
         let mut lines = std::mem::take(&mut self.lines);
         let runs = self.shown_runs();
-        let mut hover = None;
-        let mut view = None;
-        // Range of the plot under the pointer: it may have been zoomed in this
-        // frame, before the other plots follow it (during playback they get
-        // the old range in this frame).
-        let mut active_view = None;
+        let mut out = FrameOut::default();
         if reset || zoom.is_some() {
             ui.ctx().request_repaint();
         }
 
         // Corner markers, once per frame, on the reference run's axis.
-        let marks = match (&self.corners, delta_reference(&runs)) {
+        let corner_list = match (&self.corners, delta_reference(&runs)) {
             (Some(set), Some(i)) => corner_marks(&set.list, runs[i].run, axis),
             _ => Vec::new(),
         };
@@ -174,7 +157,7 @@ impl Viewer {
             .and_then(|i| self.corners.as_ref()?.list.get(i))
             .map(|c| c.number);
         let marks = Marks {
-            corners: &marks,
+            corners: &corner_list,
             selected,
             play_x: self.playback.x.filter(|_| axis == XAxis::Time),
         };
@@ -186,9 +169,16 @@ impl Viewer {
             .filter(|&k| self.catalog.iter().any(|c| c.name == self.channels[k]))
             .collect();
         let mut slots: Vec<(f32, f32)> = Vec::with_capacity(order.len());
-        let mut drag_started = None;
         let dragged = self.plot_drag.as_deref();
-        let link = Id::unique("x-link");
+        let frame = PlotFrame {
+            runs: &runs,
+            axis,
+            link: Id::unique("x-link"),
+            reset,
+            zoom,
+            marks: &marks,
+            dragged,
+        };
         egui::ScrollArea::vertical()
             .id_salt("plots")
             .show(ui, |ui| {
@@ -197,49 +187,15 @@ impl Viewer {
                     && runs.len() > 1
                     && plot_visible(ui)
                 {
-                    let out = delta_plot(
-                        ui, &runs, reference, axis, link, reset, zoom, &marks, &mut lines,
+                    let o = delta_plot(
+                        ui, &runs, reference, axis, frame.link, reset, zoom, &marks, &mut lines,
                     );
-                    hover = out.hover;
-                    active_view = out.active.then_some(out.view);
+                    out.hover = o.hover;
+                    out.active_view = o.active.then_some(o.view);
                 }
                 for &k in &order {
                     let top = ui.cursor().min.y;
-                    let name = &self.channels[k];
-                    'entry: {
-                        let Some(ci) = self.catalog.iter().position(|c| &c.name == name) else {
-                            break 'entry;
-                        };
-                        let ch = &self.catalog[ci];
-                        if runs.iter().any(|s| s.open.failed.contains(&ci)) {
-                            ui.weak(format!("{name}: cannot be decoded"));
-                            break 'entry;
-                        }
-                        if runs.iter().any(|s| !s.open.data.contains_key(&ci)) {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label(format!("decoding {name}..."));
-                            });
-                            break 'entry;
-                        }
-                        if !plot_visible(ui) {
-                            break 'entry;
-                        }
-                        let left = ui.cursor().min.x;
-                        let out = channel_plot(
-                            ui, &runs, ci, ch, axis, link, reset, zoom, &marks, &mut lines,
-                        );
-                        view = Some(out.view);
-                        if out.active {
-                            active_view = Some(out.view);
-                        }
-                        hover = out.hover.or(hover);
-                        let handle = handle_rect(left, out.rect);
-                        let dragging = dragged == Some(name.as_str());
-                        if plot_handle(ui, handle, name, dragging).drag_started() {
-                            drag_started = Some(name.clone());
-                        }
-                    }
+                    frame.channel_entry(ui, &self.catalog, &self.channels[k], &mut lines, &mut out);
                     slots.push((top, ui.cursor().min.y));
                 }
                 if let Some(name) = dragged {
@@ -248,11 +204,35 @@ impl Viewer {
             });
         lines.end_frame();
         self.lines = lines;
-        if drag_started.is_some() {
-            self.plot_drag = drag_started;
+        if out.drag_started.is_some() {
+            self.plot_drag = out.drag_started.take();
         }
         self.drop_plot(ui.ctx(), &order, &slots);
-        let play_x = marks.play_x;
+        self.follow_plots(ui, axis, marks.play_x, &out);
+    }
+
+    /// Arrow keys step through the corners, unless a text field has focus
+    /// (the channel filter).
+    fn corner_keys(&mut self, ui: &egui::Ui) {
+        if ui.ctx().egui_wants_keyboard_input() {
+            return;
+        }
+        let forward = ui.input(|i| {
+            (i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowRight))
+                .then(|| i.key_pressed(egui::Key::ArrowRight))
+        });
+        let len = self.corners.as_ref().map_or(0, |c| c.list.len());
+        if let Some(forward) = forward
+            && let Some(next) = step_corner(self.selected_corner, len, forward)
+        {
+            self.select_corner(Some(next));
+        }
+    }
+
+    /// After the plots: a click moves the playhead, and the cursor and the
+    /// visible range follow what the plots reported.
+    fn follow_plots(&mut self, ui: &egui::Ui, axis: XAxis, play_x: Option<f64>, out: &FrameOut) {
+        let hover = out.hover;
         // A click on a plot moves the playhead there (time axis only).
         if axis == XAxis::Time && hover.is_some() && ui.input(|i| i.pointer.primary_clicked()) {
             self.playback.x = hover;
@@ -264,8 +244,90 @@ impl Viewer {
         } else if hover.is_some() || !ui.ctx().is_pointer_over_egui() {
             self.hover_x = hover.or(play_x);
         }
-        if let Some(v) = active_view.or(view) {
+        if let Some(v) = out.active_view.or(out.view) {
             self.view_x = Some(v);
+        }
+    }
+}
+
+/// What the plots of one frame report back to [`Viewer::central`].
+#[derive(Default)]
+struct FrameOut {
+    /// Cursor x of the hovered plot.
+    hover: Option<f64>,
+    /// Visible x range of the last plot.
+    view: Option<(f64, f64)>,
+    /// Range of the plot under the pointer: it may have been zoomed in this
+    /// frame, before the other plots follow it (during playback they get
+    /// the old range in this frame).
+    active_view: Option<(f64, f64)>,
+    /// A plot handle was grabbed: the channel name.
+    drag_started: Option<String>,
+}
+
+/// What every plot of one frame shares.
+struct PlotFrame<'a> {
+    runs: &'a [Shown<'a>],
+    axis: XAxis,
+    link: Id,
+    reset: bool,
+    zoom: Option<(f64, f64)>,
+    marks: &'a Marks<'a>,
+    /// The channel whose plot is being dragged.
+    dragged: Option<&'a str>,
+}
+
+impl PlotFrame<'_> {
+    /// The plot of channel `name` with its drag handle, or a line saying why
+    /// there is none.
+    fn channel_entry(
+        &self,
+        ui: &mut egui::Ui,
+        catalog: &[Channel],
+        name: &String,
+        lines: &mut LineCache,
+        out: &mut FrameOut,
+    ) {
+        let runs = self.runs;
+        let Some(ci) = catalog.iter().position(|c| &c.name == name) else {
+            return;
+        };
+        if runs.iter().any(|s| s.open.failed.contains(&ci)) {
+            ui.weak(format!("{name}: cannot be decoded"));
+            return;
+        }
+        if runs.iter().any(|s| !s.open.data.contains_key(&ci)) {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!("decoding {name}..."));
+            });
+            return;
+        }
+        if !plot_visible(ui) {
+            return;
+        }
+        let left = ui.cursor().min.x;
+        let o = channel_plot(
+            ui,
+            runs,
+            ci,
+            &catalog[ci],
+            self.axis,
+            self.link,
+            self.reset,
+            self.zoom,
+            self.marks,
+            lines,
+        );
+        out.view = Some(o.view);
+        if o.active {
+            out.active_view = Some(o.view);
+        }
+        out.hover = o.hover.or(out.hover);
+        let handle = handle_rect(left, o.rect);
+        let dragging = self.dragged == Some(name.as_str());
+        if plot_handle(ui, handle, name, dragging).drag_started() {
+            out.drag_started = Some(name.clone());
         }
     }
 }

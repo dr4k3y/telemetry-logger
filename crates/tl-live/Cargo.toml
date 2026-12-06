@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 tl-analysis.workspace = true
+tl-widgets.workspace = true
 
 [lints]
 workspace = true

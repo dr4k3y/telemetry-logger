@@ -5,6 +5,9 @@
 //! Scoring (and with it the distance along the track) is published at only
 //! ~5 Hz, so between scoring updates the distance is extrapolated with the
 //! car's speed. Reading stays passive, as in [`LmuSource`].
+//!
+//! [`LiveSource::read_page`] gives the `telemetry` page: the player's
+//! telemetry record, the same bytes the capture source records.
 
 use std::io;
 
@@ -19,7 +22,7 @@ use crate::layout::{
     vehicle_scoring_offset,
 };
 use crate::source::{LmuSource, SCORING_ET, TELEM_ET, TELEM_ID};
-use crate::{GAME_ID, cstr};
+use crate::{GAME_ID, TELEMETRY_PAGE, cstr};
 
 const TELEM_LAP: usize = offset_of!(Telemetry, lap_number);
 const TELEM_LAP_START: usize = offset_of!(Telemetry, lap_start_et);
@@ -201,5 +204,101 @@ impl LiveSource for LmuLive {
         let s = Scoring::read_from_bytes(&bytes).ok()?;
         let track = cstr(&s.track_name);
         (!track.is_empty()).then_some(track)
+    }
+
+    fn car(&mut self) -> Option<String> {
+        if !self.source.is_attached() {
+            return None;
+        }
+        self.source.car()
+    }
+
+    /// Only `telemetry`, the player's record (no page while the player is
+    /// not in a car). Copied like the capture source does: until two copies
+    /// in a row are equal.
+    fn read_page(&mut self, page: &str, buf: &mut Vec<u8>) -> bool {
+        if page != TELEMETRY_PAGE || !self.source.is_attached() {
+            return false;
+        }
+        let Some(idx) = self.source.player_index() else {
+            return false;
+        };
+        buf.resize(size_of::<Telemetry>(), 0);
+        self.source.copy_stable(telemetry_offset(idx), buf)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Names;
+    use crate::channels::telemetry_channels;
+    use crate::layout::{LAYOUT_SIZE, PLAYER_HAS_VEHICLE_OFFSET, PLAYER_INDEX_OFFSET};
+    use crate::source::PAGE_TELEMETRY;
+    use tl_win::OwnedMapping;
+    use zerocopy::{FromZeros, IntoBytes};
+
+    fn value(name: &str, raw: &[u8]) -> f32 {
+        telemetry_channels()
+            .into_iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("no channel {name}"))
+            .value(raw)
+    }
+
+    #[test]
+    fn read_page_copies_the_players_telemetry() {
+        let mut live = LmuLive::simulated();
+        let mut buf = Vec::new();
+        assert!(!live.read_page(TELEMETRY_PAGE, &mut buf), "not attached");
+
+        let mut map = match OwnedMapping::create(Names::Simulator.mapping(), LAYOUT_SIZE) {
+            Ok(map) => map,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                eprintln!(
+                    "skipped: the simulator mapping already exists (tl-dev lmu-sim running?)"
+                );
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        assert!(live.attach().unwrap());
+
+        // Another car in slot 0, the player in slot 2.
+        let mut other = Telemetry::new_zeroed();
+        other.engine_rpm = 1000.0;
+        map.write(telemetry_offset(0), other.as_bytes());
+        let mut player = Telemetry::new_zeroed();
+        player.id = 5;
+        player.elapsed_time = 12.5;
+        player.engine_rpm = 6543.0;
+        player.gear = 3;
+        player.unfiltered_throttle = 0.25;
+        map.write(telemetry_offset(2), player.as_bytes());
+        map.write(PLAYER_INDEX_OFFSET, &[2]);
+        assert!(
+            !live.read_page(TELEMETRY_PAGE, &mut buf),
+            "the player is not in a car"
+        );
+
+        map.write(PLAYER_HAS_VEHICLE_OFFSET, &[1]);
+        assert!(live.read_page(TELEMETRY_PAGE, &mut buf));
+        assert_eq!(buf, player.as_bytes());
+        assert_eq!(value("engine_rpm", &buf), 6543.0);
+        assert_eq!(value("gear", &buf), 3.0);
+        assert_eq!(value("throttle", &buf), 25.0);
+
+        // The same bytes the capture source records.
+        let mut source = LmuSource::simulated();
+        assert!(source.attach().unwrap());
+        let mut recorded = vec![0u8; size_of::<Telemetry>()];
+        assert!(source.read_if_changed(PAGE_TELEMETRY, &mut recorded));
+        assert_eq!(buf, recorded);
+
+        assert!(!live.read_page("scoring", &mut buf), "no scoring page");
+        assert!(!live.read_page("physics", &mut buf), "unknown page");
+
+        live.detach();
+        assert!(!live.read_page(TELEMETRY_PAGE, &mut buf), "detached");
     }
 }

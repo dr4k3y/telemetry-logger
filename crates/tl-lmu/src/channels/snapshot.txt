@@ -1,0 +1,168 @@
+Channel { page: "telemetry", group: "speed_kmh", name: "speed_kmh", offset: 200, kind: F64, unit: "km/h", scale: -3.6, add: 0.0 }
+Channel { page: "telemetry", group: "engine_rpm", name: "engine_rpm", offset: 356, kind: F64, unit: "rpm", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "gear", name: "gear", offset: 352, kind: I32, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "throttle", name: "throttle", offset: 388, kind: F64, unit: "%", scale: 100.0, add: 0.0 }
+Channel { page: "telemetry", group: "brake", name: "brake", offset: 396, kind: F64, unit: "%", scale: 100.0, add: 0.0 }
+Channel { page: "telemetry", group: "steering", name: "steering", offset: 404, kind: F64, unit: "%", scale: 100.0, add: 0.0 }
+Channel { page: "telemetry", group: "steering_input", name: "steering_input", offset: 404, kind: F64, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "steering_wheel_range", name: "steering_wheel_range", offset: 660, kind: F32, unit: "°", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "clutch", name: "clutch", offset: 412, kind: F64, unit: "%", scale: 100.0, add: 0.0 }
+Channel { page: "telemetry", group: "filtered_throttle", name: "filtered_throttle", offset: 420, kind: F64, unit: "%", scale: 100.0, add: 0.0 }
+Channel { page: "telemetry", group: "filtered_brake", name: "filtered_brake", offset: 428, kind: F64, unit: "%", scale: 100.0, add: 0.0 }
+Channel { page: "telemetry", group: "filtered_steering", name: "filtered_steering", offset: 436, kind: F64, unit: "%", scale: 100.0, add: 0.0 }
+Channel { page: "telemetry", group: "filtered_clutch", name: "filtered_clutch", offset: 444, kind: F64, unit: "%", scale: 100.0, add: 0.0 }
+Channel { page: "telemetry", group: "steering_shaft_torque", name: "steering_shaft_torque", offset: 452, kind: F64, unit: "Nm", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "engine_torque", name: "engine_torque", offset: 592, kind: F64, unit: "Nm", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "engine_max_rpm", name: "engine_max_rpm", offset: 532, kind: F64, unit: "rpm", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "clutch_rpm", name: "clutch_rpm", offset: 380, kind: F64, unit: "rpm", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "engine_water_temp", name: "engine_water_temp", offset: 364, kind: F64, unit: "°C", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "engine_oil_temp", name: "engine_oil_temp", offset: 372, kind: F64, unit: "°C", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "turbo_boost_pressure", name: "turbo_boost_pressure", offset: 672, kind: F64, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "fuel", name: "fuel", offset: 524, kind: F64, unit: "l", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "battery_charge", name: "battery_charge", offset: 704, kind: F64, unit: "%", scale: 100.0, add: 0.0 }
+Channel { page: "telemetry", group: "electric_motor_torque", name: "electric_motor_torque", offset: 712, kind: F64, unit: "Nm", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "electric_motor_rpm", name: "electric_motor_rpm", offset: 720, kind: F64, unit: "rpm", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "electric_motor_temp", name: "electric_motor_temp", offset: 728, kind: F64, unit: "°C", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "regen", name: "regen", offset: 768, kind: F32, unit: "kW", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "soc", name: "soc", offset: 772, kind: F32, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "virtual_energy", name: "virtual_energy", offset: 776, kind: F32, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "abs_active", name: "abs_active", offset: 746, kind: U8, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "tc_active", name: "tc_active", offset: 747, kind: U8, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "tc", name: "tc", offset: 750, kind: U8, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "tc_slip", name: "tc_slip", offset: 752, kind: U8, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "tc_cut", name: "tc_cut", offset: 754, kind: U8, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "abs", name: "abs", offset: 756, kind: U8, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "motor_map", name: "motor_map", offset: 758, kind: U8, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "migration", name: "migration", offset: 760, kind: U8, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "front_anti_sway", name: "front_anti_sway", offset: 762, kind: U8, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "rear_anti_sway", name: "rear_anti_sway", offset: 764, kind: U8, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "speed_limiter_active", name: "speed_limiter_active", offset: 748, kind: U8, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "lap_invalidated", name: "lap_invalidated", offset: 745, kind: U8, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "track_limits_steps", name: "track_limits_steps", offset: 767, kind: U8, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "rear_brake_bias", name: "rear_brake_bias", offset: 664, kind: F64, unit: "%", scale: 100.0, add: 0.0 }
+Channel { page: "telemetry", group: "delta_best", name: "delta_best", offset: 696, kind: F64, unit: "s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "lap_number", name: "lap_number", offset: 20, kind: I32, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "local_vel", name: "local_vel x", offset: 184, kind: F64, unit: "m/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "local_vel", name: "local_vel y", offset: 192, kind: F64, unit: "m/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "local_vel", name: "local_vel z", offset: 200, kind: F64, unit: "m/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "local_accel", name: "local_accel x", offset: 208, kind: F64, unit: "g", scale: 0.10197162, add: 0.0 }
+Channel { page: "telemetry", group: "local_accel", name: "local_accel y", offset: 216, kind: F64, unit: "g", scale: 0.10197162, add: 0.0 }
+Channel { page: "telemetry", group: "local_accel", name: "local_accel z", offset: 224, kind: F64, unit: "g", scale: 0.10197162, add: 0.0 }
+Channel { page: "telemetry", group: "local_rot", name: "local_rot x", offset: 304, kind: F64, unit: "°/s", scale: 57.295776, add: 0.0 }
+Channel { page: "telemetry", group: "local_rot", name: "local_rot y", offset: 312, kind: F64, unit: "°/s", scale: 57.295776, add: 0.0 }
+Channel { page: "telemetry", group: "local_rot", name: "local_rot z", offset: 320, kind: F64, unit: "°/s", scale: 57.295776, add: 0.0 }
+Channel { page: "telemetry", group: "front_ride_height", name: "front_ride_height", offset: 484, kind: F64, unit: "mm", scale: 1000.0, add: 0.0 }
+Channel { page: "telemetry", group: "rear_ride_height", name: "rear_ride_height", offset: 492, kind: F64, unit: "mm", scale: 1000.0, add: 0.0 }
+Channel { page: "telemetry", group: "front_wing_height", name: "front_wing_height", offset: 476, kind: F64, unit: "mm", scale: 1000.0, add: 0.0 }
+Channel { page: "telemetry", group: "front_downforce", name: "front_downforce", offset: 508, kind: F64, unit: "N", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "rear_downforce", name: "rear_downforce", offset: 516, kind: F64, unit: "N", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "drag", name: "drag", offset: 500, kind: F64, unit: "N", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "front_3rd_deflection", name: "front_3rd_deflection", offset: 460, kind: F64, unit: "mm", scale: 1000.0, add: 0.0 }
+Channel { page: "telemetry", group: "rear_3rd_deflection", name: "rear_3rd_deflection", offset: 468, kind: F64, unit: "mm", scale: 1000.0, add: 0.0 }
+Channel { page: "telemetry", group: "pos", name: "pos x", offset: 160, kind: F64, unit: "m", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "pos", name: "pos y", offset: 168, kind: F64, unit: "m", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "pos", name: "pos z", offset: 176, kind: F64, unit: "m", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "suspension_deflection", name: "suspension_deflection FL", offset: 848, kind: F64, unit: "mm", scale: 1000.0, add: 0.0 }
+Channel { page: "telemetry", group: "suspension_deflection", name: "suspension_deflection FR", offset: 1108, kind: F64, unit: "mm", scale: 1000.0, add: 0.0 }
+Channel { page: "telemetry", group: "suspension_deflection", name: "suspension_deflection RL", offset: 1368, kind: F64, unit: "mm", scale: 1000.0, add: 0.0 }
+Channel { page: "telemetry", group: "suspension_deflection", name: "suspension_deflection RR", offset: 1628, kind: F64, unit: "mm", scale: 1000.0, add: 0.0 }
+Channel { page: "telemetry", group: "ride_height", name: "ride_height FL", offset: 856, kind: F64, unit: "mm", scale: 1000.0, add: 0.0 }
+Channel { page: "telemetry", group: "ride_height", name: "ride_height FR", offset: 1116, kind: F64, unit: "mm", scale: 1000.0, add: 0.0 }
+Channel { page: "telemetry", group: "ride_height", name: "ride_height RL", offset: 1376, kind: F64, unit: "mm", scale: 1000.0, add: 0.0 }
+Channel { page: "telemetry", group: "ride_height", name: "ride_height RR", offset: 1636, kind: F64, unit: "mm", scale: 1000.0, add: 0.0 }
+Channel { page: "telemetry", group: "susp_force", name: "susp_force FL", offset: 864, kind: F64, unit: "N", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "susp_force", name: "susp_force FR", offset: 1124, kind: F64, unit: "N", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "susp_force", name: "susp_force RL", offset: 1384, kind: F64, unit: "N", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "susp_force", name: "susp_force RR", offset: 1644, kind: F64, unit: "N", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "brake_temp", name: "brake_temp FL", offset: 872, kind: F64, unit: "°C", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "brake_temp", name: "brake_temp FR", offset: 1132, kind: F64, unit: "°C", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "brake_temp", name: "brake_temp RL", offset: 1392, kind: F64, unit: "°C", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "brake_temp", name: "brake_temp RR", offset: 1652, kind: F64, unit: "°C", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "brake_pressure", name: "brake_pressure FL", offset: 880, kind: F64, unit: "%", scale: 100.0, add: 0.0 }
+Channel { page: "telemetry", group: "brake_pressure", name: "brake_pressure FR", offset: 1140, kind: F64, unit: "%", scale: 100.0, add: 0.0 }
+Channel { page: "telemetry", group: "brake_pressure", name: "brake_pressure RL", offset: 1400, kind: F64, unit: "%", scale: 100.0, add: 0.0 }
+Channel { page: "telemetry", group: "brake_pressure", name: "brake_pressure RR", offset: 1660, kind: F64, unit: "%", scale: 100.0, add: 0.0 }
+Channel { page: "telemetry", group: "wheel_rotation", name: "wheel_rotation FL", offset: 888, kind: F64, unit: "rad/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "wheel_rotation", name: "wheel_rotation FR", offset: 1148, kind: F64, unit: "rad/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "wheel_rotation", name: "wheel_rotation RL", offset: 1408, kind: F64, unit: "rad/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "wheel_rotation", name: "wheel_rotation RR", offset: 1668, kind: F64, unit: "rad/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "camber", name: "camber FL", offset: 928, kind: F64, unit: "°", scale: 57.295776, add: 0.0 }
+Channel { page: "telemetry", group: "camber", name: "camber FR", offset: 1188, kind: F64, unit: "°", scale: 57.295776, add: 0.0 }
+Channel { page: "telemetry", group: "camber", name: "camber RL", offset: 1448, kind: F64, unit: "°", scale: 57.295776, add: 0.0 }
+Channel { page: "telemetry", group: "camber", name: "camber RR", offset: 1708, kind: F64, unit: "°", scale: 57.295776, add: 0.0 }
+Channel { page: "telemetry", group: "toe", name: "toe FL", offset: 1044, kind: F64, unit: "°", scale: 57.295776, add: 0.0 }
+Channel { page: "telemetry", group: "toe", name: "toe FR", offset: 1304, kind: F64, unit: "°", scale: 57.295776, add: 0.0 }
+Channel { page: "telemetry", group: "toe", name: "toe RL", offset: 1564, kind: F64, unit: "°", scale: 57.295776, add: 0.0 }
+Channel { page: "telemetry", group: "toe", name: "toe RR", offset: 1824, kind: F64, unit: "°", scale: 57.295776, add: 0.0 }
+Channel { page: "telemetry", group: "lateral_force", name: "lateral_force FL", offset: 936, kind: F64, unit: "N", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "lateral_force", name: "lateral_force FR", offset: 1196, kind: F64, unit: "N", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "lateral_force", name: "lateral_force RL", offset: 1456, kind: F64, unit: "N", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "lateral_force", name: "lateral_force RR", offset: 1716, kind: F64, unit: "N", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "longitudinal_force", name: "longitudinal_force FL", offset: 944, kind: F64, unit: "N", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "longitudinal_force", name: "longitudinal_force FR", offset: 1204, kind: F64, unit: "N", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "longitudinal_force", name: "longitudinal_force RL", offset: 1464, kind: F64, unit: "N", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "longitudinal_force", name: "longitudinal_force RR", offset: 1724, kind: F64, unit: "N", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "tire_load", name: "tire_load FL", offset: 952, kind: F64, unit: "N", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "tire_load", name: "tire_load FR", offset: 1212, kind: F64, unit: "N", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "tire_load", name: "tire_load RL", offset: 1472, kind: F64, unit: "N", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "tire_load", name: "tire_load RR", offset: 1732, kind: F64, unit: "N", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "grip_fract", name: "grip_fract FL", offset: 960, kind: F64, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "grip_fract", name: "grip_fract FR", offset: 1220, kind: F64, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "grip_fract", name: "grip_fract RL", offset: 1480, kind: F64, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "grip_fract", name: "grip_fract RR", offset: 1740, kind: F64, unit: "", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "tire_pressure", name: "tire_pressure FL", offset: 968, kind: F64, unit: "kPa", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "tire_pressure", name: "tire_pressure FR", offset: 1228, kind: F64, unit: "kPa", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "tire_pressure", name: "tire_pressure RL", offset: 1488, kind: F64, unit: "kPa", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "tire_pressure", name: "tire_pressure RR", offset: 1748, kind: F64, unit: "kPa", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "tire_wear", name: "tire_wear FL", offset: 1000, kind: F64, unit: "%", scale: 100.0, add: 0.0 }
+Channel { page: "telemetry", group: "tire_wear", name: "tire_wear FR", offset: 1260, kind: F64, unit: "%", scale: 100.0, add: 0.0 }
+Channel { page: "telemetry", group: "tire_wear", name: "tire_wear RL", offset: 1520, kind: F64, unit: "%", scale: 100.0, add: 0.0 }
+Channel { page: "telemetry", group: "tire_wear", name: "tire_wear RR", offset: 1780, kind: F64, unit: "%", scale: 100.0, add: 0.0 }
+Channel { page: "telemetry", group: "tire_temp_l", name: "tire_temp_l FL", offset: 976, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_temp_l", name: "tire_temp_l FR", offset: 1236, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_temp_l", name: "tire_temp_l RL", offset: 1496, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_temp_l", name: "tire_temp_l RR", offset: 1756, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_temp_c", name: "tire_temp_c FL", offset: 984, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_temp_c", name: "tire_temp_c FR", offset: 1244, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_temp_c", name: "tire_temp_c RL", offset: 1504, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_temp_c", name: "tire_temp_c RR", offset: 1764, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_temp_r", name: "tire_temp_r FL", offset: 992, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_temp_r", name: "tire_temp_r FR", offset: 1252, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_temp_r", name: "tire_temp_r RL", offset: 1512, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_temp_r", name: "tire_temp_r RR", offset: 1772, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_carcass_temp", name: "tire_carcass_temp FL", offset: 1052, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_carcass_temp", name: "tire_carcass_temp FR", offset: 1312, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_carcass_temp", name: "tire_carcass_temp RL", offset: 1572, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_carcass_temp", name: "tire_carcass_temp RR", offset: 1832, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_inner_temp_l", name: "tire_inner_temp_l FL", offset: 1060, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_inner_temp_l", name: "tire_inner_temp_l FR", offset: 1320, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_inner_temp_l", name: "tire_inner_temp_l RL", offset: 1580, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_inner_temp_l", name: "tire_inner_temp_l RR", offset: 1840, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_inner_temp_c", name: "tire_inner_temp_c FL", offset: 1068, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_inner_temp_c", name: "tire_inner_temp_c FR", offset: 1328, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_inner_temp_c", name: "tire_inner_temp_c RL", offset: 1588, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_inner_temp_c", name: "tire_inner_temp_c RR", offset: 1848, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_inner_temp_r", name: "tire_inner_temp_r FL", offset: 1076, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_inner_temp_r", name: "tire_inner_temp_r FR", offset: 1336, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_inner_temp_r", name: "tire_inner_temp_r RL", offset: 1596, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "tire_inner_temp_r", name: "tire_inner_temp_r RR", offset: 1856, kind: F64, unit: "°C", scale: 1.0, add: -273.15 }
+Channel { page: "telemetry", group: "vertical_tire_deflection", name: "vertical_tire_deflection FL", offset: 1028, kind: F64, unit: "mm", scale: 1000.0, add: 0.0 }
+Channel { page: "telemetry", group: "vertical_tire_deflection", name: "vertical_tire_deflection FR", offset: 1288, kind: F64, unit: "mm", scale: 1000.0, add: 0.0 }
+Channel { page: "telemetry", group: "vertical_tire_deflection", name: "vertical_tire_deflection RL", offset: 1548, kind: F64, unit: "mm", scale: 1000.0, add: 0.0 }
+Channel { page: "telemetry", group: "vertical_tire_deflection", name: "vertical_tire_deflection RR", offset: 1808, kind: F64, unit: "mm", scale: 1000.0, add: 0.0 }
+Channel { page: "telemetry", group: "lateral_patch_vel", name: "lateral_patch_vel FL", offset: 896, kind: F64, unit: "m/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "lateral_patch_vel", name: "lateral_patch_vel FR", offset: 1156, kind: F64, unit: "m/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "lateral_patch_vel", name: "lateral_patch_vel RL", offset: 1416, kind: F64, unit: "m/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "lateral_patch_vel", name: "lateral_patch_vel RR", offset: 1676, kind: F64, unit: "m/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "longitudinal_patch_vel", name: "longitudinal_patch_vel FL", offset: 904, kind: F64, unit: "m/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "longitudinal_patch_vel", name: "longitudinal_patch_vel FR", offset: 1164, kind: F64, unit: "m/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "longitudinal_patch_vel", name: "longitudinal_patch_vel RL", offset: 1424, kind: F64, unit: "m/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "longitudinal_patch_vel", name: "longitudinal_patch_vel RR", offset: 1684, kind: F64, unit: "m/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "lateral_ground_vel", name: "lateral_ground_vel FL", offset: 912, kind: F64, unit: "m/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "lateral_ground_vel", name: "lateral_ground_vel FR", offset: 1172, kind: F64, unit: "m/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "lateral_ground_vel", name: "lateral_ground_vel RL", offset: 1432, kind: F64, unit: "m/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "lateral_ground_vel", name: "lateral_ground_vel RR", offset: 1692, kind: F64, unit: "m/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "longitudinal_ground_vel", name: "longitudinal_ground_vel FL", offset: 920, kind: F64, unit: "m/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "longitudinal_ground_vel", name: "longitudinal_ground_vel FR", offset: 1180, kind: F64, unit: "m/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "longitudinal_ground_vel", name: "longitudinal_ground_vel RL", offset: 1440, kind: F64, unit: "m/s", scale: 1.0, add: 0.0 }
+Channel { page: "telemetry", group: "longitudinal_ground_vel", name: "longitudinal_ground_vel RR", offset: 1700, kind: F64, unit: "m/s", scale: 1.0, add: 0.0 }

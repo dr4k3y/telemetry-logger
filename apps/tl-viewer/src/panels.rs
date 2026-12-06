@@ -402,7 +402,7 @@ impl Viewer {
 /// Channels of `catalog` grouped by field, in catalog order. Each entry holds
 /// the indices of the channels that match `filter` (case-insensitive; an
 /// empty filter matches all). Fields without a match are left out.
-fn group_channels(catalog: &[Channel], filter: &str) -> Vec<(&'static str, Vec<usize>)> {
+pub(crate) fn group_channels(catalog: &[Channel], filter: &str) -> Vec<(&'static str, Vec<usize>)> {
     let filter = filter.to_lowercase();
     let mut groups = Vec::new();
     let mut i = 0;
@@ -421,7 +421,7 @@ fn group_channels(catalog: &[Channel], filter: &str) -> Vec<(&'static str, Vec<u
 }
 
 /// True if channel `k` is the only channel of its field in `catalog`.
-fn alone(catalog: &[Channel], k: usize) -> bool {
+pub(crate) fn alone(catalog: &[Channel], k: usize) -> bool {
     let field = catalog[k].group;
     let before = k > 0 && catalog[k - 1].group == field;
     let after = catalog.get(k + 1).is_some_and(|c| c.group == field);

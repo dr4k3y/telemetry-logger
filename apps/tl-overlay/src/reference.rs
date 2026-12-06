@@ -1,7 +1,7 @@
 //! Loading the reference from recordings, on a background thread (lowered
 //! priority: never competes with the game).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::SystemTime;
@@ -105,6 +105,8 @@ type Best = Option<(String, RefLap)>;
 #[derive(Default)]
 struct Cache {
     files: HashMap<PathBuf, (u64, Option<SystemTime>, Best)>,
+    /// Stage from the header of each recording, by path (same validity).
+    stages: HashMap<PathBuf, (u64, Option<SystemTime>, Option<String>)>,
 }
 
 impl Cache {
@@ -160,18 +162,38 @@ impl Cache {
         Ok(best)
     }
 
+    /// Drop entries of recordings that are no longer listed.
+    fn forget_unlisted(&mut self, listed: &[(PathBuf, u64, Option<SystemTime>)]) {
+        let keep: HashSet<&Path> = listed.iter().map(|(p, ..)| p.as_path()).collect();
+        self.files.retain(|p, _| keep.contains(p.as_path()));
+        self.stages.retain(|p, _| keep.contains(p.as_path()));
+    }
+
+    /// Stage from the header of the recording at `path`, read again only
+    /// when its size or modification time changed.
+    fn stage_of(&mut self, path: &Path, len: u64, modified: Option<SystemTime>) -> Option<String> {
+        if let Some((l, m, stage)) = self.stages.get(path)
+            && (*l, *m) == (len, modified)
+        {
+            return stage.clone();
+        }
+        let stage = tl_analysis::read_info(path).and_then(|i| i.stage);
+        self.stages
+            .insert(path.to_path_buf(), (len, modified, stage.clone()));
+        stage
+    }
+
     fn fastest_in(&mut self, dir: &Path, stage: &str) -> Loaded {
-        let files: Vec<PathBuf> = tl_analysis::find_recordings(dir, 1)
+        let files: Vec<(PathBuf, u64, Option<SystemTime>)> = tl_analysis::find_recordings(dir, 1)
             .into_iter()
-            .map(|(path, _)| path)
+            .map(|(path, meta)| (path, meta.len(), meta.modified().ok()))
             .collect();
+        self.forget_unlisted(&files);
         let mut best: Option<(PathBuf, RefLap)> = None;
         let mut read = 0;
-        for path in files {
+        for (path, len, modified) in files {
             // The header is cheap: open only recordings of the stage.
-            let same =
-                tl_analysis::read_info(&path).is_some_and(|i| i.stage.as_deref() == Some(stage));
-            if !same {
+            if self.stage_of(&path, len, modified).as_deref() != Some(stage) {
                 continue;
             }
             read += 1;
@@ -270,6 +292,43 @@ mod tests {
             .write_all(b" more")
             .unwrap();
         assert!(cache.best_of(&path).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn unlisted_paths_are_dropped() {
+        let lap = RefLap::from_samples([(0.0, 0.0), (10.0, 100.0)], 10.0).unwrap();
+        let (a, b) = (PathBuf::from("a.tlr"), PathBuf::from("b.tlr"));
+        let mut cache = Cache::default();
+        for p in [&a, &b] {
+            cache
+                .files
+                .insert(p.clone(), (1, None, Some(("s".into(), lap.clone()))));
+            cache.stages.insert(p.clone(), (1, None, Some("s".into())));
+        }
+        cache.forget_unlisted(&[(a.clone(), 1, None)]);
+        assert!(cache.files.contains_key(&a) && !cache.files.contains_key(&b));
+        assert!(cache.stages.contains_key(&a) && !cache.stages.contains_key(&b));
+    }
+
+    #[test]
+    fn cached_stage_is_used_until_the_file_changes() {
+        let path =
+            std::env::temp_dir().join(format!("tl-overlay-stage-{}.tlr", std::process::id()));
+        std::fs::write(&path, b"not a recording").unwrap();
+        let mut cache = Cache::default();
+        let modified = std::fs::metadata(&path).unwrap().modified().ok();
+        cache
+            .stages
+            .insert(path.clone(), (15, modified, Some("cached".into())));
+        // Same size and time: the header is not read.
+        assert_eq!(
+            cache.stage_of(&path, 15, modified).as_deref(),
+            Some("cached")
+        );
+        // A new size forces a read, which finds no stage.
+        assert_eq!(cache.stage_of(&path, 20, modified), None);
+        assert_eq!(cache.stages[&path].0, 20);
         let _ = std::fs::remove_file(&path);
     }
 }

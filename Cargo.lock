@@ -2683,6 +2683,7 @@ name = "tl-live"
 version = "0.4.2"
 dependencies = [
  "tl-analysis",
+ "tl-widgets",
 ]
 
 [[package]]
@@ -2724,6 +2725,7 @@ dependencies = [
  "tl-games",
  "tl-live",
  "tl-settings",
+ "tl-widgets",
  "tl-win",
  "winresource",
 ]
@@ -2737,6 +2739,7 @@ dependencies = [
  "serde",
  "tl-capture",
  "tl-games",
+ "tl-widgets",
  "tl-win",
  "toml 0.9.12+spec-1.1.0",
 ]
@@ -2758,9 +2761,20 @@ dependencies = [
  "tl-games",
  "tl-live",
  "tl-settings",
+ "tl-widgets",
  "tl-win",
+ "toml 0.9.12+spec-1.1.0",
  "ureq",
  "winresource",
+]
+
+[[package]]
+name = "tl-widgets"
+version = "0.4.2"
+dependencies = [
+ "serde",
+ "tl-analysis",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]

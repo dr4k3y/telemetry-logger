@@ -14,6 +14,7 @@ use tl_win::ui::NamedEvent;
 
 use crate::overlays_tab::{self, Action, OverlaysTab};
 use crate::trim::{self, Trimmer};
+use crate::ui_common::Message;
 
 /// Width of the label column, the same in every section.
 pub(crate) const LABEL_WIDTH: f32 = 170.0;
@@ -32,12 +33,6 @@ enum Tab {
     Overlays,
 }
 
-/// A line under the buttons: a result, or a problem.
-enum Message {
-    Info(String),
-    Error(String),
-}
-
 pub struct SettingsWindow {
     open: bool,
     path: PathBuf,
@@ -50,6 +45,9 @@ pub struct SettingsWindow {
     confirm_trim: bool,
     /// A trim job that has not been reported yet.
     trimmer: Option<Trimmer>,
+    /// The last request of the Overlays tab to open the overlay editor
+    /// (`None` inside: a new widget); see [`Self::take_editor_request`].
+    editor_request: Option<Option<u32>>,
 }
 
 /// What the window did this frame.
@@ -78,7 +76,39 @@ impl SettingsWindow {
             overlays: OverlaysTab::new(),
             confirm_trim: false,
             trimmer: None,
+            editor_request: None,
         }
+    }
+
+    /// The overlay editor the Overlays tab asked for since the last call:
+    /// the widget to edit (a copy from the draft, so copies that are not
+    /// saved yet work; `None` for a new widget) and a free id for a new
+    /// widget.
+    pub fn take_editor_request(&mut self) -> Option<(Option<tl_widgets::Widget>, u32)> {
+        let request = self.editor_request.take()?;
+        let widget =
+            request.and_then(|id| self.draft.overlays.widget(id).map(|c| c.widget.clone()));
+        Some((widget, self.draft.overlays.next_free_widget_id(&self.path)))
+    }
+
+    /// Take widget `id` as the overlay editor saved it from the settings
+    /// file into the draft. Every other unsaved change of the draft stays;
+    /// of this widget only the widget part is replaced (not the enabled
+    /// switch, placement and opacity). Harmless when the window is closed:
+    /// it reads the file when it opens.
+    pub fn reload_widget(&mut self, id: u32) {
+        if !self.open {
+            return;
+        }
+        match Config::load(&self.path) {
+            Ok(c) => self.draft.overlays.merge_reloaded(&c.overlays, id),
+            Err(e) => self.message = Some(Message::Error(format!("{e:#}"))),
+        }
+    }
+
+    /// The settings file the window edits.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
     }
 
     /// Open the window with the settings currently on disk.
@@ -109,6 +139,12 @@ impl SettingsWindow {
     fn set_draft(&mut self, c: Config) {
         self.dir_text = c.output.dir.display().to_string();
         self.draft = c;
+    }
+
+    /// The `(game id, car)` of the recordings open in the viewer, offered
+    /// in "Steering lock per car".
+    pub fn set_open_cars(&mut self, cars: impl IntoIterator<Item = (String, String)>) {
+        self.overlays.set_open_cars(cars);
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome {
@@ -153,6 +189,27 @@ impl SettingsWindow {
     }
 
     fn contents(&mut self, ui: &mut egui::Ui, close: &mut bool) -> Outcome {
+        self.tab_bar(ui);
+        ui.separator();
+        let mut outcome = match self.tab {
+            Tab::General => {
+                self.general(ui);
+                Outcome::None
+            }
+            Tab::Overlays => self.overlays_page(ui),
+        };
+        ui.separator();
+        if let Some(saved) = self.button_row(ui, close) {
+            outcome = saved;
+        }
+        if let Some(message) = &self.message {
+            message.show(ui);
+        }
+        ui.small(format!("Settings file: {}", self.path.display()));
+        outcome
+    }
+
+    fn tab_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.selectable_value(
                 &mut self.tab,
@@ -165,37 +222,40 @@ impl SettingsWindow {
                 RichText::new("Overlays").strong(),
             );
         });
-        ui.separator();
+    }
+
+    /// The Overlays tab and the action it asked for.
+    fn overlays_page(&mut self, ui: &mut egui::Ui) -> Outcome {
         let mut outcome = Outcome::None;
-        match self.tab {
-            Tab::General => self.general(ui),
-            Tab::Overlays => {
-                let dir = self.recordings_dir();
-                let action = egui::ScrollArea::vertical()
-                    .max_height(640.0)
-                    .show(ui, |ui| {
-                        self.overlays
-                            .show(ui, &mut self.draft.overlays.delta, &self.path, &dir)
-                    })
-                    .inner;
-                match action {
-                    Action::None => {}
-                    Action::SaveAndPreview => {
-                        outcome = self.save();
-                        if matches!(outcome, Outcome::Saved { .. }) {
-                            self.show_overlay(tl_settings::OVERLAY_PREVIEW_EVENT, "--preview");
-                        }
-                    }
-                    Action::ToggleEdit => self.toggle_edit(),
+        let dir = self.recordings_dir();
+        let action = egui::ScrollArea::vertical()
+            .max_height(640.0)
+            .show(ui, |ui| {
+                self.overlays
+                    .show(ui, &mut self.draft.overlays, &self.path, &dir)
+            })
+            .inner;
+        match action {
+            Action::None => {}
+            Action::OpenEditor(id) => self.editor_request = Some(id),
+            Action::SaveAndPreview => {
+                outcome = self.save();
+                if matches!(outcome, Outcome::Saved { .. }) {
+                    self.show_overlay(tl_settings::OVERLAY_PREVIEW_EVENT, "--preview");
                 }
             }
+            Action::ToggleEdit => self.toggle_edit(),
         }
+        outcome
+    }
 
-        ui.separator();
+    /// Save, Close and Defaults. Returns the outcome when Save was pressed.
+    fn button_row(&mut self, ui: &mut egui::Ui, close: &mut bool) -> Option<Outcome> {
         ui.horizontal(|ui| {
+            let mut outcome = None;
             // The window stays open after saving so the confirmation is visible.
             if ui.button(RichText::new("Save").strong()).clicked() {
-                outcome = self.save();
+                outcome = Some(self.save());
             }
             if ui.button("Close").clicked() {
                 *close = true;
@@ -205,38 +265,36 @@ impl SettingsWindow {
                 .on_hover_text("Fill in the default values of this tab (not saved yet)")
                 .clicked()
             {
-                match self.tab {
-                    Tab::General => {
-                        let keep_dir = self.dir_text.clone();
-                        let overlays = self.draft.overlays.clone();
-                        self.set_draft(Config::default());
-                        self.dir_text = keep_dir;
-                        self.draft.overlays = overlays;
-                    }
-                    Tab::Overlays => overlays_tab::defaults(&mut self.draft),
-                }
-                self.message = None;
+                self.reset_tab();
             }
-        });
-        if let Some(message) = &self.message {
-            let (color, text) = match message {
-                Message::Info(text) => (Color32::LIGHT_GREEN, text),
-                Message::Error(text) => (Color32::LIGHT_RED, text),
-            };
-            ui.colored_label(color, text);
+            outcome
+        })
+        .inner
+    }
+
+    /// Fill in the default values of the current tab (not saved yet).
+    fn reset_tab(&mut self) {
+        match self.tab {
+            Tab::General => {
+                let keep_dir = self.dir_text.clone();
+                let overlays = self.draft.overlays.clone();
+                self.set_draft(Config::default());
+                self.dir_text = keep_dir;
+                self.draft.overlays = overlays;
+            }
+            Tab::Overlays => overlays_tab::defaults(&mut self.draft),
         }
-        ui.small(format!("Settings file: {}", self.path.display()));
-        outcome
+        self.message = match self.tab {
+            Tab::General => None,
+            Tab::Overlays => Some(Message::Info(
+                "Time delta settings reset; your widgets were kept.".into(),
+            )),
+        };
     }
 
     /// Folder with the recordings (as typed, or the saved one).
     fn recordings_dir(&self) -> PathBuf {
-        let typed = PathBuf::from(self.dir_text.trim());
-        if typed.as_os_str().is_empty() {
-            self.draft.output.dir.clone()
-        } else {
-            typed
-        }
+        crate::files::typed_or_saved_dir(&self.dir_text, &self.draft.output.dir)
     }
 
     /// Ask a running overlay to do something (`event`), or start one for it
@@ -287,8 +345,26 @@ impl SettingsWindow {
 
     /// Folder, file name and low disk warning.
     fn output_section(&mut self, ui: &mut egui::Ui) {
-        let d = &mut self.draft;
         ui.heading("Recordings");
+        self.output_grid(ui);
+        if self.confirm_trim {
+            self.trim_confirmation(ui);
+        }
+        if let Some(trimmer) = &self.trimmer {
+            let (done, total) = {
+                let p = trimmer.lock();
+                (p.done, p.total)
+            };
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!("Trimming {done}/{total}..."));
+            });
+        }
+    }
+
+    /// The folder, file name and low disk rows, with the Trim button.
+    fn output_grid(&mut self, ui: &mut egui::Ui) {
+        let d = &mut self.draft;
         form_grid("settings_output").show(ui, |ui| {
             ui.label("Folder");
             ui.horizontal(|ui| {
@@ -335,7 +411,7 @@ impl SettingsWindow {
                 let running = self.trimmer.is_some();
                 if ui
                     .add_enabled(!running, egui::Button::new("Trim recordings..."))
-                    .on_hover_text(TRIM_HELP)
+                    .on_hover_text(trim_help())
                     .clicked()
                 {
                     self.confirm_trim = true;
@@ -344,38 +420,35 @@ impl SettingsWindow {
             });
             ui.end_row();
         });
+    }
 
-        if self.confirm_trim {
-            let dir = self.recordings_dir();
-            ui.colored_label(
-                Color32::LIGHT_YELLOW,
-                format!(
-                    "Removes unfinished ACR runs from every recording in the {} subfolders of {}, and deletes recordings without a finished run or complete lap. This cannot be undone.",
-                    game_folder_names(),
-                    dir.display()
-                ),
-            );
-            ui.horizontal(|ui| {
-                if ui.button(RichText::new("Trim").strong()).clicked() {
-                    self.confirm_trim = false;
-                    let level = self.draft.capture.zstd_level;
-                    self.trimmer = Some(Trimmer::start(ui.ctx(), &dir, level));
-                }
-                if ui.button("Cancel").clicked() {
-                    self.confirm_trim = false;
-                }
-            });
-        }
-        if let Some(trimmer) = &self.trimmer {
-            let (done, total) = {
-                let p = trimmer.lock();
-                (p.done, p.total)
-            };
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(format!("Trimming {done}/{total}..."));
-            });
-        }
+    /// The warning and the Trim and Cancel buttons.
+    fn trim_confirmation(&mut self, ui: &mut egui::Ui) {
+        let dir = self.recordings_dir();
+        ui.colored_label(
+            Color32::LIGHT_YELLOW,
+            format!(
+                "Removes unfinished ACR runs from every recording in {}the {} subfolders of {}, and deletes recordings without a finished run or complete lap. This cannot be undone.",
+                if self.draft.output.per_game_subfolders { "" } else { "that folder and " },
+                game_folder_names(),
+                dir.display()
+            ),
+        );
+        ui.horizontal(|ui| {
+            if ui.button(RichText::new("Trim").strong()).clicked() {
+                self.confirm_trim = false;
+                let level = self.draft.capture.zstd_level;
+                self.trimmer = Some(Trimmer::start(
+                    ui.ctx(),
+                    &dir,
+                    !self.draft.output.per_game_subfolders,
+                    level,
+                ));
+            }
+            if ui.button("Cancel").clicked() {
+                self.confirm_trim = false;
+            }
+        });
     }
 
     /// Automatic recording and the stop timers.
@@ -488,7 +561,7 @@ impl SettingsWindow {
             self.message = Some(Message::Error("The file name must not be empty.".into()));
             return Outcome::None;
         }
-        if let Err(e) = overlays_tab::validate(&self.draft.overlays.delta) {
+        if let Err(e) = overlays_tab::validate(&self.draft.overlays) {
             self.tab = Tab::Overlays;
             self.message = Some(Message::Error(e));
             return Outcome::None;
@@ -579,7 +652,13 @@ fn game_folder_names() -> String {
     }
 }
 
-const TRIM_HELP: &str = "Remove unfinished runs from every recording in the game subfolders (ACR, LMU) of the folder and delete recordings without a finished run or complete lap.";
+/// Hover text of the trim button, naming the game subfolders.
+fn trim_help() -> String {
+    format!(
+        "Remove unfinished runs from every recording in the game subfolders ({}) of the folder and delete recordings without a finished run or complete lap.",
+        game_folder_names()
+    )
+}
 
 const DISCARD_HELP: &str = "When a recording ends, its unfinished runs are removed; a recording without a finished run is deleted. Applies after the current recording.";
 

@@ -20,7 +20,8 @@ shm_struct! {
         /// 0 = reverse, 1 = neutral, 2 = first gear, ...
         pub gear: i32,
         pub rpms: i32,
-        /// Radians.
+        /// Normalised steering input, -1 (full left) .. 1 (full right);
+        /// measured -1..1 in real recordings, not radians.
         pub steer_angle: f32,
         pub speed_kmh: f32,
         pub velocity: [f32; 3],

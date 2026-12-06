@@ -1,24 +1,25 @@
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use tl_win::HiResTimer;
 use tl_win::time::duration_to_qpc;
 
-use crate::block::FrameBlock;
 use crate::output::OutputConfig;
-use crate::sampler::{Sampler, SamplerConfig, Shared};
+use crate::sampler::{Pool, Sampler, SamplerConfig, Shared};
 use crate::session::TrackerConfig;
 use crate::source::{GameSource, Polling};
 use crate::status::{Notify, SharedStatus, StatusSnapshot};
 use crate::writer::{self, Msg};
 
 /// Blocks in circulation (≈ 4 MiB). Three are being filled (one per page),
-/// the rest give the writer several seconds of slack on a slow disk.
+/// the rest give the writer several seconds of slack on a slow disk. They
+/// are made when the first recording begins and freed while the game is
+/// detached.
 const POOL_SIZE: usize = 8;
 const QUEUE_LEN: usize = 64;
 
@@ -77,6 +78,8 @@ pub struct Capture {
     auto_record: Arc<AtomicBool>,
     status: SharedStatus,
     tx: SyncSender<Msg>,
+    /// Output settings that did not fit in the writer queue yet.
+    pending_output: Mutex<Option<OutputConfig>>,
     sampler: Option<JoinHandle<()>>,
     writer: Option<JoinHandle<()>>,
 }
@@ -90,10 +93,7 @@ impl Capture {
         notify: Option<Notify>,
     ) -> io::Result<Self> {
         let (tx, rx) = sync_channel::<Msg>(QUEUE_LEN);
-        let (pool_tx, pool_rx) = sync_channel::<FrameBlock>(POOL_SIZE);
-        for _ in 0..POOL_SIZE {
-            pool_tx.send(FrameBlock::new()).expect("pool has room");
-        }
+        let (pool, pool_tx) = Pool::new(POOL_SIZE);
 
         let status = SharedStatus::new(notify);
         let stop = Arc::new(AtomicBool::new(false));
@@ -135,7 +135,7 @@ impl Capture {
         let sampler = thread::Builder::new()
             .name(format!("tl-sampler-{}", source.game_id()))
             .spawn(move || {
-                Sampler::new(source, sampler_cfg, shared, sampler_tx, pool_rx, timer).run()
+                Sampler::new(source, sampler_cfg, shared, sampler_tx, pool, timer).run()
             })?;
 
         Ok(Self {
@@ -143,18 +143,36 @@ impl Capture {
             auto_record,
             status,
             tx,
+            pending_output: Mutex::new(None),
             sampler: Some(sampler),
             writer: Some(writer),
         })
     }
 
+    /// The current status. Also sends output settings still waiting for
+    /// room in the writer queue.
     pub fn status(&self) -> StatusSnapshot {
+        self.send_pending_output(None);
         self.status.get()
     }
 
     /// Change the output settings; applies from the next recording on.
+    /// Never waits for the writer: if its queue is full, the latest
+    /// settings are kept and sent at the next `set_output` or `status`
+    /// call.
     pub fn set_output(&self, output: OutputConfig) {
-        let _ = self.tx.send(Msg::SetOutput(Box::new(output)));
+        self.send_pending_output(Some(output));
+    }
+
+    fn send_pending_output(&self, newer: Option<OutputConfig>) {
+        let mut pending = self
+            .pending_output
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if newer.is_some() {
+            *pending = newer;
+        }
+        try_send_output(&self.tx, &mut pending);
     }
 
     /// Enable or disable automatic recording. Disabling stops a recording in progress.
@@ -195,5 +213,65 @@ impl Capture {
 impl Drop for Capture {
     fn drop(&mut self) {
         self.stop_threads();
+    }
+}
+
+/// Send the settings in `pending` to the writer without waiting; keep them
+/// when its queue is full.
+fn try_send_output(tx: &SyncSender<Msg>, pending: &mut Option<OutputConfig>) {
+    let Some(output) = pending.take() else {
+        return;
+    };
+    if let Err(TrySendError::Full(Msg::SetOutput(output))) =
+        tx.try_send(Msg::SetOutput(Box::new(output)))
+    {
+        *pending = Some(*output);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn output(dir: &str) -> Option<OutputConfig> {
+        Some(OutputConfig {
+            dir: PathBuf::from(dir),
+            ..OutputConfig::default()
+        })
+    }
+
+    fn sent_dir(msg: Msg) -> PathBuf {
+        match msg {
+            Msg::SetOutput(o) => o.dir,
+            _ => panic!("not SetOutput"),
+        }
+    }
+
+    #[test]
+    fn output_on_a_full_queue_does_not_block_and_is_kept() {
+        let (tx, rx) = sync_channel(1);
+        tx.send(Msg::Shutdown).unwrap();
+        let mut pending = output("a");
+        try_send_output(&tx, &mut pending);
+        assert_eq!(pending.as_ref().unwrap().dir, PathBuf::from("a"));
+
+        // Newer settings replace the kept ones; they go once there is room.
+        pending = output("b");
+        assert!(matches!(rx.try_recv(), Ok(Msg::Shutdown)));
+        try_send_output(&tx, &mut pending);
+        assert!(pending.is_none());
+        assert_eq!(sent_dir(rx.try_recv().unwrap()), PathBuf::from("b"));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn output_to_a_gone_writer_is_dropped() {
+        let (tx, rx) = sync_channel(1);
+        drop(rx);
+        let mut pending = output("a");
+        try_send_output(&tx, &mut pending);
+        assert!(pending.is_none());
     }
 }

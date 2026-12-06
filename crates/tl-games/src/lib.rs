@@ -149,12 +149,22 @@ pub fn name(id: &str) -> &str {
 }
 
 /// Recordings in the per-game subfolders of `dir` (`ACR`, `LMU`, ...; the
-/// names the logger writes to), not in `dir` itself or deeper folders.
-pub fn find_recordings(dir: &Path) -> Vec<(PathBuf, std::fs::Metadata)> {
-    GAMES
-        .iter()
-        .flat_map(|g| tl_analysis::find_recordings(&dir.join(g.id.to_uppercase()), 0))
-        .collect()
+/// names the logger writes to), not in other or deeper folders. With
+/// `include_root`, also those in `dir` itself (saved with
+/// `per_game_subfolders = false`).
+pub fn find_recordings(dir: &Path, include_root: bool) -> Vec<(PathBuf, std::fs::Metadata)> {
+    let mut out = if include_root {
+        tl_analysis::find_recordings(dir, 0)
+    } else {
+        Vec::new()
+    };
+    for g in GAMES {
+        out.extend(tl_analysis::find_recordings(
+            &dir.join(tl_capture::output::game_folder(g.id)),
+            0,
+        ));
+    }
+    out
 }
 
 /// Open a recording of any supported game and decode the channels named in
@@ -169,7 +179,7 @@ pub fn trim_recording(path: &Path, zstd_level: i32) -> Result<tl_analysis::TrimO
 }
 
 /// The supported game a recording belongs to.
-fn game_of(path: &Path) -> Result<&'static Game> {
+pub fn game_of(path: &Path) -> Result<&'static Game> {
     let id =
         tl_analysis::read_game(path).with_context(|| format!("cannot open {}", path.display()))?;
     get(&id).with_context(|| {
@@ -201,7 +211,19 @@ mod tests {
     }
 
     #[test]
-    fn finds_recordings_in_game_subfolders_only() {
+    fn finds_recordings_saved_without_game_subfolders() {
+        let root = std::env::temp_dir().join(format!("tl-games-flat-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("flat.tlr"), b"").unwrap();
+        let with_root = find_recordings(&root, true);
+        let without_root = find_recordings(&root, false);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(with_root.len(), 1, "per_game_subfolders = false");
+        assert!(without_root.is_empty());
+    }
+
+    #[test]
+    fn finds_recordings_in_game_subfolders_and_optionally_the_root() {
         let root = std::env::temp_dir().join(format!("tl-games-find-{}", std::process::id()));
         for rel in [
             "x.tlr",
@@ -214,13 +236,18 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, b"").unwrap();
         }
-        let mut names: Vec<String> = find_recordings(&root)
-            .into_iter()
-            .filter_map(|(p, _)| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .collect();
+        let names_of = |include_root| -> Vec<String> {
+            let mut names: Vec<String> = find_recordings(&root, include_root)
+                .into_iter()
+                .filter_map(|(p, _)| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .collect();
+            names.sort();
+            names
+        };
+        let (with_root, without_root) = (names_of(true), names_of(false));
         std::fs::remove_dir_all(&root).unwrap();
-        names.sort();
-        assert_eq!(names, ["a.tlr", "b.tlr"]);
+        assert_eq!(with_root, ["a.tlr", "b.tlr", "x.tlr"]);
+        assert_eq!(without_root, ["a.tlr", "b.tlr"]);
     }
 
     #[test]

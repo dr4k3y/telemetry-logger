@@ -1,7 +1,8 @@
 //! In-game overlay: shows the time delta of the current run against the
 //! fastest known run (the best of the session, or of a saved recording if
-//! that is faster). Started by the logger while an overlay is switched on;
-//! the viewer starts it for placing (`--edit`) and testing (`--preview`).
+//! that is faster) and the user's custom widgets, each in its own window.
+//! Started by the logger while an overlay is switched on; the viewer starts
+//! it for placing (`--edit`) and testing (`--preview`).
 //!
 //! ```text
 //! tl-overlay                       # follow the games (settings from config.toml)
@@ -19,6 +20,8 @@
 mod app;
 #[cfg(windows)]
 mod reference;
+#[cfg(windows)]
+mod slots;
 #[cfg(windows)]
 mod widgets;
 

@@ -1,8 +1,13 @@
 //! Steps every game decoder repeats when it opens a recording: checking the
-//! game and layout, finding pages, and decoding the channel page.
+//! game and layout, finding pages, reading the chunks and decoding the
+//! channel page.
+
+use std::fs::File;
+use std::io::{BufReader, Read, Seek};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use tl_format::{ChunkKind, ChunkRef, Frames, Header, meta};
+use tl_format::{ChunkKind, ChunkRef, Event, Frames, Header, Reader, meta};
 
 use crate::channel::Channel;
 use crate::recording::{Columns, column, frame_count};
@@ -92,6 +97,69 @@ impl Preloader {
         let columns = self.wanted.into_iter().zip(self.columns).collect();
         (self.frame_t, self.chunks, columns)
     }
+}
+
+/// Opens `path` and checks that it is a recording of `game` with `layout`.
+pub fn open_checked(path: &Path, game: &str, layout: &str) -> Result<Reader<BufReader<File>>> {
+    let r = Reader::open_path(path).with_context(|| format!("cannot open {}", path.display()))?;
+    check_game(r.header(), game, layout)?;
+    Ok(r)
+}
+
+/// What [`scan_pages`] collects from a recording.
+pub struct Scanned {
+    /// Seconds of each frame of the channel page.
+    pub frame_t: Vec<f64>,
+    /// Frames chunks of the channel page.
+    pub chunks: Vec<ChunkRef>,
+    /// The preloaded channel columns.
+    pub preloaded: Columns,
+    /// Events of all chunks, in file order.
+    pub events: Vec<Event>,
+    /// Why the file ends early, if it does.
+    pub damaged_tail: Option<String>,
+}
+
+/// Reads all chunks of a recording in file order. The frames chunks of the
+/// channel page `main_page` feed a [`Preloader`] (channels from `channels`,
+/// those named in `preload`); events are collected. Frames chunks of the
+/// channel page and of `extra_pages` are given to `on_frames` as
+/// `(page, header, frames)`. Chunks of other pages are not decompressed.
+pub fn scan_pages<R: Read + Seek>(
+    r: &mut Reader<R>,
+    channels: &[Channel],
+    preload: &[String],
+    main_page: u16,
+    extra_pages: &[u16],
+    mut on_frames: impl FnMut(u16, &Header, &Frames),
+) -> Result<Scanned> {
+    let header = r.header().clone();
+    let scan = r.scan()?;
+    let mut preloader = Preloader::new(channels, preload, main_page, &scan.chunks);
+    let mut events = Vec::new();
+    for c in &scan.chunks {
+        match c.header.kind {
+            ChunkKind::Frames
+                if c.header.page == main_page || extra_pages.contains(&c.header.page) =>
+            {
+                let frames = r.read_frames(c)?;
+                on_frames(c.header.page, &header, &frames);
+                if c.header.page == main_page {
+                    preloader.add(channels, &header, c, &frames);
+                }
+            }
+            ChunkKind::Events => events.extend(r.read_events(c)?),
+            _ => {}
+        }
+    }
+    let (frame_t, chunks, preloaded) = preloader.finish();
+    Ok(Scanned {
+        frame_t,
+        chunks,
+        preloaded,
+        events,
+        damaged_tail: scan.damaged_tail,
+    })
 }
 
 #[cfg(test)]
@@ -213,5 +281,57 @@ mod tests {
         assert_eq!(frame_t, vec![1.0, 2.0]);
         assert_eq!(chunks, vec![chunk]);
         assert_eq!(columns, vec![(0, vec![5.0, 9.0])]);
+    }
+
+    #[test]
+    fn scan_pages_reads_main_and_extra_pages_only() {
+        use std::io::Cursor;
+        use tl_format::Writer;
+
+        let h = header(&[("main", 1, 1), ("extra", 2, 1), ("other", 3, 1)], &[]);
+        let mut w = Writer::new(Vec::new(), &h, 1).unwrap();
+        w.write_frames(1, &[1000, 2000], &[5, 9]).unwrap();
+        w.write_frames(2, &[1500], &[7]).unwrap();
+        w.write_frames(3, &[1600], &[8]).unwrap();
+        w.write_events(&[Event {
+            ts: 1700,
+            kind: 4,
+            data: vec![1],
+        }])
+        .unwrap();
+        w.write_frames(1, &[3000], &[11]).unwrap();
+        let bytes = w.finish(&[]).unwrap();
+
+        let channels = [Channel {
+            page: "main",
+            group: "g",
+            name: "v".into(),
+            offset: 0,
+            kind: ValueKind::U8,
+            unit: "",
+            scale: 1.0,
+            add: 0.0,
+        }];
+        let mut r = Reader::new(Cursor::new(bytes)).unwrap();
+        let mut seen = Vec::new();
+        let scanned = scan_pages(
+            &mut r,
+            &channels,
+            &["v".to_string()],
+            1,
+            &[2],
+            |page, _, f| {
+                seen.push((page, f.len()));
+            },
+        )
+        .unwrap();
+
+        // The page nobody asked for is never decoded.
+        assert_eq!(seen, vec![(1, 2), (2, 1), (1, 1)]);
+        assert_eq!(scanned.frame_t, vec![1.0, 2.0, 3.0]);
+        assert_eq!(scanned.chunks.len(), 2);
+        assert_eq!(scanned.preloaded, vec![(0, vec![5.0, 9.0, 11.0])]);
+        assert_eq!(scanned.events.len(), 1);
+        assert!(scanned.damaged_tail.is_none());
     }
 }

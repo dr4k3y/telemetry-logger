@@ -161,18 +161,20 @@ impl LmuSource {
     }
 
     /// Copy `dst.len()` bytes at `offset` until two copies in a row are equal.
-    pub(crate) fn copy_stable(&mut self, offset: usize, dst: &mut [u8]) {
+    /// Returns false when they never were (`dst` then holds the last copy).
+    pub(crate) fn copy_stable(&mut self, offset: usize, dst: &mut [u8]) -> bool {
         let map = self.map.as_ref().expect("source not attached");
         let scratch = &mut self.scratch[..dst.len()];
         map.copy_range_to(offset, dst);
         for _ in 1..MAX_COPIES {
             map.copy_range_to(offset, scratch);
             if scratch == dst {
-                return;
+                return true;
             }
             self.torn_copies += 1;
             dst.copy_from_slice(scratch);
         }
+        false
     }
 
     /// Scoring slot of the player's vehicle (cached while it stays valid).
@@ -210,6 +212,13 @@ impl LmuSource {
         ))
     }
 
+    /// The player's car, the same value recordings store as `car`. `None`
+    /// when the player is not in a car.
+    pub(crate) fn car(&mut self) -> Option<String> {
+        let (_, t) = self.player_records()?;
+        Some(car_name(&t)).filter(|c| !c.is_empty())
+    }
+
     /// Identity of the session: track, session number and the player's car.
     fn read_session_key(&mut self) -> Option<u64> {
         let (s, t) = self.player_records()?;
@@ -217,6 +226,17 @@ impl LmuSource {
             return None;
         }
         Some(session_hash(&s.track_name, s.session, &t.vehicle_name))
+    }
+}
+
+/// The car's name as recordings store it: the model, or the vehicle name
+/// when the model is empty.
+fn car_name(t: &Telemetry) -> String {
+    let model = cstr(&t.vehicle_model);
+    if model.is_empty() {
+        cstr(&t.vehicle_name)
+    } else {
+        model
     }
 }
 
@@ -359,7 +379,9 @@ impl GameSource for LmuSource {
                 let (info, player) = buf.split_at_mut(size_of::<Scoring>());
                 self.copy_stable(SCORING_OFFSET, info);
                 match self.find_player_slot(telem_id) {
-                    Some(slot) => self.copy_stable(vehicle_scoring_offset(slot), player),
+                    Some(slot) => {
+                        self.copy_stable(vehicle_scoring_offset(slot), player);
+                    }
                     None => player.fill(0),
                 }
                 self.last_scoring = Some(et);
@@ -378,13 +400,7 @@ impl GameSource for LmuSource {
         use tl_format::meta;
         let mut m = game_meta(GAME_ID, LAYOUT);
         if let Some((s, t)) = self.player_records() {
-            let model = cstr(&t.vehicle_model);
-            let car = if model.is_empty() {
-                cstr(&t.vehicle_name)
-            } else {
-                model
-            };
-            m.push((meta::CAR.to_string(), car));
+            m.push((meta::CAR.to_string(), car_name(&t)));
             m.push((meta::TRACK.to_string(), cstr(&s.track_name)));
             m.push(("session".to_string(), session_name(s.session).to_string()));
             m.push(("vehicle_name".to_string(), cstr(&t.vehicle_name)));

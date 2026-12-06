@@ -58,7 +58,7 @@ const PAGES: &[PageDesc] = &[
 /// How often the static page is re-read to detect a new car or stage.
 pub(crate) const STATIC_CHECK: Duration = Duration::from_secs(1);
 /// Retries of a torn copy before accepting it.
-const MAX_RETRIES: u32 = 2;
+pub(crate) const MAX_RETRIES: u32 = 2;
 
 /// Physics fields that are never zero while driving (Kelvin temperatures).
 /// ACR zeroes the whole physics page while the game is paused.
@@ -82,6 +82,15 @@ impl Maps {
             graphics: open(Page::Graphics)?,
             statics: open(Page::Static)?,
         })
+    }
+
+    /// The mapping of `page`.
+    pub(crate) fn page(&self, page: Page) -> &SharedMapping {
+        match page {
+            Page::Physics => &self.physics,
+            Page::Graphics => &self.graphics,
+            Page::Static => &self.statics,
+        }
     }
 }
 

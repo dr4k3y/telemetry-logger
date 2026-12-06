@@ -28,6 +28,7 @@ The installer is not code-signed, so SmartScreen may warn about an unknown publi
 | `crates/tl-acr` | Assetto Corsa Rally: shared memory layout (ACC 1.8 compatible), capture source, recording decoder (runs split on restarts, finish detection) |
 | `crates/tl-lmu` | Le Mans Ultimate: own bindings of `LMU_Data` (checked against the game's header), lock-free capture source, recording decoder (laps, lap distance) |
 | `crates/tl-live` | Game-neutral live timing for the overlay: the `LiveSource` interface, reference runs and the delta against the fastest known run |
+| `crates/tl-widgets` | Game-neutral model of custom overlay widgets: elements, sources, formulas of computed channels, the display list builder, sample values and templates |
 | `crates/tl-games` | Registry of supported games: the only place the apps get game sources, live sources and decoders from |
 | `apps/tl-logger` | The logger: `tl-logger` (tray icon) and `tl-logger-cli` (same capture, status in the terminal); one capture pipeline per game; starts the overlay |
 | `apps/tl-overlay` | In-game overlay: live time delta in a click-through window over the game (separate program, started by the logger) |
@@ -145,6 +146,8 @@ Whichever is chosen, a faster run of the current session replaces the reference 
 Position: "Position on screen..." shows the overlay with a yellow frame; drag it anywhere on any monitor, Ctrl + mouse wheel changes its size, Enter (or "Done positioning") ends; the position is saved at once. The tab also offers the monitor, X/Y in percent, quick positions and a thumbnail to drag. The position is stored relative to the monitor, so it survives a change of resolution, and the overlay always stays fully on screen. "Save and show test overlay" shows sample values for 10 s.
 
 The overlay reads the games' shared memory read-only, like the logger, and draws a topmost click-through window that never takes the focus. Nothing is injected into the game, so it is visible in windowed and borderless (fullscreen windowed) mode, not in exclusive fullscreen. It wakes up every 2 s while no game runs, every 250 ms in menus and 20 times per second while driving, and redraws only when the shown values change, at most 10 times per second (GDI, no GPU): about 0.4 % of one CPU core while the delta changes and ~3 MB of private memory (measured on the simulator). Its log is `%LOCALAPPDATA%\telemetry_logger\overlay.log`.
+
+Besides the time delta, you can build your own overlay widgets in the viewer (Settings > Overlays > New widget...): values such as speed, pedals, rev lights or a graph, with simple formulas such as `throttle - brake`. Each widget is its own window. See [docs/overlay-widgets.md](docs/overlay-widgets.md).
 
 ```powershell
 .\target\release\tl-overlay.exe --sim        # follow the simulators (see below)

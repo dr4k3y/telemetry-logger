@@ -57,9 +57,13 @@ impl Waker {
 
     pub fn wake(&self) {
         if !self.pending.swap(true, Ordering::AcqRel) {
-            // SAFETY: posting a message without pointers to a thread id; a
-            // failure (thread gone, queue full) only loses a wake-up.
-            unsafe { PostThreadMessageW(self.thread_id, WM_WAKE, 0, 0) };
+            // SAFETY: posting a message without pointers to a thread id.
+            let posted = unsafe { PostThreadMessageW(self.thread_id, WM_WAKE, 0, 0) } != 0;
+            if !posted {
+                // Thread gone or queue full: this wake-up is lost. Clear the
+                // flag so that a later wake can post again.
+                self.pending.store(false, Ordering::Release);
+            }
         }
     }
 }

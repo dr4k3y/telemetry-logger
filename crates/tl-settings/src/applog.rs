@@ -11,6 +11,9 @@ const MAX_LEN: u64 = 1 << 20;
 pub struct AppLog {
     file: Option<File>,
     path: PathBuf,
+    /// Bytes in the current file.
+    len: u64,
+    max_len: u64,
 }
 
 impl AppLog {
@@ -33,15 +36,22 @@ impl AppLog {
         if let Some(dir) = path.parent() {
             let _ = fs::create_dir_all(dir);
         }
-        if fs::metadata(&path).is_ok_and(|m| m.len() > MAX_LEN) {
+        let mut len = fs::metadata(&path).map_or(0, |m| m.len());
+        if len > MAX_LEN {
             let _ = fs::rename(&path, path.with_extension("old.log"));
+            len = 0;
         }
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .ok();
-        Self { file, path }
+        let file = Self::create(&path);
+        Self {
+            file,
+            path,
+            len,
+            max_len: MAX_LEN,
+        }
+    }
+
+    fn create(path: &PathBuf) -> Option<File> {
+        OpenOptions::new().create(true).append(true).open(path).ok()
     }
 
     pub fn path(&self) -> &PathBuf {
@@ -60,7 +70,20 @@ impl AppLog {
         };
         #[cfg(not(windows))]
         let stamp = String::new();
-        let _ = writeln!(f, "{stamp} {msg}");
+        let text = format!(
+            "{stamp} {msg}
+"
+        );
+        if f.write_all(text.as_bytes()).is_ok() {
+            self.len += text.len() as u64;
+        }
+        if self.len > self.max_len {
+            // Close the file, keep it as the old log and start a new one.
+            self.file = None;
+            let _ = fs::rename(&self.path, self.path.with_extension("old.log"));
+            self.file = Self::create(&self.path);
+            self.len = 0;
+        }
     }
 }
 
@@ -87,5 +110,23 @@ mod tests {
         let p = AppLog::path_for("overlay");
         assert_eq!(p.file_name().unwrap(), "overlay.log");
         assert_eq!(p.parent(), AppLog::default_path().parent());
+    }
+
+    #[test]
+    fn line_rotates_once_past_the_limit() {
+        let dir = std::env::temp_dir().join(format!("tl_applog_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("t.log");
+        let mut log = AppLog::open(path.clone());
+        log.max_len = 100;
+        for _ in 0..20 {
+            log.line("0123456789 0123456789");
+        }
+        let old = fs::metadata(path.with_extension("old.log")).unwrap().len();
+        let cur = fs::metadata(&path).unwrap().len();
+        assert!(old > 100);
+        assert!(cur <= 100 + 64);
+        assert!(log.len <= 100);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
+use std::sync::{Mutex, PoisonError};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
@@ -42,31 +42,36 @@ struct Shared {
     events: RefCell<Vec<WindowEvent>>,
 }
 
-static CLASS: OnceLock<u16> = OnceLock::new();
+/// The atom of the registered window class; 0 until a registration succeeds.
+/// A failed registration is not kept, so a later call tries again.
+static CLASS: Mutex<u16> = Mutex::new(0);
 
 fn class_name() -> Vec<u16> {
     wide("tl_overlay_window")
 }
 
 fn register_class() -> io::Result<()> {
-    let atom = *CLASS.get_or_init(|| {
-        let name = class_name();
-        let class = WNDCLASSEXW {
-            cbSize: size_of::<WNDCLASSEXW>() as u32,
-            lpfnWndProc: Some(wndproc),
-            // SAFETY: null = the module of this executable.
-            hInstance: unsafe { GetModuleHandleW(null()) },
-            lpszClassName: name.as_ptr(),
-            // SAFETY: the rest of WNDCLASSEXW may be zero.
-            ..unsafe { std::mem::zeroed() }
-        };
-        // SAFETY: `class` is fully initialised; the name outlives the call
-        // (the system copies it).
-        unsafe { RegisterClassExW(&class) }
-    });
-    if atom == 0 {
+    let mut atom = CLASS.lock().unwrap_or_else(PoisonError::into_inner);
+    if *atom != 0 {
+        return Ok(());
+    }
+    let name = class_name();
+    let class = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(wndproc),
+        // SAFETY: null = the module of this executable.
+        hInstance: unsafe { GetModuleHandleW(null()) },
+        lpszClassName: name.as_ptr(),
+        // SAFETY: the rest of WNDCLASSEXW may be zero.
+        ..unsafe { std::mem::zeroed() }
+    };
+    // SAFETY: `class` is fully initialised; the name outlives the call
+    // (the system copies it).
+    let registered = unsafe { RegisterClassExW(&class) };
+    if registered == 0 {
         return Err(io::Error::other("cannot register the overlay window class"));
     }
+    *atom = registered;
     Ok(())
 }
 

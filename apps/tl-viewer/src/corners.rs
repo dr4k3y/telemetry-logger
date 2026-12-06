@@ -32,10 +32,15 @@ impl Viewer {
                 None => Some(None),
                 Some(i) => {
                     let s = &runs[i];
-                    let key = (s.open.rec.path.clone(), s.run.index);
-                    if self.corners.as_ref().is_some_and(|c| c.key == key) {
+                    // Compare the key in place; the path is cloned only for a new key.
+                    let same = self
+                        .corners
+                        .as_ref()
+                        .is_some_and(|c| c.key.0 == s.open.rec.path && c.key.1 == s.run.index);
+                    if same {
                         None
                     } else {
+                        let key = (s.open.rec.path.clone(), s.run.index);
                         let path = run_path(&s.open.rec, s.run);
                         let list = find_corners(&path.0, &path.1);
                         Some(Some(CornerSet {
@@ -82,8 +87,8 @@ impl Viewer {
         corner_x_range(corner, reference.run, self.settings.axis)
     }
 
-    /// Corner selector above the plots: ◀ and ▶ (also the arrow keys), a
-    /// list of the corners and their number.
+    /// Corner selector above the plots: previous and next arrow buttons (also
+    /// the arrow keys), a list of the corners and their number.
     pub(crate) fn corner_bar(&mut self, ui: &mut egui::Ui) {
         let list = self
             .corners
@@ -102,8 +107,7 @@ impl Viewer {
                 step_corner(choice, len, false),
                 step_corner(choice, len, true),
             );
-            if ui
-                .add_enabled(prev.is_some(), egui::Button::new("◀"))
+            if arrow_button(ui, prev.is_some(), true)
                 .on_hover_text("Previous corner (Left arrow)")
                 .clicked()
             {
@@ -124,8 +128,7 @@ impl Viewer {
                 .on_hover_text(
                     "Corners are found on the reference run: the fastest finished shown run, else the first shown run.",
                 );
-            if ui
-                .add_enabled(next.is_some(), egui::Button::new("▶"))
+            if arrow_button(ui, next.is_some(), false)
                 .on_hover_text("Next corner (Right arrow)")
                 .clicked()
             {
@@ -168,6 +171,45 @@ pub(crate) fn step_corner(selected: Option<usize>, len: usize, forward: bool) ->
 /// Label of a corner in the selector, e.g. `T3  L 85°`.
 pub(crate) fn corner_label(c: &Corner) -> String {
     format!("T{}  {}", c.number, turn_angle(c))
+}
+
+/// A square button with a filled triangle pointing left or right. The
+/// default fonts have no arrow glyphs, so the triangle is painted instead.
+/// A disabled button is drawn faded.
+pub(crate) fn arrow_button(ui: &mut egui::Ui, enabled: bool, left: bool) -> egui::Response {
+    let side = ui.spacing().interact_size.y;
+    let response = ui.add_enabled(
+        enabled,
+        egui::Button::new("").min_size(egui::vec2(side, side)),
+    );
+    let colour = if enabled {
+        ui.style().interact(&response).fg_stroke.color
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    ui.painter().add(egui::Shape::convex_polygon(
+        triangle_points(response.rect, left).to_vec(),
+        colour,
+        egui::Stroke::NONE,
+    ));
+    response
+}
+
+/// Corners of a triangle inside `rect`, centred on it, pointing left or
+/// right. The tip is on the middle line and the base is on the far side.
+pub(crate) fn triangle_points(rect: egui::Rect, left: bool) -> [egui::Pos2; 3] {
+    let c = rect.center();
+    let half_w = rect.width() * 0.2;
+    let half_h = rect.height() * 0.3;
+    // `dir` is the direction from the base to the tip.
+    let dir = if left { -1.0 } else { 1.0 };
+    let tip = egui::pos2(c.x + dir * half_w, c.y);
+    let base_x = c.x - dir * half_w;
+    [
+        tip,
+        egui::pos2(base_x, c.y - half_h),
+        egui::pos2(base_x, c.y + half_h),
+    ]
 }
 
 /// Colour of a corner time that is slower than the reference.
@@ -318,4 +360,50 @@ pub(crate) fn corner_marks(corners: &[Corner], reference: &Run, axis: XAxis) -> 
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect() -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(20.0, 40.0))
+    }
+
+    #[test]
+    fn triangle_points_left_tip_is_on_the_left() {
+        let [tip, a, b] = triangle_points(rect(), true);
+        assert!(tip.x < a.x && tip.x < b.x);
+        assert_eq!(a.x, b.x);
+    }
+
+    #[test]
+    fn triangle_points_right_tip_is_on_the_right() {
+        let [tip, a, b] = triangle_points(rect(), false);
+        assert!(tip.x > a.x && tip.x > b.x);
+        assert_eq!(a.x, b.x);
+    }
+
+    #[test]
+    fn triangle_points_lie_inside_the_rect() {
+        for left in [true, false] {
+            for p in triangle_points(rect(), left) {
+                assert!(rect().contains(p), "{p:?} outside the rect");
+            }
+        }
+    }
+
+    #[test]
+    fn triangle_points_are_centred() {
+        let r = rect();
+        for left in [true, false] {
+            let pts = triangle_points(r, left);
+            let min_x = pts.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+            let max_x = pts.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+            let min_y = pts.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+            let max_y = pts.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+            assert!(((min_x + max_x) / 2.0 - r.center().x).abs() < 1e-4);
+            assert!(((min_y + max_y) / 2.0 - r.center().y).abs() < 1e-4);
+        }
+    }
 }

@@ -8,13 +8,16 @@ mod files;
 mod labels;
 mod loading;
 mod map;
+mod overlay_editor;
 mod overlays_tab;
 mod panels;
 mod playback;
 mod plots;
 mod settings;
 mod trim;
+mod ui_common;
 mod update;
+mod widget_preview;
 
 #[cfg(test)]
 mod tests;
@@ -34,6 +37,7 @@ use crate::corners::CornerSet;
 use crate::files::FileEntry;
 use crate::labels::run_name;
 use crate::loading::{Msg, Open};
+use crate::overlay_editor::OverlayEditor;
 use crate::settings::{Outcome, SettingsWindow};
 
 const RUN_COLORS: [Color32; 6] = [
@@ -63,7 +67,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Telemetry viewer",
         options,
-        Box::new(move |cc| Ok(Box::new(Viewer::new(cc, paths)))),
+        Box::new(move |cc| {
+            widget_preview::install_segoe_fonts(&cc.egui_ctx);
+            Ok(Box::new(Viewer::new(cc, paths)))
+        }),
     )
 }
 
@@ -153,6 +160,7 @@ struct Viewer {
     /// What the game calls a run ("Run", "Lap").
     run_noun: &'static str,
     settings_window: SettingsWindow,
+    overlay_editor: OverlayEditor,
     updater: update::Updater,
 }
 
@@ -189,6 +197,7 @@ impl Viewer {
             channels: Vec::new(),
             run_noun: "Run",
             settings_window: SettingsWindow::new(),
+            overlay_editor: OverlayEditor::new(),
             updater: update::Updater::start(&cc.egui_ctx),
         };
         let folder = v
@@ -238,6 +247,7 @@ impl Viewer {
             channels,
             run_noun: "Run",
             settings_window: SettingsWindow::new(),
+            overlay_editor: OverlayEditor::new(),
             updater: update::Updater::idle(),
         }
     }
@@ -372,6 +382,11 @@ impl Viewer {
         }
         egui::CentralPanel::default().show(ui, |ui| self.central(ui));
 
+        self.settings_window.set_open_cars(
+            self.opens
+                .iter()
+                .map(|o| (o.rec.game().to_string(), o.rec.car().to_string())),
+        );
         match self.settings_window.show(ui.ctx()) {
             Outcome::None => {}
             Outcome::Saved { old, new } => {
@@ -393,6 +408,21 @@ impl Viewer {
                 }
                 self.refresh_files(ui.ctx());
             }
+        }
+        self.overlay_editor_frame(ui.ctx());
+    }
+
+    /// Opens the overlay editor when the Overlays tab asked for it, draws
+    /// it, and takes a widget it saved into the settings draft.
+    fn overlay_editor_frame(&mut self, ctx: &egui::Context) {
+        if let Some((widget, next_id)) = self.settings_window.take_editor_request() {
+            self.overlay_editor
+                .open(self.settings_window.path(), widget, next_id);
+        }
+        if self.overlay_editor.is_open()
+            && let Some(id) = self.overlay_editor.show(ctx)
+        {
+            self.settings_window.reload_widget(id);
         }
     }
 }

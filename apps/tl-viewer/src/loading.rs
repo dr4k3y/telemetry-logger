@@ -95,8 +95,8 @@ impl Viewer {
             return;
         }
         // Decode the channels this game shows while opening (one pass).
-        let preload = match tl_analysis::read_game(&path) {
-            Ok(game) => self.channels_of(&game),
+        let preload = match tl_games::game_of(&path) {
+            Ok(game) => self.channels_of(game.id),
             Err(_) => Vec::new(), // opening reports the error
         };
         if !add {

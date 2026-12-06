@@ -153,6 +153,13 @@ impl<R: Read + Seek> Reader<R> {
         let raw = match h.codec {
             Codec::None => stored,
             Codec::Zstd => {
+                // The writer records the size in the frame. A different claim
+                // in the header is corrupt, and must not drive the allocation.
+                if let Ok(Some(n)) = zstd::zstd_safe::get_frame_content_size(&stored)
+                    && n != u64::from(h.raw_len)
+                {
+                    return Err(corrupt("chunk raw size does not match its zstd frame"));
+                }
                 let d = match &mut self.decompressor {
                     Some(d) => d,
                     slot @ None => slot.insert(zstd::bulk::Decompressor::new()?),

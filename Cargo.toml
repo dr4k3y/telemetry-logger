@@ -15,6 +15,7 @@ tl-lmu = { path = "crates/tl-lmu" }
 tl-format = { path = "crates/tl-format" }
 tl-capture = { path = "crates/tl-capture" }
 tl-analysis = { path = "crates/tl-analysis" }
+tl-widgets = { path = "crates/tl-widgets" }
 tl-games = { path = "crates/tl-games" }
 tl-live = { path = "crates/tl-live" }
 tl-settings = { path = "crates/tl-settings" }

@@ -8,6 +8,8 @@ use std::f64::consts::TAU;
 use crate::recording::{Recording, Run};
 use crate::series::{nearest_index, time_at_distance};
 
+/// Longest run (m) that is resampled. A longer or non-finite span is bad data.
+const MAX_RUN_M: f64 = 100_000.0;
 /// Distance between the samples the path is resampled to (m).
 const RESAMPLE_STEP_M: f64 = 2.0;
 /// Length of the centred moving average over heading and curvature (m).
@@ -151,7 +153,8 @@ pub fn segment_time(x_dist: &[f64], x_time: &[f64], start: f64, end: f64) -> Opt
 
 /// Samples the path every [`RESAMPLE_STEP_M`] metres, interpolating the
 /// position. Non-finite samples and samples that do not grow the distance
-/// are dropped. Returns the distances and the points (at least 3 of each).
+/// are dropped. Returns the distances and the points (at least 3 of each),
+/// or `None` for a run longer than [`MAX_RUN_M`].
 fn resample(dist: &[f64], pos: &[[f32; 2]]) -> Option<(Vec<f64>, Vec<[f64; 2]>)> {
     let mut raw: Vec<(f64, [f64; 2])> = Vec::with_capacity(dist.len().min(pos.len()));
     for (&d, p) in dist.iter().zip(pos) {
@@ -165,7 +168,12 @@ fn resample(dist: &[f64], pos: &[[f32; 2]]) -> Option<(Vec<f64>, Vec<[f64; 2]>)>
         raw.push((d, q));
     }
     let (&(d0, _), &(dn, _)) = (raw.first()?, raw.last()?);
-    let count = ((dn - d0) / RESAMPLE_STEP_M).floor() as usize + 1;
+    let span = dn - d0;
+    if !span.is_finite() || span > MAX_RUN_M {
+        return None;
+    }
+    // The span is at most `MAX_RUN_M`, so the count is small.
+    let count = ((span / RESAMPLE_STEP_M).floor() as usize).checked_add(1)?;
     if count < 3 {
         return None;
     }
@@ -463,6 +471,15 @@ mod tests {
         // Positions move but the distance never grows.
         let moving: Vec<[f32; 2]> = (0..10).map(|i| [i as f32, 0.0]).collect();
         assert!(find_corners(&[5.0; 10], &moving).is_empty());
+    }
+
+    #[test]
+    fn huge_distance_sample_is_rejected() {
+        let dist = [0.0, 1.0, 1.0e18];
+        let pos = [[0.0_f32, 0.0], [1.0, 0.0], [2.0, 0.0]];
+        assert!(find_corners(&dist, &pos).is_empty());
+        assert!(resample(&dist, &pos).is_none());
+        assert!(resample(&[0.0, f64::MAX], &pos[..2]).is_none());
     }
 
     #[test]
