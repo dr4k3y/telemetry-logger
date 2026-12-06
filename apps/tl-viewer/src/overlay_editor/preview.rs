@@ -509,6 +509,11 @@ impl Preview {
         self.data == Data::Recording && self.rec.is_some()
     }
 
+    /// Whether sample values (which change with time) are shown.
+    pub fn shows_sample(&self) -> bool {
+        !self.showing_recording()
+    }
+
     /// The values to draw the widget with.
     pub fn values(&self) -> &dyn Values {
         match &self.rec {

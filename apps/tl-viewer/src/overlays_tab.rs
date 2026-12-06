@@ -71,6 +71,8 @@ struct Preview {
     values: SampleValues,
     /// The time the values were last moved to.
     last_t: f64,
+    /// The list built at `last_t`, with the unit and blink phase it used.
+    list: Option<(DisplayList, f32, bool)>,
 }
 
 impl Preview {
@@ -79,6 +81,7 @@ impl Preview {
             widget: widget.clone(),
             values: SampleValues::new(widget),
             last_t: f64::NEG_INFINITY,
+            list: None,
         }
     }
 }
@@ -745,7 +748,7 @@ impl OverlaysTab {
                 |p: Pos2| Pos2::new((p.x - screen.min.x) / k, (p.y - screen.min.y) / k);
 
             // Pointer: only a widget under the pointer reacts.
-            let slots = thumb_slots(o, self.selected, mon, count, (mw, mh), m.dpi);
+            let mut slots = thumb_slots(o, self.selected, mon, count, (mw, mh), m.dpi);
             if resp.drag_started()
                 && let Some(origin) = ui.input(|i| i.pointer.press_origin())
             {
@@ -767,6 +770,7 @@ impl OverlaysTab {
             {
                 self.selected = id;
             }
+            let mut moved_placement = false;
             if resp.dragged()
                 && let Some(d) = &self.drag
                 && let Some(now) = resp.interact_pointer_pos()
@@ -780,6 +784,8 @@ impl OverlaysTab {
                 if let Some(p) = o.placement_mut(d.id) {
                     p.x = fx;
                     p.y = fy;
+                    // The placements moved: the slots are built again below.
+                    moved_placement = true;
                 }
             }
             if resp.drag_stopped() {
@@ -795,7 +801,10 @@ impl OverlaysTab {
             }
 
             // Paint with the placements of this frame.
-            let slots = thumb_slots(o, self.selected, mon, count, (mw, mh), m.dpi);
+            if moved_placement || resp.clicked() || resp.drag_started() {
+                // The selection or a placement changed in this frame.
+                slots = thumb_slots(o, self.selected, mon, count, (mw, mh), m.dpi);
+            }
             painter.rect_filled(screen, 2.0, Color32::from_gray(30));
             painter.rect_stroke(
                 screen,
@@ -807,10 +816,12 @@ impl OverlaysTab {
             let mut animated = false;
             for slot in &slots {
                 let origin = screen.min + slot.rect.min.to_vec2() * k;
+                let delta_list;
                 let list = match slot.id {
                     WidgetId::Delta => {
                         let unit = o.delta.unit_px(m.dpi);
-                        delta_sample_list(slot.size_px(), unit)
+                        delta_list = delta_sample_list(slot.size_px(), unit);
+                        &delta_list
                     }
                     WidgetId::Custom(n) => {
                         let Some(cfg) = o.widget(n) else { continue };
@@ -819,7 +830,7 @@ impl OverlaysTab {
                         self.custom_list(now, &cfg.widget, unit)
                     }
                 };
-                paint_list(&painter, origin, k, &list);
+                paint_list(&painter, origin, k, list);
                 if slot.id == self.selected {
                     let r = Rect::from_min_size(origin, slot.rect.size() * k);
                     painter.rect_stroke(
@@ -846,7 +857,9 @@ impl OverlaysTab {
     }
 
     /// The display list of a custom widget with sample values at `now`.
-    fn custom_list(&mut self, now: f64, widget: &Widget, unit: f32) -> DisplayList {
+    /// The list is rebuilt only when the sample time moved, or the unit or
+    /// the blink phase changed.
+    fn custom_list(&mut self, now: f64, widget: &Widget, unit: f32) -> &DisplayList {
         let p = self
             .previews
             .entry(widget.id)
@@ -854,12 +867,20 @@ impl OverlaysTab {
         if p.widget != *widget {
             *p = Preview::new(widget);
         }
-        if now - p.last_t >= PREVIEW_STEP {
+        let moved = now - p.last_t >= PREVIEW_STEP;
+        if moved {
             p.values.set_time(now);
             p.last_t = now;
         }
         let phase = (now * 3.0) as i64 % 2 == 0;
-        build(&p.widget, &p.values, unit, false, phase)
+        let fresh = matches!(&p.list, Some((_, u, ph)) if *u == unit && *ph == phase);
+        if moved || !fresh {
+            p.list = Some((build(&p.widget, &p.values, unit, false, phase), unit, phase));
+        }
+        match &p.list {
+            Some((list, ..)) => list,
+            None => unreachable!("the list was built above"),
+        }
     }
 }
 

@@ -142,6 +142,12 @@ struct Session {
     /// share a gesture number and become one undo step.
     gesture: u64,
     was_active: bool,
+    /// Input arrived in the previous frame, so the draft may still change.
+    recent_input: bool,
+    /// This frame had input or follows one: the draft is checked for changes.
+    checking: bool,
+    /// `dirty()` as of the last check, for the top bar.
+    unsaved: bool,
     last_key: Option<u64>,
     /// An element was nudged with the arrow keys this frame (its index).
     nudged: Option<usize>,
@@ -177,6 +183,9 @@ impl Session {
             pending: None,
             gesture: 0,
             was_active: false,
+            recent_input: false,
+            checking: true,
+            unsaved: false,
             last_key: None,
             nudged: None,
             discrete: false,
@@ -238,6 +247,20 @@ impl Session {
                 self.close = true;
             }
         }
+        // The draft only changes through input, so an idle frame skips the
+        // comparisons of the draft with its history and its saved state.
+        let busy = ctx.input(|i| {
+            !i.events.is_empty()
+                || i.pointer.any_down()
+                || i.pointer.any_released()
+                || i.pointer.delta() != egui::Vec2::ZERO
+        });
+        self.checking = busy || self.recent_input || self.discrete || self.nudged.is_some();
+        self.recent_input = busy;
+        if busy {
+            // One more frame after the input, to show the result.
+            ctx.request_repaint();
+        }
         self.tidy();
         self.keys(&ctx);
         let elapsed = self.start.elapsed().as_secs_f64();
@@ -288,7 +311,14 @@ impl Session {
             saved = self.confirm(&ctx).or(saved);
         }
         self.record(&ctx);
-        ctx.request_repaint_after(REPAINT);
+        if self.checking {
+            self.unsaved = self.dirty();
+        }
+        if self.preview.shows_sample() {
+            // The sample values move with time; a recording asks for its own
+            // repaints while it plays.
+            ctx.request_repaint_after(REPAINT);
+        }
         saved
     }
 
@@ -296,7 +326,7 @@ impl Session {
     /// editing do not jump around under the pointer. Joins the step that
     /// just ended.
     fn tidy(&mut self) {
-        if self.was_active {
+        if self.was_active || !self.checking {
             return;
         }
         normalise(&mut self.draft);
@@ -373,7 +403,9 @@ impl Session {
         } else {
             None
         };
-        if self.draft != *self.history.current() {
+        if (self.checking || self.discrete || self.nudged.is_some())
+            && self.draft != *self.history.current()
+        {
             self.history.record(&self.draft, key);
             self.rebuild();
             self.last_key = key;
@@ -470,7 +502,7 @@ impl Session {
                     self.close = true;
                 }
             }
-            if self.dirty() {
+            if self.unsaved {
                 ui.weak("unsaved changes");
             }
             if let Some(p) = &blocked {
@@ -581,6 +613,7 @@ impl Session {
         };
         self.message = Some(Message::Info(text));
         self.saved = w;
+        self.unsaved = false;
         Some(id)
     }
 
