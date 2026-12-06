@@ -223,3 +223,9 @@ T78 and T79 both add a module line to `tl-widgets/src/lib.rs`: apply T79 after T
 
 | Task | Commit | Notes |
 |---|---|---|
+| T66 | 1479d9b | Disabled arrows use the weak text colour (painted shapes are not faded by `add_enabled`) |
+| T67 | 23ec405 | `read_payload` checks the zstd frame content size instead of a fixed ratio (repetitive data compresses over 2000x) |
+| T68 | ff2849c | Font cache evicts the oldest font; no Cargo changes needed |
+| T69 | fd2e26d | Reviewer: the draw error is cleared only when no slot failed in the tick |
+| T70 | a2f0b55 | Begin/End also go through the non-blocking outbox (never dropped); new output settings may reach the writer only after the next Begin if the queue is full |
+| T71 | 25465ad | – |
