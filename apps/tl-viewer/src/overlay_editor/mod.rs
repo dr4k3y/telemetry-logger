@@ -15,9 +15,7 @@ mod properties;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{
-    self, Color32, Key, Modifiers, RichText, ViewportBuilder, ViewportCommand, ViewportId,
-};
+use eframe::egui::{self, Key, Modifiers, RichText, ViewportBuilder, ViewportCommand, ViewportId};
 use tl_settings::overlay_config::{
     WIDGET_HZ_RANGE, WIDGET_RADIUS_RANGE, WIDGET_SIZE_RANGE, save_widget,
 };
@@ -30,6 +28,7 @@ use self::history::History;
 use self::model::{NewKind, duplicate, new_element, new_widget, normalise, save_problem, summary};
 use self::picker::Picker;
 use self::preview::Preview;
+use crate::ui_common::{ERROR, Message};
 
 /// Initial size of the editor window, in points.
 const WINDOW_SIZE: [f32; 2] = [1200.0, 750.0];
@@ -37,8 +36,6 @@ const WINDOW_SIZE: [f32; 2] = [1200.0, 750.0];
 const REPAINT: Duration = Duration::from_millis(50);
 /// Arrow keys move an element by this many units (Shift: ten times).
 const NUDGE: f32 = 1.0;
-const ERROR: Color32 = Color32::from_rgb(0xff, 0x70, 0x70);
-const OK: Color32 = Color32::LIGHT_GREEN;
 
 /// What to open the editor on.
 struct Request {
@@ -105,12 +102,6 @@ impl OverlayEditor {
         }
         saved
     }
-}
-
-/// A message under the buttons.
-enum Message {
-    Info(String),
-    Error(String),
 }
 
 /// One widget being edited.
@@ -420,96 +411,104 @@ impl Session {
     /// The rows of widget settings and the buttons. Returns whether Save
     /// was pressed.
     fn top_bar(&mut self, ui: &mut egui::Ui) -> bool {
+        ui.horizontal_wrapped(|ui| self.settings_row(ui));
+        ui.horizontal(|ui| self.button_row(ui)).inner
+    }
+
+    /// Name, games, size, background, radius, redraw rate and preview source.
+    fn settings_row(&mut self, ui: &mut egui::Ui) {
+        ui.label("Name");
+        ui.add(egui::TextEdit::singleline(&mut self.draft.name).desired_width(160.0));
+        games_menu(ui, &mut self.draft.games);
+        let size = &mut self.draft.size;
+        ui.label("Size");
+        ui.add(
+            egui::DragValue::new(&mut size.w)
+                .range(WIDGET_SIZE_RANGE)
+                .speed(1.0)
+                .prefix("w "),
+        );
+        ui.add(
+            egui::DragValue::new(&mut size.h)
+                .range(WIDGET_SIZE_RANGE)
+                .speed(1.0)
+                .prefix("h "),
+        );
+        ui.label("Background");
+        let Rgba(r, g, b, a) = &mut self.draft.background;
+        let mut rgb = [*r, *g, *b];
+        egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
+        [*r, *g, *b] = rgb;
+        ui.add(
+            egui::DragValue::new(a)
+                .range(0..=255)
+                .prefix("alpha ")
+                .speed(1.0),
+        )
+        .on_hover_text("0 is clear, 255 is solid");
+        ui.label("Radius");
+        ui.add(
+            egui::DragValue::new(&mut self.draft.radius)
+                .range(WIDGET_RADIUS_RANGE)
+                .speed(0.2),
+        );
+        ui.label("Redraw");
+        ui.add(
+            egui::DragValue::new(&mut self.draft.redraw_hz)
+                .range(WIDGET_HZ_RANGE)
+                .suffix(" Hz"),
+        )
+        .on_hover_text("How often the overlay redraws this widget at most");
+        ui.label("Preview game");
+        self.picker.game_combo(ui);
+        self.preview.source_combo(ui, &self.path, &self.draft);
+    }
+
+    /// Undo, Redo, Save, Close and the status text. Returns whether Save
+    /// was pressed.
+    fn button_row(&mut self, ui: &mut egui::Ui) -> bool {
         let mut save = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Name");
-            ui.add(egui::TextEdit::singleline(&mut self.draft.name).desired_width(160.0));
-            games_menu(ui, &mut self.draft.games);
-            let size = &mut self.draft.size;
-            ui.label("Size");
-            ui.add(
-                egui::DragValue::new(&mut size.w)
-                    .range(WIDGET_SIZE_RANGE)
-                    .speed(1.0)
-                    .prefix("w "),
-            );
-            ui.add(
-                egui::DragValue::new(&mut size.h)
-                    .range(WIDGET_SIZE_RANGE)
-                    .speed(1.0)
-                    .prefix("h "),
-            );
-            ui.label("Background");
-            let Rgba(r, g, b, a) = &mut self.draft.background;
-            let mut rgb = [*r, *g, *b];
-            egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
-            [*r, *g, *b] = rgb;
-            ui.add(
-                egui::DragValue::new(a)
-                    .range(0..=255)
-                    .prefix("alpha ")
-                    .speed(1.0),
-            )
-            .on_hover_text("0 is clear, 255 is solid");
-            ui.label("Radius");
-            ui.add(
-                egui::DragValue::new(&mut self.draft.radius)
-                    .range(WIDGET_RADIUS_RANGE)
-                    .speed(0.2),
-            );
-            ui.label("Redraw");
-            ui.add(
-                egui::DragValue::new(&mut self.draft.redraw_hz)
-                    .range(WIDGET_HZ_RANGE)
-                    .suffix(" Hz"),
-            )
-            .on_hover_text("How often the overlay redraws this widget at most");
-            ui.label("Preview game");
-            self.picker.game_combo(ui);
-            self.preview.source_combo(ui, &self.path, &self.draft);
-        });
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(self.history.can_undo(), egui::Button::new("Undo"))
-                .on_hover_text("Ctrl+Z")
-                .clicked()
-            {
-                self.undo();
-            }
-            if ui
-                .add_enabled(self.history.can_redo(), egui::Button::new("Redo"))
-                .on_hover_text("Ctrl+Y")
-                .clicked()
-            {
-                self.redo();
-            }
-            ui.separator();
-            let blocked = save_problem(&self.draft, &self.errors);
-            let button = ui.add_enabled(
-                blocked.is_none(),
-                egui::Button::new(RichText::new("Save").strong()),
-            );
-            if let Some(p) = &blocked {
-                button.on_disabled_hover_text(p);
+        if ui
+            .add_enabled(self.history.can_undo(), egui::Button::new("Undo"))
+            .on_hover_text("Ctrl+Z")
+            .clicked()
+        {
+            self.undo();
+        }
+        if ui
+            .add_enabled(self.history.can_redo(), egui::Button::new("Redo"))
+            .on_hover_text("Ctrl+Y")
+            .clicked()
+        {
+            self.redo();
+        }
+        ui.separator();
+        let blocked = save_problem(&self.draft, &self.errors);
+        let button = ui.add_enabled(
+            blocked.is_none(),
+            egui::Button::new(RichText::new("Save").strong()),
+        );
+        if let Some(p) = &blocked {
+            button.on_disabled_hover_text(p);
+        } else {
+            save = button.clicked();
+        }
+        if ui.button("Close").clicked() {
+            if self.dirty() {
+                self.confirm_close = true;
             } else {
-                save = button.clicked();
+                self.close = true;
             }
-            if ui.button("Close").clicked() {
-                if self.dirty() {
-                    self.confirm_close = true;
-                } else {
-                    self.close = true;
-                }
-            }
-            if self.unsaved {
-                ui.weak("unsaved changes");
-            }
-            if let Some(p) = &blocked {
-                ui.colored_label(ERROR, p);
-            } else if let Some(m) = &self.message {
-                message_label(ui, m);
-            }
-        });
+        }
+        // The cached flag, not `dirty()`: this runs every frame.
+        if self.unsaved {
+            ui.weak("unsaved changes");
+        }
+        if let Some(p) = &blocked {
+            ui.colored_label(ERROR, p);
+        } else if let Some(m) = &self.message {
+            m.show(ui);
+        }
         save
     }
 
@@ -628,7 +627,7 @@ impl Session {
                 let name = self.draft.name.trim();
                 ui.label(format!("Save the changes to \"{name}\"?"));
                 if let Some(m) = &self.message {
-                    message_label(ui, m);
+                    m.show(ui);
                 }
                 ui.horizontal(|ui| {
                     if ui.button(RichText::new("Save").strong()).clicked() {
@@ -655,13 +654,6 @@ fn hash_of(v: &impl std::hash::Hash) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     v.hash(&mut h);
     h.finish()
-}
-
-fn message_label(ui: &mut egui::Ui, m: &Message) {
-    match m {
-        Message::Info(t) => ui.colored_label(OK, t),
-        Message::Error(t) => ui.colored_label(ERROR, t),
-    };
 }
 
 /// Which games the widget is shown for.

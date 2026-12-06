@@ -38,14 +38,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Widget, selected: Option<usize>, picker: 
             bold,
             color,
             align,
-        } => {
-            grid(("oe_label", i)).show(ui, |ui| {
-                ui.label("Text");
-                ui.text_edit_singleline(text);
-                ui.end_row();
-                text_rows(ui, px, bold, align, color);
-            });
-        }
+        } => label_props(ui, i, text, px, bold, align, color),
         ElementKind::Value {
             source,
             format,
@@ -54,14 +47,14 @@ pub fn show(ui: &mut egui::Ui, w: &mut Widget, selected: Option<usize>, picker: 
             align,
             color,
             thresholds,
-        } => {
-            grid(("oe_value", i)).show(ui, |ui| {
-                f.source_row(ui, "Source", 0, source);
-                format_rows(ui, format, i);
-                text_rows(ui, px, bold, align, color);
-            });
-            thresholds_list(ui, thresholds, i);
-        }
+        } => value_props(
+            ui,
+            &mut f,
+            source,
+            format,
+            (px, bold, align, color),
+            thresholds,
+        ),
         ElementKind::Bar {
             source,
             min,
@@ -70,52 +63,22 @@ pub fn show(ui: &mut egui::Ui, w: &mut Widget, selected: Option<usize>, picker: 
             color,
             background,
             thresholds,
-        } => {
-            grid(("oe_bar", i)).show(ui, |ui| {
-                f.source_row(ui, "Source", 0, source);
-                ui.label("Range");
-                range(ui, min, max);
-                ui.end_row();
-                ui.label("Direction");
-                ui.horizontal(|ui| {
-                    ui.selectable_value(orientation, Orientation::Horizontal, "Horizontal");
-                    ui.selectable_value(orientation, Orientation::Vertical, "Vertical");
-                });
-                ui.end_row();
-                ui.label("Fill colour");
-                rgb(ui, color);
-                ui.end_row();
-                ui.label("Background");
-                rgb(ui, background);
-                ui.end_row();
-            });
-            thresholds_list(ui, thresholds, i);
-        }
+        } => bar_props(
+            ui,
+            &mut f,
+            source,
+            (min, max),
+            orientation,
+            (color, background),
+            thresholds,
+        ),
         ElementKind::Graph {
             sources,
             seconds,
             min,
             max,
             grid: lines,
-        } => {
-            grid(("oe_graph", i)).show(ui, |ui| {
-                ui.label("Time span");
-                ui.add(
-                    egui::DragValue::new(seconds)
-                        .range(1.0..=90.0)
-                        .speed(0.2)
-                        .suffix(" s"),
-                );
-                ui.end_row();
-                ui.label("Range");
-                range(ui, min, max);
-                ui.end_row();
-                ui.label("");
-                ui.checkbox(lines, "Grid lines");
-                ui.end_row();
-            });
-            f.graph_lines(ui, sources);
-        }
+        } => graph_props(ui, &mut f, sources, seconds, (min, max), lines),
         ElementKind::ShiftLights {
             source,
             max_source,
@@ -125,45 +88,15 @@ pub fn show(ui: &mut egui::Ui, w: &mut Widget, selected: Option<usize>, picker: 
             flash_pct,
             colors,
             off,
-        } => {
-            grid(("oe_lights", i)).show(ui, |ui| {
-                f.source_row(ui, "Source", 0, source);
-                ui.label("");
-                let mut divide = max_source.is_some();
-                if ui
-                    .checkbox(&mut divide, "Divide by a maximum")
-                    .on_hover_text("Off: the source is already 0..100 %")
-                    .changed()
-                {
-                    *max_source = divide.then_some(Source::Common(CommonChannel::MaxRpm));
-                }
-                ui.end_row();
-                if let Some(m) = max_source {
-                    f.source_row(ui, "Maximum", 1, m);
-                }
-                ui.label("Lights");
-                ui.add(egui::DragValue::new(count).range(1..=30));
-                ui.end_row();
-                for (label, v, help) in [
-                    ("First light at", first_pct, "The first light comes on here"),
-                    ("Last light at", last_pct, "All lights are on from here"),
-                    ("Flash at", flash_pct, "All lights flash from here"),
-                ] {
-                    ui.label(label).on_hover_text(help);
-                    ui.add(
-                        egui::DragValue::new(v)
-                            .range(0.0..=150.0)
-                            .speed(0.2)
-                            .suffix(" %"),
-                    );
-                    ui.end_row();
-                }
-                ui.label("Off colour");
-                rgb(ui, off);
-                ui.end_row();
-            });
-            colour_list(ui, colors, i);
-        }
+        } => lights_props(
+            ui,
+            &mut f,
+            source,
+            max_source,
+            count,
+            [first_pct, last_pct, flash_pct],
+            (colors, off),
+        ),
         ElementKind::SteeringWheel {
             source,
             lock_source,
@@ -171,42 +104,207 @@ pub fn show(ui: &mut egui::Ui, w: &mut Widget, selected: Option<usize>, picker: 
             color,
             marker,
             rim_width,
-        } => {
-            grid(("oe_wheel", i)).show(ui, |ui| {
-                f.source_row(ui, "Steering", 0, source);
-                ui.label("");
-                let mut from_source = lock_source.is_some();
-                if ui
-                    .checkbox(&mut from_source, "Lock from a source")
-                    .on_hover_text(
-                        "On: the lock comes from the game, else from the per-car table in                          Settings. Off, or no value: the default lock below.",
-                    )
-                    .changed()
-                {
-                    *lock_source =
-                        from_source.then_some(Source::Common(CommonChannel::SteeringLock));
-                }
-                ui.end_row();
-                if let Some(l) = lock_source {
-                    f.source_row(ui, "Lock", 1, l);
-                }
-                ui.label("Default lock (°)")
-                    .on_hover_text("Lock-to-lock rotation when the source gives none");
-                ui.add(egui::DragValue::new(lock_deg).range(90.0..=1440.0).speed(2.0));
-                ui.end_row();
-                ui.label("Colour");
-                rgb(ui, color);
-                ui.end_row();
-                ui.label("Marker colour");
-                rgb(ui, marker);
-                ui.end_row();
-                ui.label("Rim width");
-                ui.add(egui::DragValue::new(rim_width).range(1.0..=20.0).speed(0.1));
-                ui.end_row();
-            });
-        }
+        } => wheel_props(
+            ui,
+            &mut f,
+            source,
+            lock_source,
+            lock_deg,
+            (color, marker),
+            rim_width,
+        ),
     }
     warnings(ui, &w.elements[i].kind, &computed);
+}
+
+/// Text, size, weight, alignment and colour of a label.
+fn label_props(
+    ui: &mut egui::Ui,
+    i: usize,
+    text: &mut String,
+    px: &mut f32,
+    bold: &mut bool,
+    align: &mut Align,
+    color: &mut Rgb,
+) {
+    grid(("oe_label", i)).show(ui, |ui| {
+        ui.label("Text");
+        ui.text_edit_singleline(text);
+        ui.end_row();
+        text_rows(ui, px, bold, align, color);
+    });
+}
+
+/// A value: source, format, text style and colours by value.
+fn value_props(
+    ui: &mut egui::Ui,
+    f: &mut Fields,
+    source: &mut Source,
+    format: &mut Format,
+    (px, bold, align, color): (&mut f32, &mut bool, &mut Align, &mut Rgb),
+    thresholds: &mut Vec<Threshold>,
+) {
+    let i = f.element;
+    grid(("oe_value", i)).show(ui, |ui| {
+        f.source_row(ui, "Source", 0, source);
+        format_rows(ui, format, i);
+        text_rows(ui, px, bold, align, color);
+    });
+    thresholds_list(ui, thresholds, i);
+}
+
+/// A bar: source, range, direction, colours and colours by value.
+fn bar_props(
+    ui: &mut egui::Ui,
+    f: &mut Fields,
+    source: &mut Source,
+    (min, max): (&mut f32, &mut f32),
+    orientation: &mut Orientation,
+    (color, background): (&mut Rgb, &mut Rgb),
+    thresholds: &mut Vec<Threshold>,
+) {
+    let i = f.element;
+    grid(("oe_bar", i)).show(ui, |ui| {
+        f.source_row(ui, "Source", 0, source);
+        ui.label("Range");
+        range(ui, min, max);
+        ui.end_row();
+        ui.label("Direction");
+        ui.horizontal(|ui| {
+            ui.selectable_value(orientation, Orientation::Horizontal, "Horizontal");
+            ui.selectable_value(orientation, Orientation::Vertical, "Vertical");
+        });
+        ui.end_row();
+        ui.label("Fill colour");
+        rgb(ui, color);
+        ui.end_row();
+        ui.label("Background");
+        rgb(ui, background);
+        ui.end_row();
+    });
+    thresholds_list(ui, thresholds, i);
+}
+
+/// A graph: time span, range, grid lines and the lines.
+fn graph_props(
+    ui: &mut egui::Ui,
+    f: &mut Fields,
+    sources: &mut Vec<GraphLine>,
+    seconds: &mut f32,
+    (min, max): (&mut f32, &mut f32),
+    lines: &mut bool,
+) {
+    grid(("oe_graph", f.element)).show(ui, |ui| {
+        ui.label("Time span");
+        ui.add(
+            egui::DragValue::new(seconds)
+                .range(1.0..=90.0)
+                .speed(0.2)
+                .suffix(" s"),
+        );
+        ui.end_row();
+        ui.label("Range");
+        range(ui, min, max);
+        ui.end_row();
+        ui.label("");
+        ui.checkbox(lines, "Grid lines");
+        ui.end_row();
+    });
+    f.graph_lines(ui, sources);
+}
+
+/// Shift lights: sources, light count, thresholds and colours.
+fn lights_props(
+    ui: &mut egui::Ui,
+    f: &mut Fields,
+    source: &mut Source,
+    max_source: &mut Option<Source>,
+    count: &mut u8,
+    pcts: [&mut f32; 3],
+    (colors, off): (&mut Vec<Rgb>, &mut Rgb),
+) {
+    let i = f.element;
+    let [first_pct, last_pct, flash_pct] = pcts;
+    grid(("oe_lights", i)).show(ui, |ui| {
+        f.source_row(ui, "Source", 0, source);
+        ui.label("");
+        let mut divide = max_source.is_some();
+        if ui
+            .checkbox(&mut divide, "Divide by a maximum")
+            .on_hover_text("Off: the source is already 0..100 %")
+            .changed()
+        {
+            *max_source = divide.then_some(Source::Common(CommonChannel::MaxRpm));
+        }
+        ui.end_row();
+        if let Some(m) = max_source {
+            f.source_row(ui, "Maximum", 1, m);
+        }
+        ui.label("Lights");
+        ui.add(egui::DragValue::new(count).range(1..=30));
+        ui.end_row();
+        for (label, v, help) in [
+            ("First light at", first_pct, "The first light comes on here"),
+            ("Last light at", last_pct, "All lights are on from here"),
+            ("Flash at", flash_pct, "All lights flash from here"),
+        ] {
+            ui.label(label).on_hover_text(help);
+            ui.add(
+                egui::DragValue::new(v)
+                    .range(0.0..=150.0)
+                    .speed(0.2)
+                    .suffix(" %"),
+            );
+            ui.end_row();
+        }
+        ui.label("Off colour");
+        rgb(ui, off);
+        ui.end_row();
+    });
+    colour_list(ui, colors, i);
+}
+
+/// A steering wheel: sources, lock and colours.
+fn wheel_props(
+    ui: &mut egui::Ui,
+    f: &mut Fields,
+    source: &mut Source,
+    lock_source: &mut Option<Source>,
+    lock_deg: &mut f32,
+    (color, marker): (&mut Rgb, &mut Rgb),
+    rim_width: &mut f32,
+) {
+    grid(("oe_wheel", f.element)).show(ui, |ui| {
+        f.source_row(ui, "Steering", 0, source);
+        ui.label("");
+        let mut from_source = lock_source.is_some();
+        if ui
+            .checkbox(&mut from_source, "Lock from a source")
+            .on_hover_text(
+                "On: the lock comes from the game, else from the per-car table in                          Settings. Off, or no value: the default lock below.",
+            )
+            .changed()
+        {
+            *lock_source = from_source.then_some(Source::Common(CommonChannel::SteeringLock));
+        }
+        ui.end_row();
+        if let Some(l) = lock_source {
+            f.source_row(ui, "Lock", 1, l);
+        }
+        ui.label("Default lock (°)")
+            .on_hover_text("Lock-to-lock rotation when the source gives none");
+        ui.add(egui::DragValue::new(lock_deg).range(90.0..=1440.0).speed(2.0));
+        ui.end_row();
+        ui.label("Colour");
+        rgb(ui, color);
+        ui.end_row();
+        ui.label("Marker colour");
+        rgb(ui, marker);
+        ui.end_row();
+        ui.label("Rim width");
+        ui.add(egui::DragValue::new(rim_width).range(1.0..=20.0).speed(0.1));
+        ui.end_row();
+    });
 }
 
 /// A two-column grid for label and control rows.

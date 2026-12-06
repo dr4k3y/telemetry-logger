@@ -15,6 +15,7 @@ mod playback;
 mod plots;
 mod settings;
 mod trim;
+mod ui_common;
 mod update;
 mod widget_preview;
 
