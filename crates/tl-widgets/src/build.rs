@@ -6,6 +6,8 @@
 //! pixels, shift lights to the number lit), so a change too small to see
 //! gives an equal list and the caller can skip the redraw.
 
+use std::cell::RefCell;
+
 use crate::color::{Rgb, Rgba};
 use crate::draw::{DisplayList, DrawOp, PxRect, Values};
 use crate::format::{format_value, quantise};
@@ -34,6 +36,30 @@ const FALLBACK_LOCK: f32 = 540.0;
 const ANGLE_STEP: f32 = 0.5;
 /// Where the wheel spokes point, in degrees clockwise from the top.
 const SPOKES: [f32; 3] = [90.0, 180.0, 270.0];
+/// Most spare point buffers kept per thread between builds.
+const SPARE_BUFFERS: usize = 16;
+
+thread_local! {
+    /// Point buffers of earlier polylines, reused by [`graph`].
+    static SPARE: RefCell<Vec<Vec<(f32, f32)>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// An empty point buffer, a spare one when there is any.
+fn take_buffer() -> Vec<(f32, f32)> {
+    SPARE.with_borrow_mut(Vec::pop).unwrap_or_default()
+}
+
+/// Keep `buf` for a later [`take_buffer`].
+fn give_buffer(mut buf: Vec<(f32, f32)>) {
+    buf.clear();
+    if buf.capacity() > 0 {
+        SPARE.with_borrow_mut(|spare| {
+            if spare.len() < SPARE_BUFFERS {
+                spare.push(buf);
+            }
+        });
+    }
+}
 
 /// Build the display list of `w`.
 ///
@@ -55,7 +81,8 @@ pub fn build(w: &Widget, v: &dyn Values, unit: f32, edit: bool, phase: bool) -> 
 
 /// [`build`] into `out`, replacing what it held. The allocation of
 /// `out.ops` is reused, so a caller that keeps its lists does not allocate
-/// the op list per frame (texts and graph points still do).
+/// the op list per frame. Graph point buffers of the old ops are kept for
+/// the next build; texts still allocate.
 pub fn build_into(
     w: &Widget,
     v: &dyn Values,
@@ -67,7 +94,11 @@ pub fn build_into(
     let list = out;
     list.width = 0;
     list.height = 0;
-    list.ops.clear();
+    for op in list.ops.drain(..) {
+        if let DrawOp::Polyline { points, .. } = op {
+            give_buffer(points);
+        }
+    }
     if !(unit.is_finite() && unit > 0.0) {
         return;
     }
@@ -269,6 +300,11 @@ fn bar(
 /// the height, points on half pixels. A missing sample (NaN, infinite)
 /// breaks the line; parts and sources with fewer than two points are
 /// skipped.
+///
+/// A history of more than two samples per pixel column is reduced to the
+/// lowest and highest sample of each column, in time order, plus the first
+/// and last sample of every unbroken part. Shorter histories are drawn
+/// as they are.
 fn graph(
     ops: &mut Vec<DrawOp>,
     r: PxRect,
@@ -300,24 +336,77 @@ fn graph(
         }
         let color = Rgba::from(line.color);
         let step = r.w / (samples.len() - 1) as f32;
-        let mut points: Vec<(f32, f32)> = Vec::new();
+        let columns = r.w.ceil().max(1.0) as usize;
+        // The point of sample `i`, `None` when it is missing.
+        let point = |i: usize| {
+            fraction(samples[i], range)
+                .map(|f| (half(r.x + step * i as f32), half(r.y + r.h * (1.0 - f))))
+        };
+        let mut points = take_buffer();
         let mut flush = |points: &mut Vec<(f32, f32)>| {
             if points.len() >= 2 {
+                let line = std::mem::replace(points, take_buffer());
                 ops.push(DrawOp::Polyline {
-                    points: std::mem::take(points),
+                    points: line,
                     color,
                     width,
                 });
             }
             points.clear();
         };
-        for (i, &s) in samples.iter().enumerate() {
-            match fraction(s, range) {
-                Some(f) => points.push((half(r.x + step * i as f32), half(r.y + r.h * (1.0 - f)))),
-                None => flush(&mut points),
+        if samples.len() > 2 * columns {
+            let column = |i: usize| ((step * i as f32) as usize).min(columns - 1);
+            let mut i = 0;
+            while i < samples.len() {
+                let Some(first) = fraction(samples[i], range) else {
+                    flush(&mut points);
+                    i += 1;
+                    continue;
+                };
+                // The valid samples of one column from `i` on.
+                let col = column(i);
+                let (mut lo, mut hi) = ((first, i), (first, i));
+                let mut j = i + 1;
+                while j < samples.len() && column(j) == col {
+                    let Some(f) = fraction(samples[j], range) else {
+                        break;
+                    };
+                    if f < lo.0 {
+                        lo = (f, j);
+                    }
+                    if f > hi.0 {
+                        hi = (f, j);
+                    }
+                    j += 1;
+                }
+                // Lowest and highest, plus the ends of the unbroken part.
+                let mut keep = [lo.1, hi.1, usize::MAX, usize::MAX];
+                if points.is_empty() {
+                    keep[2] = i;
+                }
+                if j == samples.len() || fraction(samples[j], range).is_none() {
+                    keep[3] = j - 1;
+                }
+                keep.sort_unstable();
+                let mut prev = usize::MAX;
+                for k in keep {
+                    if k != usize::MAX && k != prev {
+                        points.extend(point(k));
+                        prev = k;
+                    }
+                }
+                i = j;
+            }
+        } else {
+            for i in 0..samples.len() {
+                match point(i) {
+                    Some(p) => points.push(p),
+                    None => flush(&mut points),
+                }
             }
         }
         flush(&mut points);
+        give_buffer(points);
     }
 }
 

@@ -465,6 +465,89 @@ fn graph_lines_and_grid() {
 }
 
 /// Colours of the lights, left to right.
+/// The polylines of a 10 px wide, 100 px high graph of `hist`.
+fn narrow_graph(hist: &[f32]) -> DisplayList {
+    let w = widget(urect(0.0, 0.0, 10.0, 100.0), graph_kind(false));
+    build(
+        &w,
+        &TestValues::default().with_history(&speed(), hist),
+        1.0,
+        false,
+        false,
+    )
+}
+
+#[test]
+fn long_history_keeps_the_minimum_and_maximum_of_each_column() {
+    let hist: Vec<f32> = (0..1000u32).map(|i| (i * 37 % 101) as f32).collect();
+    let list = narrow_graph(&hist);
+    let lines = polylines(&list);
+    assert_eq!(lines.len(), 1);
+    let points = lines[0];
+    // At most a pair per column, plus the first and last sample.
+    assert!(points.len() <= 2 * 10 + 2, "{}", points.len());
+    assert_eq!(points[0], (0.0, 100.0 - hist[0]));
+    assert_eq!(*points.last().unwrap(), (10.0, 100.0 - hist[999]));
+    assert!(points.windows(2).all(|p| p[0].0 <= p[1].0));
+    let step = 10.0 / 999.0;
+    for col in 0..10usize {
+        let idx: Vec<usize> = (0..1000)
+            .filter(|&i| (step * i as f32) as usize == col)
+            .collect();
+        let (lo, hi) = idx.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &i| {
+            (lo.min(hist[i]), hi.max(hist[i]))
+        });
+        for want in [lo, hi] {
+            let found = idx.iter().any(|&i| {
+                hist[i] == want && points.contains(&(half(step * i as f32), 100.0 - want))
+            });
+            assert!(found, "column {col}, value {want}");
+        }
+    }
+}
+
+#[test]
+fn long_history_keeps_gaps_and_the_ends_of_each_part() {
+    let mut hist: Vec<f32> = (0..600u32).map(|i| (i * 7 % 100) as f32).collect();
+    for s in &mut hist[200..300] {
+        *s = f32::NAN;
+    }
+    let list = narrow_graph(&hist);
+    let lines = polylines(&list);
+    assert_eq!(lines.len(), 2);
+    let step = 10.0 / 599.0;
+    let at = |i: usize| (half(step * i as f32), 100.0 - hist[i]);
+    assert_eq!(lines[0][0], at(0));
+    assert_eq!(*lines[0].last().unwrap(), at(199));
+    assert_eq!(lines[1][0], at(300));
+    assert_eq!(*lines[1].last().unwrap(), at(599));
+}
+
+#[test]
+fn history_of_two_samples_per_column_is_drawn_unchanged() {
+    // 20 samples over 10 px: every sample stays.
+    let hist: Vec<f32> = (0..20u32).map(|i| (i * 13 % 100) as f32).collect();
+    let list = narrow_graph(&hist);
+    let step = 10.0 / 19.0;
+    let want: Vec<(f32, f32)> = hist
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (half(step * i as f32), 100.0 - v))
+        .collect();
+    assert_eq!(polylines(&list), [&want]);
+}
+
+#[test]
+fn build_into_reuses_graph_point_buffers() {
+    let w = widget(urect(0.0, 0.0, 100.0, 40.0), graph_kind(false));
+    let v = TestValues::default().with_history(&speed(), &[1.0, 50.0, 2.0, 60.0]);
+    let mut out = build(&w, &v, 1.0, false, false);
+    let ptr = polylines(&out)[0].as_ptr();
+    build_into(&w, &v, 1.0, false, false, &mut out);
+    assert_eq!(polylines(&out)[0].as_ptr(), ptr);
+    assert_eq!(out, build(&w, &v, 1.0, false, false));
+}
+
 fn lights(list: &DisplayList) -> Vec<Rgba> {
     list.ops
         .iter()
