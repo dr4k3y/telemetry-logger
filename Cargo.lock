@@ -2683,6 +2683,7 @@ name = "tl-live"
 version = "0.4.2"
 dependencies = [
  "tl-analysis",
+ "tl-widgets",
 ]
 
 [[package]]
