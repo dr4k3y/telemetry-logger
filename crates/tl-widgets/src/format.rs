@@ -15,7 +15,7 @@ const MAX_TIME_DECIMALS: u8 = 3;
 /// Fraction digits of [`FormatStyle::Time`] when `decimals` is 0.
 const DEFAULT_TIME_DECIMALS: u8 = 3;
 /// Fraction digits of [`FormatStyle::Delta`] when `decimals` is 0.
-const DEFAULT_DELTA_DECIMALS: u8 = 2;
+const DEFAULT_DELTA_DECIMALS: u8 = 3;
 
 /// Format a time in seconds as `m:ss.fff` (`h:mm:ss.fff` from an hour).
 pub fn format_time(s: f64) -> String {
@@ -70,8 +70,8 @@ fn signed_delta(d: f64, decimals: u8, long_decimals: u8) -> String {
 
 /// Fraction digits actually used for `f`.
 ///
-/// For times and deltas `decimals` 0 means the style's default (3 for
-/// times, 2 for deltas), as whole seconds are rarely wanted there.
+/// For times and deltas `decimals` 0 means the style's default (3, i.e.
+/// milliseconds), as whole seconds are rarely wanted there.
 fn digits(f: &Format) -> u8 {
     match f.style {
         FormatStyle::Number => f.decimals.min(MAX_NUMBER_DECIMALS),
@@ -181,11 +181,15 @@ mod tests {
 
         assert_eq!(
             format_value(Some(0.123), &fmt(FormatStyle::Delta, 0)),
-            "+0.12"
+            "+0.123"
         );
         assert_eq!(
             format_value(Some(-0.34), &fmt(FormatStyle::Delta, 0)),
-            "\u{2212}0.34"
+            "\u{2212}0.340"
+        );
+        assert_eq!(
+            format_value(Some(0.123), &fmt(FormatStyle::Delta, 2)),
+            "+0.12"
         );
         assert_eq!(
             format_value(Some(-0.123), &fmt(FormatStyle::Delta, 3)),
@@ -193,12 +197,16 @@ mod tests {
         );
         // Rounds to zero: no sign flicker around it.
         assert_eq!(
-            format_value(Some(-0.001), &fmt(FormatStyle::Delta, 0)),
+            format_value(Some(-0.0004), &fmt(FormatStyle::Delta, 0)),
+            "+0.000"
+        );
+        assert_eq!(
+            format_value(Some(-0.001), &fmt(FormatStyle::Delta, 2)),
             "+0.00"
         );
         assert_eq!(
             format_value(Some(-75.0), &fmt(FormatStyle::Delta, 0)),
-            "\u{2212}1:15.00"
+            "\u{2212}1:15.000"
         );
     }
 

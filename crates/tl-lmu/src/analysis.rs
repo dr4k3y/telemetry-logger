@@ -53,9 +53,9 @@ impl GameDecoder for LmuDecoder {
         telemetry_channels()
     }
 
-    /// Pedals use the unfiltered inputs (what the driver does), not the
-    /// filtered ones the game feeds to the car. Steering is a percentage
-    /// here while the common unit is none, so it is not mapped.
+    /// Pedals and steering use the unfiltered inputs (what the driver does),
+    /// not the filtered ones the game feeds to the car. Steering uses
+    /// `steering_input` (-1..1, like ACR's `steer_angle`), not the percentage.
     fn common_channel(&self, c: CommonChannel) -> Option<&'static str> {
         Some(match c {
             CommonChannel::Speed => "speed_kmh",
@@ -65,7 +65,7 @@ impl GameDecoder for LmuDecoder {
             CommonChannel::Throttle => "throttle",
             CommonChannel::Brake => "brake",
             CommonChannel::Clutch => "clutch",
-            CommonChannel::Steering => return None,
+            CommonChannel::Steering => "steering_input",
             CommonChannel::Fuel => "fuel",
             CommonChannel::WaterTemp => "engine_water_temp",
         })

@@ -458,10 +458,13 @@ impl App {
 
     /// What the delta shows now, if anything.
     fn delta_view(&self) -> Option<DeltaView> {
+        if !self.delta.enabled {
+            return None;
+        }
         if self.sample_mode() {
             return Some(sample_view());
         }
-        (self.delta.enabled && self.follower.is_active() && self.follower.driving())
+        (self.follower.is_active() && self.follower.is_active() && self.follower.driving())
             .then(|| *self.follower.tracker().view())
     }
 

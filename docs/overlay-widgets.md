@@ -41,6 +41,8 @@ A **Value** has a format style:
 - **Time:** `m:ss.mmm`.
 - **Delta:** a signed time difference such as `+0.123`.
 
+Times and deltas show 3 decimals (milliseconds) unless fewer are set.
+
 **Colour thresholds** change the colour of a value. A threshold colour applies from its value upwards, and the highest threshold that the value has reached is used.
 
 A missing or invalid value is shown as "–".
@@ -62,7 +64,7 @@ Common channels have the same meaning in every game, so a widget works in every 
 | `throttle` | Throttle | % | yes | yes |
 | `brake` | Brake | % | yes | yes |
 | `clutch` | Clutch | % | yes | yes |
-| `steering` | Steering | as published by the game | yes | no (not mapped) |
+| `steering` | Steering | -1 (left) to 1 (right) | yes | yes |
 | `fuel` | Fuel | l | yes | yes |
 | `water_temp` | Water temperature | °C | yes | yes |
 

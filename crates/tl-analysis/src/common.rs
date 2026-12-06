@@ -19,7 +19,7 @@ pub enum CommonChannel {
     Brake,
     /// Clutch pedal, 0..100 %.
     Clutch,
-    /// Steering input as the game publishes it.
+    /// Steering input from -1 (full left) to 1 (full right).
     Steering,
     /// Fuel in the tank in litres.
     Fuel,

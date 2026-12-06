@@ -129,6 +129,9 @@ pub fn telemetry_channels() -> Vec<Channel> {
     b.f64("throttle", t!(unfiltered_throttle), "%", 100.0, 0.0);
     b.f64("brake", t!(unfiltered_brake), "%", 100.0, 0.0);
     b.f64("steering", t!(unfiltered_steering), "%", 100.0, 0.0);
+    // The same input as published, -1 (left) to 1 (right): the common
+    // steering channel of overlay widgets uses this range in every game.
+    b.f64("steering_input", t!(unfiltered_steering), "", 1.0, 0.0);
     b.f64("clutch", t!(unfiltered_clutch), "%", 100.0, 0.0);
     b.f64("filtered_throttle", t!(filtered_throttle), "%", 100.0, 0.0);
     b.f64("filtered_brake", t!(filtered_brake), "%", 100.0, 0.0);
