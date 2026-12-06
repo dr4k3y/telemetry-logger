@@ -9,6 +9,7 @@ use eframe::egui::{self, Color32, RichText};
 use tl_capture::output::check_writable;
 use tl_settings::Config;
 use tl_settings::config::ZSTD_LEVEL_RANGE;
+use tl_settings::overlay_config::CustomWidgetConfig;
 use tl_settings::overlay_exe;
 use tl_win::ui::NamedEvent;
 
@@ -86,25 +87,37 @@ impl SettingsWindow {
     }
 
     /// The overlay editor the Overlays tab asked for since the last call:
-    /// `Some(Some(id))` for the custom widget `id`, `Some(None)` for a new
+    /// the widget to edit (a copy from the draft, so copies that are not
+    /// saved yet work; `None` for a new widget) and a free id for a new
     /// widget.
-    // wired to the overlay editor by the main window (after T57)
-    #[allow(dead_code)]
-    pub fn take_editor_request(&mut self) -> Option<Option<u32>> {
-        self.editor_request.take()
+    pub fn take_editor_request(&mut self) -> Option<(Option<tl_widgets::Widget>, u32)> {
+        let request = self.editor_request.take()?;
+        let widget =
+            request.and_then(|id| self.draft.overlays.widget(id).map(|c| c.widget.clone()));
+        let in_file = Config::load(&self.path)
+            .map(|c| c.overlays.next_widget_id())
+            .unwrap_or(1);
+        Some((widget, self.draft.overlays.next_widget_id().max(in_file)))
     }
 
-    /// Re-read the custom widgets from the settings file into the draft
-    /// (after the overlay editor saved one). Every other unsaved change of
-    /// the draft is kept; unsaved changes of the widgets list (switches,
-    /// placements, copies, deletions) are replaced by what the file has.
-    // wired to the overlay editor by the main window (after T57)
-    #[allow(dead_code)]
-    pub fn reload_widgets(&mut self) {
+    /// Take widget `id` as the overlay editor saved it from the settings
+    /// file into the draft. Every other unsaved change of the draft stays;
+    /// of this widget only the widget part is replaced (not the enabled
+    /// switch, placement and opacity). Harmless when the window is closed:
+    /// it reads the file when it opens.
+    pub fn reload_widget(&mut self, id: u32) {
+        if !self.open {
+            return;
+        }
         match Config::load(&self.path) {
-            Ok(c) => self.draft.overlays.widgets = c.overlays.widgets,
+            Ok(c) => merge_reloaded(&mut self.draft.overlays.widgets, &c.overlays.widgets, id),
             Err(e) => self.message = Some(Message::Error(format!("{e:#}"))),
         }
+    }
+
+    /// The settings file the window edits.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
     }
 
     /// Open the window with the settings currently on disk.
@@ -545,6 +558,24 @@ impl SettingsWindow {
     }
 }
 
+/// Update widget `id` of `draft` from `file`. A widget the draft has keeps
+/// its enabled switch, placement and opacity and gets the file's widget
+/// part; one it does not have is added as the file has it. A widget the
+/// file does not have changes nothing.
+fn merge_reloaded(draft: &mut Vec<CustomWidgetConfig>, file: &[CustomWidgetConfig], id: u32) {
+    let Some(stored) = file.iter().find(|c| c.widget.id == id) else {
+        return;
+    };
+    match draft.iter_mut().find(|c| c.widget.id == id) {
+        Some(mine) => {
+            let enabled = mine.widget.enabled;
+            mine.widget = stored.widget.clone();
+            mine.widget.enabled = enabled;
+        }
+        None => draft.push(stored.clone()),
+    }
+}
+
 /// Edit a polling value in µs; `None` (the game's default) is shown as the
 /// default and stored as `None` again when set back to it.
 fn poll_value(ui: &mut egui::Ui, value: &mut Option<u64>, default: std::time::Duration) {
@@ -632,5 +663,68 @@ fn compression_hint(level: i32) -> &'static str {
         4..=9 => "~3 % smaller files, 3-5x more CPU",
         10..=15 => "~4 % smaller files, 10x+ more CPU",
         _ => "~5 % smaller files, up to 35x more CPU",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tl_settings::overlay_config::Placement;
+    use tl_widgets::Widget;
+
+    use super::*;
+
+    fn config(id: u32, name: &str, enabled: bool, x: f64, opacity: f32) -> CustomWidgetConfig {
+        CustomWidgetConfig {
+            widget: Widget {
+                id,
+                name: name.into(),
+                enabled,
+                ..Widget::default()
+            },
+            placement: Placement {
+                x,
+                ..Placement::default()
+            },
+            opacity,
+        }
+    }
+
+    #[test]
+    fn reload_replaces_only_the_widget_part() {
+        let mut draft = vec![
+            config(1, "Draft one", false, 0.2, 0.3),
+            config(2, "Draft two (unsaved edit)", true, 0.9, 0.9),
+        ];
+        let file = vec![config(1, "Saved by the editor", true, 0.5, 0.6)];
+        merge_reloaded(&mut draft, &file, 1);
+        assert_eq!(draft[0].widget.name, "Saved by the editor");
+        assert!(!draft[0].widget.enabled, "the draft's switch stays");
+        assert_eq!(draft[0].placement.x, 0.2);
+        assert_eq!(draft[0].opacity, 0.3);
+        assert_eq!(
+            draft[1],
+            config(2, "Draft two (unsaved edit)", true, 0.9, 0.9)
+        );
+    }
+
+    #[test]
+    fn reload_adds_a_widget_the_draft_does_not_have() {
+        let mut draft = vec![config(1, "A", true, 0.2, 0.3)];
+        let file = vec![
+            config(1, "A", true, 0.2, 0.3),
+            config(4, "New", true, 0.5, 0.6),
+        ];
+        merge_reloaded(&mut draft, &file, 4);
+        assert_eq!(draft.len(), 2);
+        assert_eq!(draft[1], file[1]);
+    }
+
+    #[test]
+    fn reload_ignores_a_widget_the_file_does_not_have() {
+        let mut draft = vec![config(1, "A", true, 0.2, 0.3)];
+        let before = draft.clone();
+        merge_reloaded(&mut draft, &[], 1);
+        merge_reloaded(&mut draft, &[config(2, "B", true, 0.0, 0.5)], 7);
+        assert_eq!(draft, before);
     }
 }

@@ -8,6 +8,7 @@ mod files;
 mod labels;
 mod loading;
 mod map;
+mod overlay_editor;
 mod overlays_tab;
 mod panels;
 mod playback;
@@ -35,6 +36,7 @@ use crate::corners::CornerSet;
 use crate::files::FileEntry;
 use crate::labels::run_name;
 use crate::loading::{Msg, Open};
+use crate::overlay_editor::OverlayEditor;
 use crate::settings::{Outcome, SettingsWindow};
 
 const RUN_COLORS: [Color32; 6] = [
@@ -157,6 +159,7 @@ struct Viewer {
     /// What the game calls a run ("Run", "Lap").
     run_noun: &'static str,
     settings_window: SettingsWindow,
+    overlay_editor: OverlayEditor,
     updater: update::Updater,
 }
 
@@ -193,6 +196,7 @@ impl Viewer {
             channels: Vec::new(),
             run_noun: "Run",
             settings_window: SettingsWindow::new(),
+            overlay_editor: OverlayEditor::new(),
             updater: update::Updater::start(&cc.egui_ctx),
         };
         let folder = v
@@ -242,6 +246,7 @@ impl Viewer {
             channels,
             run_noun: "Run",
             settings_window: SettingsWindow::new(),
+            overlay_editor: OverlayEditor::new(),
             updater: update::Updater::idle(),
         }
     }
@@ -397,6 +402,21 @@ impl Viewer {
                 }
                 self.refresh_files(ui.ctx());
             }
+        }
+        self.overlay_editor_frame(ui.ctx());
+    }
+
+    /// Opens the overlay editor when the Overlays tab asked for it, draws
+    /// it, and takes a widget it saved into the settings draft.
+    fn overlay_editor_frame(&mut self, ctx: &egui::Context) {
+        if let Some((widget, next_id)) = self.settings_window.take_editor_request() {
+            self.overlay_editor
+                .open(self.settings_window.path(), widget, next_id);
+        }
+        if self.overlay_editor.is_open()
+            && let Some(id) = self.overlay_editor.show(ctx)
+        {
+            self.settings_window.reload_widget(id);
         }
     }
 }
