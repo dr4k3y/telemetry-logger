@@ -2724,6 +2724,7 @@ dependencies = [
  "tl-games",
  "tl-live",
  "tl-settings",
+ "tl-widgets",
  "tl-win",
  "winresource",
 ]

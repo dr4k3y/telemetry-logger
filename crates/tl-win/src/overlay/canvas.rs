@@ -1,4 +1,5 @@
-//! The GDI canvas: a 32-bit memory bitmap with rectangles and text.
+//! The GDI canvas: a 32-bit memory bitmap with rectangles and text, plus
+//! software anti-aliased shapes written straight into the bitmap.
 
 use std::io;
 use std::ptr::null_mut;
@@ -43,6 +44,8 @@ pub struct Canvas {
     pub(super) height: i32,
     /// Created fonts by (pixel height, bold).
     fonts: Vec<((i32, bool), HFONT)>,
+    /// Coverage scratch for [`Canvas::polyline`], reused between calls.
+    coverage: Vec<f32>,
 }
 
 impl Canvas {
@@ -89,6 +92,7 @@ impl Canvas {
             width,
             height,
             fonts: Vec::new(),
+            coverage: Vec::new(),
         })
     }
 
@@ -116,6 +120,187 @@ impl Canvas {
             FillRect(self.dc, &r, brush);
             DeleteObject(brush);
         }
+    }
+
+    /// The colour of the pixel at `x, y` (`None` outside the canvas). Drawing
+    /// is flushed first. Alpha is not part of the result.
+    pub fn pixel(&mut self, x: i32, y: i32) -> Option<Rgb> {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height {
+            return None;
+        }
+        let i = (y as usize * self.width as usize + x as usize) * 4;
+        let px = self.pixels();
+        Some(Rgb(px[i + 2], px[i + 1], px[i]))
+    }
+
+    /// Fill a rounded rectangle with anti-aliased edges, blending `color`
+    /// with `alpha` (0..1) over what is there. `radius` is clamped to half
+    /// the shorter side. Parts outside the canvas are clipped.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_round_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        color: Rgb,
+        alpha: f32,
+    ) {
+        if ![x, y, w, h, radius, alpha].iter().all(|v| v.is_finite()) || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let alpha = alpha.clamp(0.0, 1.0);
+        let r = radius.clamp(0.0, w.min(h) / 2.0);
+        let Some((x0, y0, x1, y1)) = self.clip_box(x, y, x + w, y + h, 1.0) else {
+            return;
+        };
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        // Half size of the box spanned by the corner circle centres.
+        let (ex, ey) = (w / 2.0 - r, h / 2.0 - r);
+        let stride = self.width as usize;
+        let px = self.pixels();
+        for py in y0..y1 {
+            for pxl in x0..x1 {
+                let qx = (pxl as f32 + 0.5 - cx).abs() - ex;
+                let qy = (py as f32 + 0.5 - cy).abs() - ey;
+                let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
+                let cov = (0.5 - d).clamp(0.0, 1.0);
+                blend(
+                    px,
+                    (py as usize * stride + pxl as usize) * 4,
+                    color,
+                    alpha * cov,
+                );
+            }
+        }
+    }
+
+    /// Draw a line through `points`, `width` pixels across, with
+    /// anti-aliased edges. Where segments overlap a pixel keeps the highest
+    /// coverage, so joints are not blended twice. Needs two points.
+    pub fn polyline(&mut self, points: &[(f32, f32)], width: f32, color: Rgb, alpha: f32) {
+        if points.len() < 2 || !width.is_finite() || width <= 0.0 || !alpha.is_finite() {
+            return;
+        }
+        if points.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+            return;
+        }
+        let alpha = alpha.clamp(0.0, 1.0);
+        let half = width / 2.0;
+        let (mut minx, mut miny, mut maxx, mut maxy) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for &(px, py) in points {
+            minx = minx.min(px);
+            miny = miny.min(py);
+            maxx = maxx.max(px);
+            maxy = maxy.max(py);
+        }
+        let Some((x0, y0, x1, y1)) = self.clip_box(minx, miny, maxx, maxy, half + 1.0) else {
+            return;
+        };
+        let bw = (x1 - x0) as usize;
+        let mut cover = std::mem::take(&mut self.coverage);
+        cover.clear();
+        cover.resize(bw * (y1 - y0) as usize, 0.0);
+        // Lines thinner than a pixel get fainter instead of vanishing.
+        let thin = width.min(1.0);
+        for seg in points.windows(2) {
+            let (a, b) = (seg[0], seg[1]);
+            let Some((sx0, sy0, sx1, sy1)) = self.clip_box(
+                a.0.min(b.0),
+                a.1.min(b.1),
+                a.0.max(b.0),
+                a.1.max(b.1),
+                half + 1.0,
+            ) else {
+                continue;
+            };
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let len2 = dx * dx + dy * dy;
+            for py in sy0..sy1 {
+                for pxl in sx0..sx1 {
+                    let (qx, qy) = (pxl as f32 + 0.5 - a.0, py as f32 + 0.5 - a.1);
+                    let t = if len2 > 0.0 {
+                        ((qx * dx + qy * dy) / len2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let d = (qx - t * dx).hypot(qy - t * dy);
+                    let cov = (half + 0.5 - d).clamp(0.0, 1.0) * thin;
+                    let c = &mut cover[(py - y0) as usize * bw + (pxl - x0) as usize];
+                    *c = c.max(cov);
+                }
+            }
+        }
+        let stride = self.width as usize;
+        let px = self.pixels();
+        for py in y0..y1 {
+            for pxl in x0..x1 {
+                let cov = cover[(py - y0) as usize * bw + (pxl - x0) as usize];
+                blend(
+                    px,
+                    (py as usize * stride + pxl as usize) * 4,
+                    color,
+                    alpha * cov,
+                );
+            }
+        }
+        self.coverage = cover;
+    }
+
+    /// Fill an anti-aliased circle centred at `cx, cy`.
+    pub fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, color: Rgb, alpha: f32) {
+        if ![cx, cy, radius, alpha].iter().all(|v| v.is_finite()) || radius <= 0.0 {
+            return;
+        }
+        let alpha = alpha.clamp(0.0, 1.0);
+        let Some((x0, y0, x1, y1)) =
+            self.clip_box(cx - radius, cy - radius, cx + radius, cy + radius, 1.0)
+        else {
+            return;
+        };
+        let stride = self.width as usize;
+        let px = self.pixels();
+        for py in y0..y1 {
+            for pxl in x0..x1 {
+                let d = (pxl as f32 + 0.5 - cx).hypot(py as f32 + 0.5 - cy);
+                let cov = (radius + 0.5 - d).clamp(0.0, 1.0);
+                blend(
+                    px,
+                    (py as usize * stride + pxl as usize) * 4,
+                    color,
+                    alpha * cov,
+                );
+            }
+        }
+    }
+
+    /// The pixel bytes (BGRA) after pending GDI drawing is finished.
+    fn pixels(&mut self) -> &mut [u8] {
+        // SAFETY: flush pending GDI drawing before touching the bits.
+        unsafe { GdiFlush() };
+        let len = self.width as usize * self.height as usize * 4;
+        // SAFETY: the DIB section holds width * height 32-bit pixels and
+        // lives as long as `self`, which is borrowed mutably.
+        unsafe { std::slice::from_raw_parts_mut(self.bits, len) }
+    }
+
+    /// The pixel box `(x0, y0, x1, y1)` (end exclusive) covering the area
+    /// grown by `margin`, clipped to the canvas; `None` when it is empty.
+    fn clip_box(
+        &self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        margin: f32,
+    ) -> Option<(i32, i32, i32, i32)> {
+        let (w, h) = (self.width as f32, self.height as f32);
+        let lo_x = (x0 - margin).floor().clamp(0.0, w) as i32;
+        let lo_y = (y0 - margin).floor().clamp(0.0, h) as i32;
+        let hi_x = (x1 + margin).ceil().clamp(0.0, w) as i32;
+        let hi_y = (y1 + margin).ceil().clamp(0.0, h) as i32;
+        (lo_x < hi_x && lo_y < hi_y).then_some((lo_x, lo_y, hi_x, hi_y))
     }
 
     /// One line of text inside `rect`, vertically centred.
@@ -213,6 +398,18 @@ impl Canvas {
     }
 }
 
+/// Blend `color` with weight `a` (0..1) over the BGRA pixel at byte `i`.
+/// The alpha byte is left alone; [`Canvas::finish`] sets it.
+fn blend(px: &mut [u8], i: usize, color: Rgb, a: f32) {
+    if a <= 0.0 {
+        return;
+    }
+    for (dst, src) in px[i..i + 3].iter_mut().zip([color.2, color.1, color.0]) {
+        let d = f32::from(*dst);
+        *dst = (d + (f32::from(src) - d) * a).round() as u8;
+    }
+}
+
 /// How much of the pixel centred at `(x, y)` lies inside a `w` x `h`
 /// rectangle with corners rounded by `r` (anti-aliased, 0..1).
 fn corner_coverage(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
@@ -285,6 +482,90 @@ mod tests {
         let mid = (10 * 40 + 2) * 4;
         assert_eq!(px[mid + 3], 128);
         assert!(monitors().iter().filter(|m| m.primary).count() <= 1);
+    }
+
+    fn bg_canvas(w: i32, h: i32) -> Canvas {
+        let mut c = Canvas::new(w, h).unwrap();
+        c.fill_rect(0, 0, w, h, Rgb(0, 0, 0));
+        c
+    }
+
+    const RED: Rgb = Rgb(200, 0, 0);
+    const BLACK: Rgb = Rgb(0, 0, 0);
+
+    #[test]
+    fn round_rect_corner_and_centre() {
+        let mut c = bg_canvas(30, 30);
+        c.fill_round_rect(5.0, 5.0, 20.0, 20.0, 8.0, RED, 1.0);
+        assert_eq!(c.pixel(15, 15), Some(RED));
+        let corner = c.pixel(5, 5).unwrap();
+        assert!(corner.0 < 20, "corner is mostly background: {corner:?}");
+        assert_eq!(c.pixel(2, 15), Some(BLACK));
+        assert_eq!(c.pixel(5, 15), Some(RED));
+    }
+
+    #[test]
+    fn plain_rect_edges_are_exact() {
+        let mut c = bg_canvas(10, 10);
+        c.fill_round_rect(2.0, 2.0, 4.0, 4.0, 0.0, RED, 1.0);
+        assert_eq!(c.pixel(2, 2), Some(RED));
+        assert_eq!(c.pixel(5, 5), Some(RED));
+        assert_eq!(c.pixel(6, 5), Some(BLACK));
+        assert_eq!(c.pixel(1, 2), Some(BLACK));
+    }
+
+    #[test]
+    fn horizontal_polyline() {
+        let mut c = bg_canvas(30, 20);
+        c.polyline(&[(2.0, 10.0), (28.0, 10.0)], 2.0, RED, 1.0);
+        assert_eq!(c.pixel(15, 9), Some(RED));
+        assert_eq!(c.pixel(15, 10), Some(RED));
+        assert_eq!(c.pixel(15, 13), Some(BLACK));
+        assert_eq!(c.pixel(15, 6), Some(BLACK));
+    }
+
+    #[test]
+    fn polyline_joint_is_not_blended_twice() {
+        let mut c = bg_canvas(30, 30);
+        c.polyline(&[(2.0, 15.0), (15.0, 15.0), (28.0, 15.0)], 4.0, RED, 0.5);
+        assert_eq!(c.pixel(15, 15), Some(Rgb(100, 0, 0)));
+        assert_eq!(c.pixel(8, 15), Some(Rgb(100, 0, 0)));
+    }
+
+    #[test]
+    fn circle_centre_and_outside() {
+        let mut c = bg_canvas(30, 30);
+        c.fill_circle(15.0, 15.0, 6.0, RED, 1.0);
+        assert_eq!(c.pixel(15, 15), Some(RED));
+        assert_eq!(c.pixel(15, 23), Some(BLACK));
+        assert_eq!(c.pixel(2, 2), Some(BLACK));
+    }
+
+    #[test]
+    fn alpha_blends_half_way() {
+        let mut c = Canvas::new(10, 10).unwrap();
+        c.fill_rect(0, 0, 10, 10, Rgb(100, 100, 100));
+        c.fill_round_rect(0.0, 0.0, 10.0, 10.0, 0.0, Rgb(200, 0, 0), 0.5);
+        assert_eq!(c.pixel(5, 5), Some(Rgb(150, 50, 50)));
+        c.fill_round_rect(0.0, 0.0, 10.0, 10.0, 0.0, Rgb(0, 0, 255), 0.0);
+        assert_eq!(c.pixel(5, 5), Some(Rgb(150, 50, 50)));
+    }
+
+    #[test]
+    fn drawing_outside_the_canvas_is_clipped() {
+        let mut c = bg_canvas(20, 20);
+        c.fill_round_rect(-50.0, -50.0, 200.0, 200.0, 10.0, RED, 1.0);
+        assert_eq!(c.pixel(10, 10), Some(RED));
+        c.fill_round_rect(100.0, 100.0, 10.0, 10.0, 2.0, RED, 1.0);
+        c.fill_circle(-30.0, 500.0, 8.0, RED, 1.0);
+        c.fill_circle(10.0, 10.0, 1e30, RED, 1.0);
+        c.fill_circle(f32::NAN, 1.0, 3.0, RED, 1.0);
+        c.polyline(&[(-1e9, -1e9), (1e9, 1e9)], 3.0, RED, 1.0);
+        c.polyline(&[(f32::INFINITY, 0.0), (1.0, 1.0)], 3.0, RED, 1.0);
+        c.polyline(&[(5.0, 5.0)], 3.0, RED, 1.0);
+        c.polyline(&[(100.0, 100.0), (200.0, 100.0)], 3.0, RED, 1.0);
+        assert_eq!(c.pixel(-1, 0), None);
+        assert_eq!(c.pixel(20, 0), None);
     }
 
     #[test]
