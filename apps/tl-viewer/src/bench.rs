@@ -330,7 +330,7 @@ fn synthetic_recording_has_runs_and_corners() {
 }
 
 #[test]
-fn plots_are_reordered_during_playback() {
+fn plots_are_dragged_to_a_new_place_during_playback() {
     let channels: Vec<String> = (0..CHANNELS).map(|k| format!("ch{k}")).collect();
     let mut viewer = Viewer::for_bench(vec![synthetic(2, 20.0)], channels);
     viewer.settings.axis = XAxis::Time;
@@ -345,30 +345,36 @@ fn plots_are_reordered_during_playback() {
     for _ in 0..3 {
         step(&mut viewer, Vec::new());
     }
-    // ▼ of the first channel plot.
-    let buttons = |pos| -> (Rect, Rect) {
-        ctx.data(|d| d.get_temp(crate::plots::order_buttons_id(pos)))
-            .expect("order buttons drawn")
+    let handle = |name: &str| -> Rect {
+        ctx.data(|d| d.get_temp(crate::plots::handle_id(name)))
+            .expect("handle drawn")
     };
-    let (_, down) = buttons(0);
-    // The buttons do not move the layout: the next plot starts below this one.
-    let gap = buttons(1).1.top() - down.top();
+    // The handles do not move the layout: each plot starts below the last.
+    let gap = handle("ch1").top() - handle("ch0").top();
     assert!(gap >= crate::plots::PLOT_HEIGHT, "plots {gap} px apart");
-    let at = down.center();
-    let button = |pressed| Event::PointerButton {
-        pos: at,
+
+    // Drag ch0 by its handle to low in the plot of ch2.
+    let from = handle("ch0").center();
+    let to = egui::pos2(from.x, handle("ch2").bottom() - 2.0);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
         button: egui::PointerButton::Primary,
         pressed,
         modifiers: egui::Modifiers::default(),
     };
-    step(&mut viewer, vec![Event::PointerMoved(at)]);
-    step(&mut viewer, vec![button(true)]);
-    step(&mut viewer, vec![button(false)]);
+    step(&mut viewer, vec![Event::PointerMoved(from)]);
+    step(&mut viewer, vec![button(from, true)]);
+    for i in 1..=10 {
+        let p = from + (to - from) * (i as f32 / 10.0);
+        step(&mut viewer, vec![Event::PointerMoved(p)]);
+    }
+    assert_eq!(viewer.plot_drag.as_deref(), Some("ch0"));
+    step(&mut viewer, vec![button(to, false)]);
     step(&mut viewer, Vec::new());
-    assert_eq!(viewer.channels[..3], ["ch1", "ch0", "ch2"]);
-    // Still playing from the start: the click did not move the playhead
-    // to the pointer (near the end of the view).
+    assert_eq!(viewer.plot_drag, None);
+    assert_eq!(viewer.channels[..3], ["ch1", "ch2", "ch0"]);
+    // Still playing from the start: the drag did not move the playhead.
     assert!(viewer.playback.playing);
     let x = viewer.playback.x.unwrap();
-    assert!(x > 0.0 && x < 0.2, "playhead at {x}");
+    assert!(x > 0.0 && x < 0.5, "playhead at {x}");
 }

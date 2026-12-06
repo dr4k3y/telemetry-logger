@@ -138,6 +138,8 @@ struct Viewer {
     zoom_to: Option<(f64, f64)>,
     /// Real-time playback along the time axis.
     playback: playback::Playback,
+    /// Channel whose plot is being dragged by its handle to a new place.
+    plot_drag: Option<String>,
     /// Plot lines kept between frames (see `plots::LineCache`).
     lines: plots::LineCache,
     tx: Sender<Msg>,
@@ -178,6 +180,7 @@ impl Viewer {
             selected_corner: None,
             zoom_to: None,
             playback: playback::Playback::default(),
+            plot_drag: None,
             lines: plots::LineCache::default(),
             tx,
             rx,
@@ -226,6 +229,7 @@ impl Viewer {
             selected_corner: None,
             zoom_to: None,
             playback: playback::Playback::default(),
+            plot_drag: None,
             lines: plots::LineCache::default(),
             tx,
             rx,

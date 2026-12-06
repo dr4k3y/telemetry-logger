@@ -180,12 +180,14 @@ impl Viewer {
         };
 
         // Channels that get a plot (or a decoding line), in plot order, as
-        // indices into `self.channels`; and a move asked for with the order
-        // buttons, applied after the plots are drawn.
+        // indices into `self.channels`. `slots` gets the top and bottom (y)
+        // of each of them, to find where a dragged plot is dropped.
         let order: Vec<usize> = (0..self.channels.len())
             .filter(|&k| self.catalog.iter().any(|c| c.name == self.channels[k]))
             .collect();
-        let mut moved = None;
+        let mut slots: Vec<(f32, f32)> = Vec::with_capacity(order.len());
+        let mut drag_started = None;
+        let dragged = self.plot_drag.as_deref();
         let link = Id::unique("x-link");
         egui::ScrollArea::vertical()
             .id_salt("plots")
@@ -201,45 +203,55 @@ impl Viewer {
                     hover = out.hover;
                     active_view = out.active.then_some(out.view);
                 }
-                for (pos, &k) in order.iter().enumerate() {
+                for &k in &order {
+                    let top = ui.cursor().min.y;
                     let name = &self.channels[k];
-                    let Some(ci) = self.catalog.iter().position(|c| &c.name == name) else {
-                        continue;
-                    };
-                    let ch = &self.catalog[ci];
-                    if runs.iter().any(|s| s.open.failed.contains(&ci)) {
-                        ui.weak(format!("{name}: cannot be decoded"));
-                        continue;
+                    'entry: {
+                        let Some(ci) = self.catalog.iter().position(|c| &c.name == name) else {
+                            break 'entry;
+                        };
+                        let ch = &self.catalog[ci];
+                        if runs.iter().any(|s| s.open.failed.contains(&ci)) {
+                            ui.weak(format!("{name}: cannot be decoded"));
+                            break 'entry;
+                        }
+                        if runs.iter().any(|s| !s.open.data.contains_key(&ci)) {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(format!("decoding {name}..."));
+                            });
+                            break 'entry;
+                        }
+                        if !plot_visible(ui) {
+                            break 'entry;
+                        }
+                        let left = ui.cursor().min.x;
+                        let out = channel_plot(
+                            ui, &runs, ci, ch, axis, link, reset, zoom, &marks, &mut lines,
+                        );
+                        view = Some(out.view);
+                        if out.active {
+                            active_view = Some(out.view);
+                        }
+                        hover = out.hover.or(hover);
+                        let handle = handle_rect(left, out.rect);
+                        let dragging = dragged == Some(name.as_str());
+                        if plot_handle(ui, handle, name, dragging).drag_started() {
+                            drag_started = Some(name.clone());
+                        }
                     }
-                    if runs.iter().any(|s| !s.open.data.contains_key(&ci)) {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(format!("decoding {name}..."));
-                        });
-                        continue;
-                    }
-                    if !plot_visible(ui) {
-                        continue;
-                    }
-                    let out = channel_plot(
-                        ui, &runs, ci, ch, axis, link, reset, zoom, &marks, &mut lines,
-                    );
-                    view = Some(out.view);
-                    if out.active {
-                        active_view = Some(out.view);
-                    }
-                    hover = out.hover.or(hover);
-                    if let Some(up) = order_buttons(ui, out.rect, pos, order.len()) {
-                        moved = swap_for_move(&order, pos, up);
-                    }
+                    slots.push((top, ui.cursor().min.y));
+                }
+                if let Some(name) = dragged {
+                    drag_feedback(ui, &order, &self.channels, &slots, name);
                 }
             });
         lines.end_frame();
         self.lines = lines;
-        if let Some((a, b)) = moved {
-            self.channels.swap(a, b);
-            ui.ctx().request_repaint();
+        if drag_started.is_some() {
+            self.plot_drag = drag_started;
         }
+        self.drop_plot(ui.ctx(), &order, &slots);
         let play_x = marks.play_x;
         // A click on a plot moves the playhead there (time axis only).
         if axis == XAxis::Time && hover.is_some() && ui.input(|i| i.pointer.primary_clicked()) {
@@ -254,6 +266,29 @@ impl Viewer {
         }
         if let Some(v) = active_view.or(view) {
             self.view_x = Some(v);
+        }
+    }
+}
+
+impl Viewer {
+    /// While a plot is dragged by its handle: when the left button is let
+    /// go, move it to where it was dropped. Works the same while playing:
+    /// only the order of the ticked channels changes.
+    fn drop_plot(&mut self, ctx: &egui::Context, order: &[usize], slots: &[(f32, f32)]) {
+        let Some(name) = self.plot_drag.clone() else {
+            return;
+        };
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        ctx.request_repaint();
+        let (down, y) = ctx.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos()));
+        if down {
+            return;
+        }
+        self.plot_drag = None;
+        let from = order.iter().position(|&k| self.channels[k] == name);
+        if let (Some(from), Some(p)) = (from, y) {
+            let to = drop_index(slots, from, p.y);
+            move_plot(&mut self.channels, order, from, to);
         }
     }
 }
@@ -394,58 +429,152 @@ fn full_x_range(runs: &[Shown<'_>], axis: XAxis) -> Option<(f64, f64)> {
         .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
 }
 
-/// Size of the order buttons in the corner of a channel plot.
-const ORDER_BUTTON: f32 = 18.0;
+/// Width of the y axis title at the left edge of a plot; the drag handle
+/// starts right of it.
+const TITLE_WIDTH: f32 = 20.0;
+/// Pointer this close (points) to the top or bottom of the plot list
+/// scrolls it while a plot is dragged.
+const DRAG_SCROLL_EDGE: f32 = 40.0;
+/// Fastest scroll while dragging (points per frame).
+const DRAG_SCROLL_SPEED: f32 = 12.0;
+/// Colour of the line that shows where a dragged plot lands.
+const DROP_LINE: Color32 = Color32::from_rgb(0x4e, 0xa1, 0xff);
 
-/// ▲ and ▼ in the top right corner of the channel plot in `rect`, the plot
-/// at `pos` of `count`. Returns `Some(true)` to move it up, `Some(false)` to
-/// move it down. The buttons lie over the plot, so a click on them is not a
-/// click on the plot (it does not move the playhead). They are placed
-/// without moving the layout cursor (`Ui::place`, not `Ui::put`), so the
-/// next plot still starts below this one.
-fn order_buttons(ui: &mut egui::Ui, rect: egui::Rect, pos: usize, count: usize) -> Option<bool> {
-    let size = egui::vec2(ORDER_BUTTON, ORDER_BUTTON);
-    let down_at = rect.right_top() + egui::vec2(-ORDER_BUTTON - 4.0, 4.0);
-    let up_at = down_at - egui::vec2(ORDER_BUTTON + 2.0, 0.0);
-    let button = |enabled: bool, text: &'static str, hint: &'static str| {
-        move |ui: &mut egui::Ui| {
-            ui.add_enabled(enabled, egui::Button::new(text).small())
-                .on_hover_text(hint)
-        }
-    };
-    let up = ui.place(
-        egui::Rect::from_min_size(up_at, size),
-        button(pos > 0, "▲", "Move this plot up"),
-    );
-    let down = ui.place(
-        egui::Rect::from_min_size(down_at, size),
-        button(pos + 1 < count, "▼", "Move this plot down"),
-    );
-    // Tests find the buttons here (they have no fixed place on the screen).
+/// The drag handle of a plot whose frame is `frame` and whose widget starts
+/// at x `left`: the y axis strip between the axis title and the frame.
+fn handle_rect(left: f32, frame: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(
+        egui::pos2(left + TITLE_WIDTH, frame.top()),
+        egui::pos2(frame.left() - 2.0, frame.bottom()),
+    )
+}
+
+/// The handle of the plot of channel `name`: a shaded strip with a grip,
+/// dragged with the left button to move the plot. It lies over the y axis,
+/// which does not zoom (see [`linked_plot`]).
+fn plot_handle(ui: &mut egui::Ui, rect: egui::Rect, name: &str, dragging: bool) -> egui::Response {
+    let resp = ui
+        .interact(rect, Id::unique(("plot_handle", name)), egui::Sense::drag())
+        .on_hover_cursor(egui::CursorIcon::Grab)
+        .on_hover_text("Drag to move this plot");
+    // Tests find the handle here (it has no fixed place on the screen).
     #[cfg(test)]
-    ui.data_mut(|d| d.insert_temp(order_buttons_id(pos), (up.rect, down.rect)));
-    if up.clicked() {
-        Some(true)
-    } else if down.clicked() {
-        Some(false)
+    ui.data_mut(|d| d.insert_temp(handle_id(name), rect));
+    let alpha = if dragging {
+        40
+    } else if resp.hovered() {
+        24
     } else {
-        None
+        10
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 3.0, Color32::from_white_alpha(alpha));
+    // Grip: two columns of three dots at the top of the strip.
+    let grip = Color32::from_gray(if dragging || resp.hovered() { 200 } else { 130 });
+    for col in [-2.5, 2.5] {
+        for row in 0..3 {
+            let at = egui::pos2(rect.center().x + col, rect.top() + 8.0 + 5.0 * row as f32);
+            painter.circle_filled(at, 1.3, grip);
+        }
+    }
+    resp
+}
+
+/// Where the handle of channel `name` is kept in egui memory for tests.
+#[cfg(test)]
+pub(crate) fn handle_id(name: &str) -> Id {
+    Id::unique(("plot_handle_rect", name))
+}
+
+/// While the plot of channel `name` is dragged: a line where it would land,
+/// its name at the pointer, and scrolling at the top and bottom edges.
+fn drag_feedback(
+    ui: &mut egui::Ui,
+    order: &[usize],
+    channels: &[String],
+    slots: &[(f32, f32)],
+    name: &str,
+) {
+    let Some(p) = ui.ctx().pointer_latest_pos() else {
+        return;
+    };
+    let clip = ui.clip_rect();
+    let scroll = edge_scroll(p.y, clip.top(), clip.bottom());
+    if scroll != 0.0 {
+        ui.scroll_with_delta(egui::vec2(0.0, scroll));
+    }
+    if let Some(from) = order.iter().position(|&k| channels[k] == name)
+        && let Some(y) = drop_line_y(slots, from, drop_index(slots, from, p.y))
+    {
+        let x = ui.max_rect().x_range();
+        ui.painter().hline(x, y, Stroke::new(3.0, DROP_LINE));
+    }
+    let layer = egui::LayerId::new(egui::Order::Tooltip, Id::unique("plot_drag"));
+    ui.ctx().layer_painter(layer).text(
+        p + egui::vec2(14.0, 0.0),
+        Align2::LEFT_CENTER,
+        name,
+        egui::FontId::proportional(14.0),
+        ui.visuals().strong_text_color(),
+    );
+}
+
+/// Scroll (points) for a pointer at `y` in a list shown between `top` and
+/// `bottom`: positive near the top (shows what is above), negative near the
+/// bottom, faster closer to the edge, 0 elsewhere.
+fn edge_scroll(y: f32, top: f32, bottom: f32) -> f32 {
+    let near = |d: f32| ((DRAG_SCROLL_EDGE - d) / DRAG_SCROLL_EDGE).clamp(0.0, 1.0);
+    if y < top + DRAG_SCROLL_EDGE {
+        DRAG_SCROLL_SPEED * near(y - top)
+    } else if y > bottom - DRAG_SCROLL_EDGE {
+        -DRAG_SCROLL_SPEED * near(bottom - y)
+    } else {
+        0.0
     }
 }
 
-/// Where the order buttons of the plot at `pos` are kept in egui memory for
-/// tests: `(up, down)` rects.
-#[cfg(test)]
-pub(crate) fn order_buttons_id(pos: usize) -> Id {
-    Id::unique(("order_buttons", pos))
+/// Place (in the order without it) where the entry `from` of `slots` (top
+/// and bottom y of each entry) lands when dropped at `y`: before every other
+/// entry whose middle is below `y`.
+fn drop_index(slots: &[(f32, f32)], from: usize, y: f32) -> usize {
+    slots
+        .iter()
+        .enumerate()
+        .filter(|&(i, &(top, bottom))| i != from && (top + bottom) / 2.0 < y)
+        .count()
 }
 
-/// The two entries of the channel list to swap when the plot at `pos` of
-/// `order` (indices into the channel list, in plot order) moves up or down.
-/// `None` at either end.
-fn swap_for_move(order: &[usize], pos: usize, up: bool) -> Option<(usize, usize)> {
-    let other = if up { pos.checked_sub(1)? } else { pos + 1 };
-    Some((*order.get(pos)?, *order.get(other)?))
+/// y of the line that shows where entry `from` lands at place `to` (see
+/// [`drop_index`]); `None` if it stays where it is.
+fn drop_line_y(slots: &[(f32, f32)], from: usize, to: usize) -> Option<f32> {
+    if to == from {
+        return None;
+    }
+    let others: Vec<&(f32, f32)> = slots
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != from)
+        .map(|(_, s)| s)
+        .collect();
+    match to.checked_sub(1) {
+        None => others.first().map(|s| s.0),
+        Some(before) => others.get(before).map(|s| s.1),
+    }
+}
+
+/// Move the plot at place `from` of `order` (indices into `channels`, in
+/// plot order) to place `to` of the order without it. Channels outside
+/// `order` keep their places.
+fn move_plot(channels: &mut [String], order: &[usize], from: usize, to: usize) {
+    let mut names: Vec<String> = order.iter().map(|&k| channels[k].clone()).collect();
+    if from >= names.len() {
+        return;
+    }
+    let name = names.remove(from);
+    names.insert(to.min(names.len()), name);
+    for (&k, name) in order.iter().zip(names) {
+        channels[k] = name;
+    }
 }
 
 /// Widens the y range `acc` to cover `lo..=hi`. `None` starts a new range.
@@ -490,6 +619,8 @@ fn linked_plot<'a>(id: impl egui::AsIdSalt, link: Id, reset: bool) -> Plot<'a> {
         .allow_scroll(false)
         .allow_zoom([true, false])
         .allow_drag([true, false])
+        // The y axis strip is the drag handle that moves the plot.
+        .allow_axis_zoom_drag([true, false])
         .y_axis_min_width(60.0);
     if reset { plot.reset() } else { plot }
 }
@@ -848,13 +979,40 @@ mod tests {
     }
 
     #[test]
-    fn plots_swap_with_their_plotted_neighbour() {
-        // Channel 1 has no plot (not in the recording): moving skips it.
+    fn plots_are_dropped_between_the_others() {
+        // Three entries 100 points high.
+        let slots = [(0.0, 100.0), (100.0, 200.0), (200.0, 300.0)];
+        // The first one dropped low in the second: after it.
+        assert_eq!(drop_index(&slots, 0, 160.0), 1);
+        // Dropped above the middle of the second: stays first.
+        assert_eq!(drop_index(&slots, 0, 140.0), 0);
+        assert_eq!(drop_line_y(&slots, 0, 0), None);
+        // The last one dropped at the top: first, the line above the first.
+        assert_eq!(drop_index(&slots, 2, 10.0), 0);
+        assert_eq!(drop_line_y(&slots, 2, 0), Some(0.0));
+        // Below everything: last, the line under the last other entry.
+        assert_eq!(drop_index(&slots, 0, 999.0), 2);
+        assert_eq!(drop_line_y(&slots, 0, 2), Some(300.0));
+    }
+
+    #[test]
+    fn moving_a_plot_keeps_other_channels_in_place() {
+        let mut channels: Vec<String> = ["a", "x", "b", "c"].map(String::from).to_vec();
+        // "x" has no plot.
         let order = [0, 2, 3];
-        assert_eq!(swap_for_move(&order, 1, true), Some((2, 0)));
-        assert_eq!(swap_for_move(&order, 1, false), Some((2, 3)));
-        assert_eq!(swap_for_move(&order, 0, true), None);
-        assert_eq!(swap_for_move(&order, 2, false), None);
-        assert_eq!(swap_for_move(&[], 0, false), None);
+        move_plot(&mut channels, &order, 0, 2);
+        assert_eq!(channels, ["b", "x", "c", "a"]);
+        move_plot(&mut channels, &order, 2, 0);
+        assert_eq!(channels, ["a", "x", "b", "c"]);
+        move_plot(&mut channels, &order, 9, 0);
+        assert_eq!(channels, ["a", "x", "b", "c"]);
+    }
+
+    #[test]
+    fn dragging_scrolls_only_near_the_edges() {
+        assert_eq!(edge_scroll(500.0, 0.0, 1000.0), 0.0);
+        assert!(edge_scroll(5.0, 0.0, 1000.0) > 0.0);
+        assert!(edge_scroll(995.0, 0.0, 1000.0) < 0.0);
+        assert!(edge_scroll(1.0, 0.0, 1000.0) > edge_scroll(30.0, 0.0, 1000.0));
     }
 }
