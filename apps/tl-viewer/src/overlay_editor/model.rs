@@ -23,15 +23,17 @@ pub enum NewKind {
     Bar,
     Graph,
     ShiftLights,
+    SteeringWheel,
 }
 
 impl NewKind {
-    pub const ALL: [NewKind; 5] = [
+    pub const ALL: [NewKind; 6] = [
         Self::Label,
         Self::Value,
         Self::Bar,
         Self::Graph,
         Self::ShiftLights,
+        Self::SteeringWheel,
     ];
 
     pub fn label(self) -> &'static str {
@@ -41,6 +43,7 @@ impl NewKind {
             Self::Bar => "Bar",
             Self::Graph => "Graph",
             Self::ShiftLights => "Shift lights",
+            Self::SteeringWheel => "Steering wheel",
         }
     }
 
@@ -52,6 +55,7 @@ impl NewKind {
             Self::Bar => (120.0, 14.0),
             Self::Graph => (160.0, 60.0),
             Self::ShiftLights => (160.0, 16.0),
+            Self::SteeringWheel => (100.0, 100.0),
         }
     }
 
@@ -112,6 +116,14 @@ impl NewKind {
                 colors: vec![GREEN, YELLOW, RED],
                 off: DARK,
             },
+            Self::SteeringWheel => ElementKind::SteeringWheel {
+                source: common(CommonChannel::Steering),
+                lock_source: Some(common(CommonChannel::SteeringLock)),
+                lock_deg: 540.0,
+                color: Rgb::WHITE,
+                marker: Rgb(0xff, 0x60, 0x20),
+                rim_width: 4.0,
+            },
         }
     }
 }
@@ -164,6 +176,7 @@ pub fn kind_name(k: &ElementKind) -> &'static str {
         ElementKind::Bar { .. } => "Bar",
         ElementKind::Graph { .. } => "Graph",
         ElementKind::ShiftLights { .. } => "Shift lights",
+        ElementKind::SteeringWheel { .. } => "Steering wheel",
     }
 }
 
@@ -183,7 +196,8 @@ pub fn summary(e: &Element) -> String {
         ElementKind::Label { text, .. } => format!("\"{text}\""),
         ElementKind::Value { source, .. }
         | ElementKind::Bar { source, .. }
-        | ElementKind::ShiftLights { source, .. } => source_short(source),
+        | ElementKind::ShiftLights { source, .. }
+        | ElementKind::SteeringWheel { source, .. } => source_short(source),
         ElementKind::Graph { sources, .. } => match sources.as_slice() {
             [one] => source_short(&one.source),
             lines => format!("{} lines", lines.len()),

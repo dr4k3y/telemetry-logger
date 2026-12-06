@@ -7,7 +7,7 @@ Each enabled widget has its own window, so you can place it anywhere on any moni
 ## Creating a widget
 
 1. Open the viewer, go to Settings > Overlays and click **New widget...**.
-2. Choose **Empty widget**, or one of the templates (Speed and gear, Pedals, RPM shift lights, Pedal overlap).
+2. Choose **Empty widget**, or one of the templates (Speed and gear, Pedals, RPM shift lights, Pedal overlap, Steering wheel).
 3. The overlay editor opens. Add elements, set their properties and click **Save**.
 
 To edit a widget later, click **Edit...** on its row. **Duplicate** copies it and **Delete** removes it after a confirmation.
@@ -33,6 +33,9 @@ To edit a widget later, click **Edit...** on its row. **Duplicate** copies it an
 | Bar | One value as a filled bar | source, minimum, maximum, horizontal or vertical, colour, background, colour thresholds |
 | Graph | The history of one or more values | lines (source and colour), seconds shown (default 10), minimum, maximum, grid |
 | Shift lights | A row of rev lights | rpm source, maximum rpm source, number of lights, first and last light in %, flash level in %, colours, off colour |
+| Steering wheel | A wheel turned by the steering input | steering source, lock source, default lock, colours, rim width |
+
+The **Steering wheel** turns by steering times half the lock (the lock-to-lock rotation in degrees). The lock comes from the game when it publishes one, else from the per-car table (Settings), else from the element's default lock.
 
 A **Value** has a format style:
 

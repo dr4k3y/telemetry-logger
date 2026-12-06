@@ -24,6 +24,16 @@ const OUTLINE_UNITS: f32 = 2.0;
 const LIGHT_FILL: f32 = 0.8;
 /// Graph grid lines, as fractions of the height from the top.
 const GRID_AT: [f32; 3] = [0.25, 0.5, 0.75];
+/// Segments of the steering wheel rim.
+const RIM_SEGMENTS: usize = 48;
+/// Allowed lock-to-lock rotation of a steering wheel, in degrees.
+const LOCK_RANGE: (f32, f32) = (90.0, 1440.0);
+/// Lock used when the element's own default is not a number.
+const FALLBACK_LOCK: f32 = 540.0;
+/// Steering wheel angle step, in degrees; a smaller change is not drawn.
+const ANGLE_STEP: f32 = 0.5;
+/// Where the wheel spokes point, in degrees clockwise from the top.
+const SPOKES: [f32; 3] = [90.0, 180.0, 270.0];
 
 /// Build the display list of `w`.
 ///
@@ -177,6 +187,27 @@ fn element(ops: &mut Vec<DrawOp>, e: &Element, v: &dyn Values, unit: f32, phase:
             };
             shift_lights(ops, r, pct, &lights, phase);
         }
+        ElementKind::SteeringWheel {
+            source,
+            lock_source,
+            lock_deg,
+            color,
+            marker,
+            rim_width,
+        } => {
+            let lock = lock_source
+                .as_ref()
+                .and_then(|s| v.get(s))
+                .filter(|l| l.is_finite() && *l > 0.0)
+                .unwrap_or(*lock_deg);
+            let wheel = Wheel {
+                angle: wheel_angle(v.get(source), lock),
+                rim_width: finite_or_zero(*rim_width * unit).max(0.0),
+                color: *color,
+                marker: *marker,
+            };
+            steering_wheel(ops, r, &wheel);
+        }
     }
 }
 
@@ -329,6 +360,80 @@ fn shift_lights(ops: &mut Vec<DrawOp>, r: PxRect, pct: Option<f32>, l: &Lights, 
             color: color.into(),
         });
     }
+}
+
+/// Settings of a steering wheel in pixels and degrees.
+struct Wheel {
+    /// Rotation in degrees, clockwise on screen.
+    angle: f32,
+    rim_width: f32,
+    color: Rgb,
+    marker: Rgb,
+}
+
+/// The wheel rotation for `steer` (-1..1, clamped; missing means 0) and a
+/// lock-to-lock rotation of `lock` degrees: `steer * lock / 2`, rounded to
+/// [`ANGLE_STEP`]. The lock is clamped to [`LOCK_RANGE`].
+fn wheel_angle(steer: Option<f32>, lock: f32) -> f32 {
+    let lock = if lock.is_finite() {
+        lock
+    } else {
+        FALLBACK_LOCK
+    };
+    let lock = lock.clamp(LOCK_RANGE.0, LOCK_RANGE.1);
+    let steer = steer.filter(|s| s.is_finite()).unwrap_or(0.0);
+    let deg = steer.clamp(-1.0, 1.0) * lock / 2.0;
+    (deg / ANGLE_STEP).round() * ANGLE_STEP
+}
+
+/// A wheel in the middle of `r`, as wide as the smaller side: a closed rim
+/// ([`RIM_SEGMENTS`] segments, the first point repeated at the end), then
+/// spokes to the left, right and bottom, a hub and a short mark across the
+/// rim at the top. Spokes and mark are turned by `angle`. Nothing is drawn
+/// when the rim would be a pixel or less.
+fn steering_wheel(ops: &mut Vec<DrawOp>, r: PxRect, wheel: &Wheel) {
+    let radius = r.w.min(r.h) / 2.0 - wheel.rim_width / 2.0;
+    if radius <= 1.0 {
+        return;
+    }
+    let centre = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    // A point `dist` from the centre, `deg` clockwise from the top (screen
+    // y grows downwards).
+    let at = |deg: f32, dist: f32| {
+        let (sin, cos) = deg.to_radians().sin_cos();
+        (centre.0 + dist * sin, centre.1 - dist * cos)
+    };
+    let color = Rgba::from(wheel.color);
+    let rim: Vec<(f32, f32)> = (0..=RIM_SEGMENTS)
+        .map(|i| {
+            at(
+                360.0 * (i % RIM_SEGMENTS) as f32 / RIM_SEGMENTS as f32,
+                radius,
+            )
+        })
+        .collect();
+    ops.push(DrawOp::Polyline {
+        points: rim,
+        color,
+        width: wheel.rim_width,
+    });
+    for spoke in SPOKES {
+        ops.push(DrawOp::Polyline {
+            points: vec![centre, at(spoke + wheel.angle, radius)],
+            color,
+            width: wheel.rim_width * 0.75,
+        });
+    }
+    ops.push(DrawOp::Circle {
+        c: centre,
+        radius: radius * 0.18,
+        color,
+    });
+    ops.push(DrawOp::Polyline {
+        points: vec![at(wheel.angle, radius * 0.75), at(wheel.angle, radius)],
+        color: wheel.marker.into(),
+        width: wheel.rim_width * 1.5,
+    });
 }
 
 /// The percentage from which light `i` is lit.

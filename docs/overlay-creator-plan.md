@@ -296,5 +296,5 @@ Filled in by the reviewer after each task.
 | T61 | docs | Docs: `architecture.md`, `overlay-widgets.md`, README |
 | T62 | (this) | ACR `steer_angle` measured -1..1 in real recordings (not radians); sign not verified |
 | T63 | | |
-| T64 | | |
+| T64 | (this) | Steering wheel element (rim, 3 spokes, hub, top marker), editor properties, template |
 | T65 | | |

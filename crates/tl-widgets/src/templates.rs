@@ -247,6 +247,66 @@ w = 220.0
 h = 18.0
 "##,
     },
+    Template {
+        name: "Steering wheel",
+        toml: r##"
+name = "Steering wheel"
+enabled = true
+games = []
+background = "#000000a0"
+radius = 6.0
+redraw_hz = 30
+
+[size]
+w = 200.0
+h = 110.0
+
+[[elements]]
+kind = "bar"
+source = "common:brake"
+min = 0.0
+max = 100.0
+orientation = "vertical"
+color = "#ff3030"
+background = "#303030"
+
+[elements.rect]
+x = 10.0
+y = 5.0
+w = 14.0
+h = 100.0
+
+[[elements]]
+kind = "steering_wheel"
+source = "common:steering"
+lock_source = "common:steering_lock"
+lock_deg = 540.0
+color = "#ffffff"
+marker = "#ff6020"
+rim_width = 4.0
+
+[elements.rect]
+x = 50.0
+y = 5.0
+w = 100.0
+h = 100.0
+
+[[elements]]
+kind = "bar"
+source = "common:throttle"
+min = 0.0
+max = 100.0
+orientation = "vertical"
+color = "#30d040"
+background = "#303030"
+
+[elements.rect]
+x = 176.0
+y = 5.0
+w = 14.0
+h = 100.0
+"##,
+    },
 ];
 
 /// Parses a template into a widget. The id is 0; the caller gives it a

@@ -129,6 +129,16 @@ pub fn rename_computed(w: &mut Widget, index: usize, new: &str) {
                     fix(m);
                 }
             }
+            ElementKind::SteeringWheel {
+                source,
+                lock_source,
+                ..
+            } => {
+                fix(source);
+                if let Some(l) = lock_source {
+                    fix(l);
+                }
+            }
         }
     }
 }
@@ -417,6 +427,14 @@ mod tests {
             colors: Vec::new(),
             off: Rgb::BLACK,
         }));
+        w.elements.push(el(ElementKind::SteeringWheel {
+            source: c("bal"),
+            lock_source: Some(c("bal")),
+            lock_deg: 540.0,
+            color: Rgb::WHITE,
+            marker: Rgb::WHITE,
+            rim_width: 4.0,
+        }));
 
         rename_computed(&mut w, 0, "balance");
 
@@ -440,6 +458,16 @@ mod tests {
         };
         assert_eq!(*source, c("twice"));
         assert_eq!(*max_source, Some(c("balance")));
+        let ElementKind::SteeringWheel {
+            source,
+            lock_source,
+            ..
+        } = &w.elements[3].kind
+        else {
+            unreachable!()
+        };
+        assert_eq!(*source, c("balance"));
+        assert_eq!(*lock_source, Some(c("balance")));
         // Still a valid widget.
         assert!(w.compile().1.is_empty());
     }

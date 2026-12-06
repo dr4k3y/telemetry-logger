@@ -99,6 +99,22 @@ fn full_widget() -> Widget {
                 colors: vec![Rgb(0, 255, 0), Rgb(255, 0, 0)],
                 off: Rgb(10, 10, 10),
             }),
+            el(ElementKind::SteeringWheel {
+                source: Source::Common(CommonChannel::Steering),
+                lock_source: None,
+                lock_deg: 720.0,
+                color: Rgb(1, 2, 3),
+                marker: Rgb(4, 5, 6),
+                rim_width: 3.5,
+            }),
+            el(ElementKind::SteeringWheel {
+                source: Source::Computed("balance".into()),
+                lock_source: Some(Source::Common(CommonChannel::SteeringLock)),
+                lock_deg: 540.0,
+                color: Rgb::WHITE,
+                marker: Rgb(0xff, 0x60, 0x20),
+                rim_width: 4.0,
+            }),
         ],
     }
 }
@@ -151,6 +167,44 @@ fn shift_lights_defaults() {
     };
     assert_eq!(*source, Source::Common(CommonChannel::Rpm));
     assert_eq!(*max_source, Some(Source::Common(CommonChannel::MaxRpm)));
+}
+
+#[test]
+fn steering_wheel_defaults() {
+    let text = "[[elements]]\nkind = \"steering_wheel\"\n";
+    let w: Widget = toml::from_str(text).unwrap();
+    assert_eq!(
+        w.elements[0].kind,
+        ElementKind::SteeringWheel {
+            source: Source::Common(CommonChannel::Steering),
+            lock_source: Some(Source::Common(CommonChannel::SteeringLock)),
+            lock_deg: 540.0,
+            color: Rgb::WHITE,
+            marker: Rgb(0xff, 0x60, 0x20),
+            rim_width: 4.0,
+        }
+    );
+    assert_eq!(
+        w.sources(),
+        vec![
+            Source::Common(CommonChannel::Steering),
+            Source::Common(CommonChannel::SteeringLock)
+        ]
+    );
+    // An empty lock source means none, and only the fields given change.
+    let text = "[[elements]]\nkind = \"steering_wheel\"\nlock_source = \"\"\nlock_deg = 900.0\n";
+    let w: Widget = toml::from_str(text).unwrap();
+    let ElementKind::SteeringWheel {
+        lock_source,
+        lock_deg,
+        rim_width,
+        ..
+    } = &w.elements[0].kind
+    else {
+        panic!("wrong kind");
+    };
+    assert_eq!((lock_source, *lock_deg, *rim_width), (&None, 900.0, 4.0));
+    assert_eq!(w.sources(), vec![Source::Common(CommonChannel::Steering)]);
 }
 
 #[test]

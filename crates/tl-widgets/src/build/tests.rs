@@ -112,6 +112,50 @@ fn lights_kind(max_source: Option<Source>) -> ElementKind {
     }
 }
 
+fn steering() -> Source {
+    Source::Common(CommonChannel::Steering)
+}
+fn steering_lock() -> Source {
+    Source::Common(CommonChannel::SteeringLock)
+}
+
+const MARKER: Rgb = Rgb(1, 2, 3);
+
+fn wheel_kind(lock_source: Option<Source>, lock_deg: f32) -> ElementKind {
+    ElementKind::SteeringWheel {
+        source: steering(),
+        lock_source,
+        lock_deg,
+        color: Rgb(200, 200, 200),
+        marker: MARKER,
+        rim_width: 4.0,
+    }
+}
+
+/// A wheel in the 40 x 40 square at the top left: centre (20, 20), rim
+/// radius 18.
+fn wheel_widget(lock_source: Option<Source>, lock_deg: f32) -> Widget {
+    widget(
+        urect(0.0, 0.0, 40.0, 40.0),
+        wheel_kind(lock_source, lock_deg),
+    )
+}
+
+/// The outer end of the marker, the last op of a wheel.
+fn marker_end(list: &DisplayList) -> (f32, f32) {
+    match list.ops.last() {
+        Some(DrawOp::Polyline { points, color, .. }) if *color == Rgba::from(MARKER) => points[1],
+        other => panic!("no marker: {other:?}"),
+    }
+}
+
+fn near(a: (f32, f32), b: (f32, f32)) {
+    assert!(
+        (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01,
+        "{a:?} != {b:?}"
+    );
+}
+
 fn texts(list: &DisplayList) -> Vec<(&str, Rgba)> {
     list.ops
         .iter()
@@ -520,6 +564,15 @@ fn bad_input_does_not_panic() {
         bar_kind(Orientation::Vertical, Vec::new()),
         graph_kind(true),
         lights_kind(Some(max_rpm())),
+        wheel_kind(Some(steering_lock()), f32::NAN),
+        ElementKind::SteeringWheel {
+            source: steering(),
+            lock_source: None,
+            lock_deg: f32::INFINITY,
+            color: Rgb::WHITE,
+            marker: Rgb::BLACK,
+            rim_width: f32::NAN,
+        },
         ElementKind::ShiftLights {
             source: rpm(),
             max_source: None,
@@ -615,4 +668,152 @@ fn build_into_replaces_the_list_and_keeps_its_allocation() {
     // An invalid unit empties the list.
     build_into(&w, &v, f32::NAN, false, false, &mut out);
     assert_eq!(out, DisplayList::default());
+}
+
+#[test]
+fn steering_wheel_shape() {
+    let w = wheel_widget(Some(steering_lock()), 540.0);
+    let list = build(
+        &w,
+        &TestValues::default().with(&steering(), 0.0),
+        1.0,
+        false,
+        false,
+    );
+    // Background, rim, three spokes, hub, marker.
+    assert_eq!(list.ops.len(), 7);
+    let DrawOp::Polyline { points, width, .. } = &list.ops[1] else {
+        panic!("rim");
+    };
+    assert_eq!(points.len(), 49);
+    assert_eq!(points.first(), points.last());
+    assert_eq!(*width, 4.0);
+    for p in points {
+        let d = ((p.0 - 20.0).powi(2) + (p.1 - 20.0).powi(2)).sqrt();
+        assert!((d - 18.0).abs() < 0.01, "{p:?}");
+    }
+    for op in &list.ops[2..5] {
+        let DrawOp::Polyline { points, width, .. } = op else {
+            panic!("spoke");
+        };
+        assert_eq!(points[0], (20.0, 20.0));
+        assert_eq!(*width, 3.0);
+    }
+    let DrawOp::Circle { c, radius, .. } = &list.ops[5] else {
+        panic!("hub");
+    };
+    assert_eq!(*c, (20.0, 20.0));
+    assert!((radius - 18.0 * 0.18).abs() < 1e-4);
+    // Straight ahead: the marker is at the top, spokes left, bottom, right.
+    near(marker_end(&list), (20.0, 2.0));
+    let ends: Vec<_> = list.ops[2..5]
+        .iter()
+        .map(|op| match op {
+            DrawOp::Polyline { points, .. } => points[1],
+            _ => unreachable!(),
+        })
+        .collect();
+    near(ends[0], (38.0, 20.0));
+    near(ends[1], (20.0, 38.0));
+    near(ends[2], (2.0, 20.0));
+}
+
+#[test]
+fn steering_wheel_marker_follows_steering_and_lock() {
+    // (steer, lock from the source, expected marker end). Positive steering
+    // turns the wheel clockwise by steer * lock / 2; the top goes to the
+    // right (+90) for a quarter turn.
+    let (s45, c45) = (45f32.to_radians().sin(), 45f32.to_radians().cos());
+    let k = 18.0;
+    let cases = [
+        (0.0, 540.0, (20.0, 2.0)),
+        // +270 degrees clockwise: the left side.
+        (1.0, 540.0, (2.0, 20.0)),
+        // -135 degrees (anticlockwise): down and to the left.
+        (-0.5, 540.0, (20.0 - k * s45, 20.0 + k * c45)),
+        (0.0, 900.0, (20.0, 2.0)),
+        // +450 = +90 degrees: the right side.
+        (1.0, 900.0, (38.0, 20.0)),
+        // -225 = +135 degrees: down and to the right.
+        (-0.5, 900.0, (20.0 + k * s45, 20.0 + k * c45)),
+    ];
+    for (steer, lock, want) in cases {
+        let w = wheel_widget(Some(steering_lock()), 540.0);
+        let v = TestValues::default()
+            .with(&steering(), steer)
+            .with(&steering_lock(), lock);
+        let list = build(&w, &v, 1.0, false, false);
+        near(marker_end(&list), want);
+    }
+}
+
+#[test]
+fn steering_wheel_lock_falls_back_to_the_default() {
+    let steer = TestValues::default().with(&steering(), 1.0);
+    let w = wheel_widget(Some(steering_lock()), 900.0);
+    // No value, zero, negative and NaN all use `lock_deg` (900 -> 450 -> 90).
+    for lock in [None, Some(0.0), Some(-5.0), Some(f32::NAN)] {
+        let v = match lock {
+            Some(l) => TestValues::default()
+                .with(&steering(), 1.0)
+                .with(&steering_lock(), l),
+            None => TestValues::default().with(&steering(), 1.0),
+        };
+        near(marker_end(&build(&w, &v, 1.0, false, false)), (38.0, 20.0));
+    }
+    // No lock source at all, even though a value exists.
+    let w = wheel_widget(None, 900.0);
+    let v = steer.with(&steering_lock(), 540.0);
+    near(marker_end(&build(&w, &v, 1.0, false, false)), (38.0, 20.0));
+    // The lock is kept within 90..1440: 90 -> 45 degrees.
+    let w = wheel_widget(None, 10.0);
+    let v = TestValues::default().with(&steering(), 1.0);
+    let s = 45f32.to_radians().sin() * 18.0;
+    near(
+        marker_end(&build(&w, &v, 1.0, false, false)),
+        (20.0 + s, 20.0 - s),
+    );
+}
+
+#[test]
+fn steering_wheel_missing_or_extreme_steering() {
+    let w = wheel_widget(None, 540.0);
+    let none = build(&w, &TestValues::default(), 1.0, false, false);
+    near(marker_end(&none), (20.0, 2.0));
+    // Steering beyond -1..1 is clamped.
+    let v = TestValues::default().with(&steering(), 7.0);
+    let full = TestValues::default().with(&steering(), 1.0);
+    assert_eq!(
+        build(&w, &v, 1.0, false, false),
+        build(&w, &full, 1.0, false, false)
+    );
+}
+
+#[test]
+fn steering_wheel_ignores_changes_below_half_a_degree() {
+    let w = wheel_widget(None, 540.0);
+    // 270 degrees at full steering: 0.5 degrees is 1/540 of the steering.
+    let at = |steer: f32| {
+        build(
+            &w,
+            &TestValues::default().with(&steering(), steer),
+            1.0,
+            false,
+            false,
+        )
+    };
+    assert_eq!(at(0.5), at(0.5 + 0.0004));
+    assert_eq!(at(0.5), at(0.5 - 0.0004));
+    assert_ne!(at(0.5), at(0.5 + 0.004));
+}
+
+#[test]
+fn steering_wheel_too_small_draws_nothing() {
+    // Radius 3 - 2 = 1 or less.
+    let w = widget(urect(0.0, 0.0, 6.0, 6.0), wheel_kind(None, 540.0));
+    let list = build(&w, &TestValues::default(), 1.0, false, false);
+    assert_eq!(list.ops, vec![background(1.0)]);
+    // The same wheel at twice the scale has a radius of 6 - 4 = 2.
+    let list = build(&w, &TestValues::default(), 2.0, false, false);
+    assert_eq!(list.ops.len(), 7);
 }

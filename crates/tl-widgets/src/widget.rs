@@ -171,6 +171,27 @@ pub enum ElementKind {
         #[serde(default = "dark")]
         off: Rgb,
     },
+    /// A steering wheel turned by the steering input: rim and spokes only.
+    SteeringWheel {
+        /// Steering, -1 (full left) to 1 (full right).
+        #[serde(default = "steering")]
+        source: Source,
+        /// Lock-to-lock rotation in degrees. `None`, or no value above 0,
+        /// means `lock_deg`.
+        #[serde(default = "steering_lock", with = "opt_source")]
+        lock_source: Option<Source>,
+        /// Lock used when `lock_source` gives none.
+        #[serde(default = "default_lock")]
+        lock_deg: f32,
+        /// Rim and spokes.
+        #[serde(default = "white")]
+        color: Rgb,
+        /// The mark at the top of the rim.
+        #[serde(default = "default_marker")]
+        marker: Rgb,
+        #[serde(default = "default_rim_width")]
+        rim_width: f32,
+    },
 }
 
 /// An element placed in the widget.
@@ -248,6 +269,16 @@ impl Widget {
                         add(m);
                     }
                 }
+                ElementKind::SteeringWheel {
+                    source,
+                    lock_source,
+                    ..
+                } => {
+                    add(source);
+                    if let Some(l) = lock_source {
+                        add(l);
+                    }
+                }
             }
         }
         out
@@ -282,6 +313,21 @@ fn rpm() -> Source {
 }
 fn max_rpm() -> Option<Source> {
     Some(Source::Common(CommonChannel::MaxRpm))
+}
+fn steering() -> Source {
+    Source::Common(CommonChannel::Steering)
+}
+fn steering_lock() -> Option<Source> {
+    Some(Source::Common(CommonChannel::SteeringLock))
+}
+fn default_lock() -> f32 {
+    540.0
+}
+fn default_marker() -> Rgb {
+    Rgb(0xff, 0x60, 0x20)
+}
+fn default_rim_width() -> f32 {
+    4.0
 }
 fn default_lights() -> u8 {
     10

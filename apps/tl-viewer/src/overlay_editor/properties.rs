@@ -164,6 +164,47 @@ pub fn show(ui: &mut egui::Ui, w: &mut Widget, selected: Option<usize>, picker: 
             });
             colour_list(ui, colors, i);
         }
+        ElementKind::SteeringWheel {
+            source,
+            lock_source,
+            lock_deg,
+            color,
+            marker,
+            rim_width,
+        } => {
+            grid(("oe_wheel", i)).show(ui, |ui| {
+                f.source_row(ui, "Steering", 0, source);
+                ui.label("");
+                let mut from_source = lock_source.is_some();
+                if ui
+                    .checkbox(&mut from_source, "Lock from a source")
+                    .on_hover_text(
+                        "On: the lock comes from the game, else from the per-car table in                          Settings. Off, or no value: the default lock below.",
+                    )
+                    .changed()
+                {
+                    *lock_source =
+                        from_source.then_some(Source::Common(CommonChannel::SteeringLock));
+                }
+                ui.end_row();
+                if let Some(l) = lock_source {
+                    f.source_row(ui, "Lock", 1, l);
+                }
+                ui.label("Default lock (°)")
+                    .on_hover_text("Lock-to-lock rotation when the source gives none");
+                ui.add(egui::DragValue::new(lock_deg).range(90.0..=1440.0).speed(2.0));
+                ui.end_row();
+                ui.label("Colour");
+                rgb(ui, color);
+                ui.end_row();
+                ui.label("Marker colour");
+                rgb(ui, marker);
+                ui.end_row();
+                ui.label("Rim width");
+                ui.add(egui::DragValue::new(rim_width).range(1.0..=20.0).speed(0.1));
+                ui.end_row();
+            });
+        }
     }
     warnings(ui, &w.elements[i].kind, &computed);
 }
@@ -420,6 +461,14 @@ fn warnings(ui: &mut egui::Ui, kind: &ElementKind, computed: &[String]) {
         } => {
             sources.push(source);
             sources.extend(max_source.iter());
+        }
+        ElementKind::SteeringWheel {
+            source,
+            lock_source,
+            ..
+        } => {
+            sources.push(source);
+            sources.extend(lock_source.iter());
         }
     }
     for s in sources {
