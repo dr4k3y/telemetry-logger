@@ -8,6 +8,7 @@ use tl_analysis::{Channel, Columns, Recording};
 
 use crate::Viewer;
 use crate::labels::file_name;
+use crate::map::{Tracks, run_tracks};
 use crate::plots::run_ranges;
 
 pub(crate) enum Msg {
@@ -27,12 +28,20 @@ pub(crate) struct Open {
     pub(crate) failed: HashSet<usize>,
     /// Runs shown in the plots.
     pub(crate) shown: Vec<bool>,
+    /// Map tracks per run, in `rec.runs` order (made once, not per frame).
+    pub(crate) tracks: Vec<Tracks>,
 }
 
 impl Open {
     pub(crate) fn new(rec: Recording, cols: Columns) -> Self {
+        let tracks = rec
+            .runs
+            .iter()
+            .map(|run| run_tracks(&rec.positions, run.pos.clone()))
+            .collect();
         let mut open = Self {
             shown: vec![true; rec.runs.len()],
+            tracks,
             rec,
             data: HashMap::new(),
             ranges: HashMap::new(),
