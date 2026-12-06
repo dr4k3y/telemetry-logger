@@ -157,6 +157,9 @@ pub struct App {
     next_monitors: f64,
     next_topmost: f64,
     timer: Option<(u32, ThreadTimer)>,
+    /// Last error logged for drawing and for the timer, so a repeat is not logged every tick.
+    last_draw_error: Option<String>,
+    last_timer_error: Option<String>,
     preview_until: Option<Instant>,
     edit: bool,
     /// Edit mode or preview was asked for on the command line.
@@ -215,6 +218,8 @@ pub fn run(opts: Options) -> Result<()> {
         next_monitors: 0.0,
         next_topmost: 0.0,
         timer: None,
+        last_draw_error: None,
+        last_timer_error: None,
     };
     app.reload_settings();
     if app.opts.edit {
@@ -603,6 +608,8 @@ impl App {
         let phase = (now / PHASE_S).floor() as i64 % 2 == 0;
         let delta_view = self.delta_view();
         let edit_opacity = if self.edit { 0.9 } else { 0.0 };
+        // Cleared only when no slot failed, so one failing slot is not logged every tick.
+        let mut draw_failed = false;
         for slot in &mut self.slots {
             // Build `slot.next`; then where and how to show it.
             let (placement, opacity, radius) = match slot.id {
@@ -651,9 +658,20 @@ impl App {
                 placement.x,
                 placement.y,
             );
-            if let Err(e) = slot.present(pos, now, opacity, radius) {
-                self.log.line(&format!("cannot draw: {e}"));
+            match slot.present(pos, now, opacity, radius) {
+                Ok(_) => {}
+                Err(e) => {
+                    draw_failed = true;
+                    let text = format!("cannot draw: {e}");
+                    if self.last_draw_error.as_deref() != Some(&text) {
+                        self.log.line(&text);
+                        self.last_draw_error = Some(text);
+                    }
+                }
             }
+        }
+        if !draw_failed {
+            self.last_draw_error = None;
         }
 
         if now >= self.next_topmost {
@@ -678,8 +696,17 @@ impl App {
         }
         self.timer = None;
         match ThreadTimer::start(ms) {
-            Ok(t) => self.timer = Some((ms, t)),
-            Err(e) => self.log.line(&format!("cannot start a timer: {e}")),
+            Ok(t) => {
+                self.timer = Some((ms, t));
+                self.last_timer_error = None;
+            }
+            Err(e) => {
+                let text = format!("cannot start a timer: {e}");
+                if self.last_timer_error.as_deref() != Some(&text) {
+                    self.log.line(&text);
+                    self.last_timer_error = Some(text);
+                }
+            }
         }
     }
 }
