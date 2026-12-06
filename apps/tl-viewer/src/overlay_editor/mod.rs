@@ -9,6 +9,7 @@ mod geometry;
 mod history;
 mod model;
 mod picker;
+mod preview;
 mod properties;
 
 use std::path::{Path, PathBuf};
@@ -19,7 +20,7 @@ use eframe::egui::{
 };
 use tl_settings::Config;
 use tl_settings::overlay_config::{WIDGET_HZ_RANGE, WIDGET_RADIUS_RANGE, WIDGET_SIZE_RANGE};
-use tl_widgets::{CompileError, Rgba, SampleValues, Widget};
+use tl_widgets::{CompileError, Rgba, Widget};
 
 use self::canvas::Canvas;
 use self::computed::ComputedPanel;
@@ -29,6 +30,7 @@ use self::model::{
     NewKind, duplicate, merge_widget, new_element, new_widget, normalise, save_problem, summary,
 };
 use self::picker::Picker;
+use self::preview::Preview;
 
 /// Initial size of the editor window, in points.
 const WINDOW_SIZE: [f32; 2] = [1200.0, 750.0];
@@ -124,7 +126,7 @@ struct Session {
     canvas: Canvas,
     computed: ComputedPanel,
     picker: Picker,
-    values: SampleValues,
+    preview: Preview,
     errors: Vec<CompileError>,
     start: Instant,
     message: Option<Message>,
@@ -164,7 +166,7 @@ impl Session {
             canvas: Canvas::new(),
             computed: ComputedPanel::default(),
             picker: Picker::new(&game),
-            values: SampleValues::new(&draft),
+            preview: Preview::new(&draft),
             errors,
             draft,
             start: Instant::now(),
@@ -194,7 +196,7 @@ impl Session {
 
     /// New sample values and compile errors after the draft changed.
     fn rebuild(&mut self) {
-        self.values = SampleValues::new(&self.draft);
+        self.preview.rebuild(&self.draft);
         self.errors = self.draft.compile().1;
     }
 
@@ -238,7 +240,10 @@ impl Session {
         }
         self.tidy();
         self.keys(&ctx);
-        self.values.set_time(self.start.elapsed().as_secs_f64());
+        let elapsed = self.start.elapsed().as_secs_f64();
+        if let Some(game) = self.preview.tick(&ctx, &self.draft, elapsed) {
+            self.picker.set_game(&game);
+        }
 
         let mut want_save = false;
         egui::Panel::top("oe_top").show(ui, |ui| {
@@ -262,11 +267,19 @@ impl Session {
                         properties::show(ui, &mut self.draft, self.selected, &mut self.picker);
                     });
             });
+        if self.preview.has_bar() {
+            egui::Panel::bottom("oe_preview").show(ui, |ui| self.preview.bar(ui));
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             self.canvas.toolbar(ui);
-            let t = self.values.time();
-            self.canvas
-                .show(ui, &mut self.draft, &mut self.selected, &self.values, t);
+            let t = self.preview.time();
+            self.canvas.show(
+                ui,
+                &mut self.draft,
+                &mut self.selected,
+                self.preview.values(),
+                t,
+            );
         });
         if want_save {
             saved = self.save();
@@ -422,6 +435,7 @@ impl Session {
             .on_hover_text("How often the overlay redraws this widget at most");
             ui.label("Preview game");
             self.picker.game_combo(ui);
+            self.preview.source_combo(ui, &self.path, &self.draft);
         });
         ui.horizontal(|ui| {
             if ui
@@ -490,7 +504,7 @@ impl Session {
             ui,
             &mut self.draft,
             &self.errors,
-            &self.values,
+            self.preview.values(),
             &mut self.picker,
         );
     }

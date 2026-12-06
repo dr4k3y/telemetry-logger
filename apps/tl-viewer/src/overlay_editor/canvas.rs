@@ -2,7 +2,7 @@
 //! selection outline and handles; click selects, drag moves or resizes.
 
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
-use tl_widgets::{DisplayList, EDIT_OUTLINE, SampleValues, URect, Widget, build_into};
+use tl_widgets::{DisplayList, EDIT_OUTLINE, URect, Values, Widget, build_into};
 
 use super::geometry::{GRID_STEP, Handle, Point, handle_at, hit_test, move_rect, resize_rect};
 use crate::widget_preview::paint_list;
@@ -100,7 +100,7 @@ impl Canvas {
         ui: &mut egui::Ui,
         w: &mut Widget,
         selected: &mut Option<usize>,
-        values: &SampleValues,
+        values: &dyn Values,
         t: f64,
     ) {
         let size = Vec2::new(w.size.w.max(1.0), w.size.h.max(1.0));

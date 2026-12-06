@@ -6,8 +6,7 @@ use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{self, Color32, Pos2, RichText, Stroke, Vec2};
 use tl_analysis::CommonChannel;
 use tl_widgets::{
-    CompileError, Computed, ElementKind, Func, MISSING, SampleValues, Source, TimingValue, Values,
-    Widget,
+    CompileError, Computed, ElementKind, Func, MISSING, Source, TimingValue, Values, Widget,
 };
 
 use super::picker::{Picker, formula_text};
@@ -190,7 +189,7 @@ impl ComputedPanel {
         ui: &mut egui::Ui,
         w: &mut Widget,
         errors: &[CompileError],
-        values: &SampleValues,
+        values: &dyn Values,
         picker: &mut Picker,
     ) {
         ui.horizontal(|ui| {
@@ -234,7 +233,7 @@ impl ComputedPanel {
         w: &mut Widget,
         i: usize,
         errors: &[CompileError],
-        values: &SampleValues,
+        values: &dyn Values,
         picker: &mut Picker,
     ) -> bool {
         let formula_id = ui.make_persistent_id(("oe_formula", i));
