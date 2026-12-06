@@ -179,6 +179,13 @@ impl Viewer {
             play_x: self.playback.x.filter(|_| axis == XAxis::Time),
         };
 
+        // Channels that get a plot (or a decoding line), in plot order, as
+        // indices into `self.channels`; and a move asked for with the order
+        // buttons, applied after the plots are drawn.
+        let order: Vec<usize> = (0..self.channels.len())
+            .filter(|&k| self.catalog.iter().any(|c| c.name == self.channels[k]))
+            .collect();
+        let mut moved = None;
         let link = Id::unique("x-link");
         egui::ScrollArea::vertical()
             .id_salt("plots")
@@ -194,7 +201,8 @@ impl Viewer {
                     hover = out.hover;
                     active_view = out.active.then_some(out.view);
                 }
-                for name in &self.channels {
+                for (pos, &k) in order.iter().enumerate() {
+                    let name = &self.channels[k];
                     let Some(ci) = self.catalog.iter().position(|c| &c.name == name) else {
                         continue;
                     };
@@ -221,10 +229,17 @@ impl Viewer {
                         active_view = Some(out.view);
                     }
                     hover = out.hover.or(hover);
+                    if let Some(up) = order_buttons(ui, out.rect, pos, order.len()) {
+                        moved = swap_for_move(&order, pos, up);
+                    }
                 }
             });
         lines.end_frame();
         self.lines = lines;
+        if let Some((a, b)) = moved {
+            self.channels.swap(a, b);
+            ui.ctx().request_repaint();
+        }
         let play_x = marks.play_x;
         // A click on a plot moves the playhead there (time axis only).
         if axis == XAxis::Time && hover.is_some() && ui.input(|i| i.pointer.primary_clicked()) {
@@ -251,6 +266,8 @@ struct PlotOut {
     view: (f64, f64),
     /// The pointer is over the plot, so it may have been zoomed or panned.
     active: bool,
+    /// Frame of the plot (without the axes).
+    rect: egui::Rect,
 }
 
 impl PlotOut {
@@ -260,6 +277,7 @@ impl PlotOut {
             hover: resp.inner.filter(|_| resp.response.hovered()),
             view: (b.min()[0], b.max()[0]),
             active: resp.response.contains_pointer(),
+            rect: resp.response.rect,
         }
     }
 }
@@ -374,6 +392,58 @@ fn full_x_range(runs: &[Shown<'_>], axis: XAxis) -> Option<(f64, f64)> {
             Some((*xs.first()?, *xs.last()?))
         })
         .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+}
+
+/// Size of the order buttons in the corner of a channel plot.
+const ORDER_BUTTON: f32 = 18.0;
+
+/// ▲ and ▼ in the top right corner of the channel plot in `rect`, the plot
+/// at `pos` of `count`. Returns `Some(true)` to move it up, `Some(false)` to
+/// move it down. The buttons lie over the plot, so a click on them is not a
+/// click on the plot (it does not move the playhead).
+fn order_buttons(ui: &mut egui::Ui, rect: egui::Rect, pos: usize, count: usize) -> Option<bool> {
+    let size = egui::vec2(ORDER_BUTTON, ORDER_BUTTON);
+    let down_at = rect.right_top() + egui::vec2(-ORDER_BUTTON - 4.0, 4.0);
+    let up_at = down_at - egui::vec2(ORDER_BUTTON + 2.0, 0.0);
+    let button = |enabled: bool, text: &'static str, hint: &'static str| {
+        move |ui: &mut egui::Ui| {
+            ui.add_enabled(enabled, egui::Button::new(text).small())
+                .on_hover_text(hint)
+        }
+    };
+    let up = ui.put(
+        egui::Rect::from_min_size(up_at, size),
+        button(pos > 0, "▲", "Move this plot up"),
+    );
+    let down = ui.put(
+        egui::Rect::from_min_size(down_at, size),
+        button(pos + 1 < count, "▼", "Move this plot down"),
+    );
+    // Tests find the buttons here (they have no fixed place on the screen).
+    #[cfg(test)]
+    ui.data_mut(|d| d.insert_temp(order_buttons_id(pos), (up.rect, down.rect)));
+    if up.clicked() {
+        Some(true)
+    } else if down.clicked() {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Where the order buttons of the plot at `pos` are kept in egui memory for
+/// tests: `(up, down)` rects.
+#[cfg(test)]
+pub(crate) fn order_buttons_id(pos: usize) -> Id {
+    Id::unique(("order_buttons", pos))
+}
+
+/// The two entries of the channel list to swap when the plot at `pos` of
+/// `order` (indices into the channel list, in plot order) moves up or down.
+/// `None` at either end.
+fn swap_for_move(order: &[usize], pos: usize, up: bool) -> Option<(usize, usize)> {
+    let other = if up { pos.checked_sub(1)? } else { pos + 1 };
+    Some((*order.get(pos)?, *order.get(other)?))
 }
 
 /// Widens the y range `acc` to cover `lo..=hi`. `None` starts a new range.
@@ -773,5 +843,16 @@ mod tests {
             visible = Some(plot_visible(ui));
         });
         assert_eq!(visible, Some(true));
+    }
+
+    #[test]
+    fn plots_swap_with_their_plotted_neighbour() {
+        // Channel 1 has no plot (not in the recording): moving skips it.
+        let order = [0, 2, 3];
+        assert_eq!(swap_for_move(&order, 1, true), Some((2, 0)));
+        assert_eq!(swap_for_move(&order, 1, false), Some((2, 3)));
+        assert_eq!(swap_for_move(&order, 0, true), None);
+        assert_eq!(swap_for_move(&order, 2, false), None);
+        assert_eq!(swap_for_move(&[], 0, false), None);
     }
 }

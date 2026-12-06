@@ -143,15 +143,23 @@ fn synthetic(runs: usize, seconds: f64) -> Open {
 
 /// Draws one frame at time `t` (s), tessellates it, and returns the time taken.
 fn frame(ctx: &egui::Context, viewer: &mut Viewer, t: f64, pointer: Option<Pos2>) -> Duration {
-    let mut input = RawInput {
+    frame_with(
+        ctx,
+        viewer,
+        t,
+        pointer.map(Event::PointerMoved).into_iter().collect(),
+    )
+}
+
+/// Like [`frame`], with any input `events`.
+fn frame_with(ctx: &egui::Context, viewer: &mut Viewer, t: f64, events: Vec<Event>) -> Duration {
+    let input = RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0))),
         time: Some(t),
         predicted_dt: 1.0 / 60.0,
+        events,
         ..Default::default()
     };
-    if let Some(p) = pointer {
-        input.events.push(Event::PointerMoved(p));
-    }
     let start = Instant::now();
     let mut out = ctx.run_ui(input, |ui| viewer.draw(ui));
     // No GPU here: texture changes (the font atlas) are dropped, not uploaded.
@@ -319,4 +327,43 @@ fn synthetic_recording_has_runs_and_corners() {
     assert!(open.data.values().all(|v| v.len() == rec.frame_t.len()));
     let corners = tl_analysis::run_corners(rec, &rec.runs[0]);
     assert!(corners.len() >= 2, "found {} corners", corners.len());
+}
+
+#[test]
+fn plots_are_reordered_during_playback() {
+    let channels: Vec<String> = (0..CHANNELS).map(|k| format!("ch{k}")).collect();
+    let mut viewer = Viewer::for_bench(vec![synthetic(2, 20.0)], channels);
+    viewer.settings.axis = XAxis::Time;
+    viewer.playback.playing = true;
+    viewer.playback.x = Some(0.0);
+    let ctx = egui::Context::default();
+    let mut t = 0.0;
+    let mut step = |viewer: &mut Viewer, events: Vec<Event>| {
+        frame_with(&ctx, viewer, t, events);
+        t += 1.0 / 60.0;
+    };
+    for _ in 0..3 {
+        step(&mut viewer, Vec::new());
+    }
+    // ▼ of the first channel plot.
+    let (_, down): (Rect, Rect) = ctx
+        .data(|d| d.get_temp(crate::plots::order_buttons_id(0)))
+        .expect("order buttons drawn");
+    let at = down.center();
+    let button = |pressed| Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    step(&mut viewer, vec![Event::PointerMoved(at)]);
+    step(&mut viewer, vec![button(true)]);
+    step(&mut viewer, vec![button(false)]);
+    step(&mut viewer, Vec::new());
+    assert_eq!(viewer.channels[..3], ["ch1", "ch0", "ch2"]);
+    // Still playing from the start: the click did not move the playhead
+    // to the pointer (near the end of the view).
+    assert!(viewer.playback.playing);
+    let x = viewer.playback.x.unwrap();
+    assert!(x > 0.0 && x < 0.2, "playhead at {x}");
 }
