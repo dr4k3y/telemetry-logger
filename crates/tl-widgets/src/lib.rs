@@ -12,6 +12,7 @@ mod build;
 mod color;
 mod compile;
 mod draw;
+pub mod eval;
 mod expr;
 mod format;
 mod sample;

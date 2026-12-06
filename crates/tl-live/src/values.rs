@@ -50,15 +50,13 @@
 //! work with them. A widget that only uses timing values reads no page.
 
 use tl_analysis::{Channel, CommonChannel};
-use tl_widgets::{CompiledWidget, ElementKind, Expr, Source, TimingValue, Values, Widget};
+use tl_widgets::eval::{eval_in_order, graph_histories};
+use tl_widgets::{CompiledWidget, Expr, Source, TimingValue, Values, Widget};
 
 use crate::source::LiveSource;
 
 /// Most values one history keeps.
-pub const MAX_HISTORY: usize = 1800;
-
-/// Fewest values one history keeps.
-const MIN_HISTORY: usize = 2;
+pub use tl_widgets::eval::MAX_HISTORY;
 
 /// Fixed-size history that always hands out one contiguous slice.
 ///
@@ -98,9 +96,9 @@ impl Ring {
     }
 }
 
-/// Makes sure `ring` can hold `seconds` of history at `tick_hz`.
-fn want_history(ring: &mut Option<Ring>, seconds: f32, tick_hz: f32) {
-    let cap = ((seconds * tick_hz).ceil().max(MIN_HISTORY as f32)).min(MAX_HISTORY as f32) as usize;
+/// Makes sure `ring` can hold `cap` values (see
+/// [`tl_widgets::eval::history_len`]).
+fn want_history(ring: &mut Option<Ring>, cap: usize) {
     if ring.as_ref().is_none_or(|r| r.cap < cap) {
         *ring = Some(Ring::new(cap));
     }
@@ -154,16 +152,19 @@ struct Leaf {
     history: Option<Ring>,
 }
 
-struct ComputedState {
-    name: String,
-    expr: Expr,
-    value: Option<f32>,
-    history: Option<Ring>,
-}
-
+/// The computed channels of one widget. The three lists run in parallel,
+/// in the order of [`CompiledWidget::order`].
 struct WidgetState {
     id: u32,
-    computed: Vec<ComputedState>,
+    order: Vec<(String, Expr)>,
+    values: Vec<Option<f32>>,
+    histories: Vec<Option<Ring>>,
+}
+
+impl WidgetState {
+    fn index(&self, name: &str) -> Option<usize> {
+        self.order.iter().position(|(n, _)| n == name)
+    }
 }
 
 /// Values of the sources the enabled widgets need. See the module docs.
@@ -245,37 +246,24 @@ impl LiveValues {
                 });
             }
 
+            let n = compiled.order().len();
             let mut state = WidgetState {
                 id: widget.id,
-                computed: compiled
-                    .order()
-                    .iter()
-                    .map(|(name, expr)| ComputedState {
-                        name: name.clone(),
-                        expr: expr.clone(),
-                        value: None,
-                        history: None,
-                    })
-                    .collect(),
+                order: compiled.order().to_vec(),
+                values: vec![None; n],
+                histories: std::iter::repeat_with(|| None).take(n).collect(),
             };
-            for element in &widget.elements {
-                let ElementKind::Graph {
-                    sources, seconds, ..
-                } = &element.kind
-                else {
-                    continue;
-                };
-                for line in sources {
-                    match &line.source {
-                        Source::Computed(name) => {
-                            if let Some(c) = state.computed.iter_mut().find(|c| &c.name == name) {
-                                want_history(&mut c.history, *seconds, tick_hz);
-                            }
+            for h in graph_histories(widget, tick_hz) {
+                let cap = h.values.len();
+                match &h.source {
+                    Source::Computed(name) => {
+                        if let Some(i) = state.index(name) {
+                            want_history(&mut state.histories[i], cap);
                         }
-                        other => {
-                            if let Some(l) = self.leaves.iter_mut().find(|l| &l.source == other) {
-                                want_history(&mut l.history, *seconds, tick_hz);
-                            }
+                    }
+                    other => {
+                        if let Some(l) = self.leaves.iter_mut().find(|l| &l.source == other) {
+                            want_history(&mut l.history, cap);
                         }
                     }
                 }
@@ -290,13 +278,8 @@ impl LiveValues {
         channels: &[Channel],
         common: &dyn Fn(CommonChannel) -> Option<&'static str>,
     ) -> Option<(usize, Channel)> {
-        let name = match source {
-            Source::Common(c) => common(*c)?,
-            Source::Channel { game, name } if *game == self.game => name.as_str(),
-            // Computed channels are not leaves; timing values need no page.
-            _ => return None,
-        };
-        let channel = channels.iter().find(|c| c.name == name)?;
+        // Computed channels are not leaves; timing values need no page.
+        let channel = source.find_channel(&self.game, common, channels)?;
         let page = match self.pages.iter().position(|p| p.name == channel.page) {
             Some(i) => i,
             None => {
@@ -391,16 +374,10 @@ impl LiveValues {
                 && matches!(leaf.source, Source::Common(_));
         }
 
+        let leaves = &self.leaves;
+        let leaf = |s: &Source| leaves.iter().find(|l| &l.source == s)?.value;
         for w in &mut self.widgets {
-            for i in 0..w.computed.len() {
-                let (done, rest) = w.computed.split_at(i);
-                let leaves = &self.leaves;
-                let value = rest[0].expr.eval(&|s: &Source| match s {
-                    Source::Computed(n) => done.iter().find(|c| &c.name == n)?.value,
-                    _ => leaves.iter().find(|l| &l.source == s)?.value,
-                });
-                w.computed[i].value = value;
-            }
+            eval_in_order(&w.order, &leaf, &mut w.values);
         }
 
         if any {
@@ -408,8 +385,8 @@ impl LiveValues {
                 push_history(&mut l.history, l.value);
             }
             for w in &mut self.widgets {
-                for c in &mut w.computed {
-                    push_history(&mut c.history, c.value);
+                for (h, v) in w.histories.iter_mut().zip(&w.values) {
+                    push_history(h, *v);
                 }
             }
         }
@@ -451,15 +428,20 @@ pub struct WidgetValues<'a> {
 }
 
 impl WidgetValues<'_> {
-    fn computed(&self, name: &str) -> Option<&ComputedState> {
-        self.widget?.computed.iter().find(|c| c.name == name)
+    /// The widget and the index of its computed channel `name`.
+    fn computed(&self, name: &str) -> Option<(&WidgetState, usize)> {
+        let w = self.widget?;
+        Some((w, w.index(name)?))
     }
 }
 
 impl Values for WidgetValues<'_> {
     fn get(&self, s: &Source) -> Option<f32> {
         match s {
-            Source::Computed(name) => self.computed(name)?.value,
+            Source::Computed(name) => {
+                let (w, i) = self.computed(name)?;
+                w.values[i]
+            }
             _ => self.all.get(s),
         }
     }
@@ -468,7 +450,7 @@ impl Values for WidgetValues<'_> {
         match s {
             Source::Computed(name) => self
                 .computed(name)
-                .and_then(|c| c.history.as_ref())
+                .and_then(|(w, i)| w.histories[i].as_ref())
                 .map_or(&[], Ring::slice),
             _ => self.all.history(s),
         }

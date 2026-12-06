@@ -17,16 +17,15 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
-use tl_analysis::{Channel, ChannelSource, CommonChannel};
+use tl_analysis::{Channel, ChannelSource};
 use tl_settings::Config;
-use tl_widgets::{CompiledWidget, ElementKind, Expr, SampleValues, Source, Values, Widget};
+use tl_widgets::eval::{
+    History, computed_value, eval_in_order, graph_histories, history_of, history_time,
+};
+use tl_widgets::{CompiledWidget, SampleValues, Source, Values, Widget};
 
 use super::picker::formula_text;
 
-/// Most values one graph history keeps.
-const MAX_HISTORY: usize = 1800;
-/// Fewest values one graph history keeps.
-const MIN_HISTORY: usize = 2;
 /// Redraw interval while a recording plays.
 const PLAY_REPAINT: Duration = Duration::from_millis(33);
 /// Playback speeds offered.
@@ -35,36 +34,6 @@ const ERROR: egui::Color32 = egui::Color32::from_rgb(0xff, 0x70, 0x70);
 
 // ---------------------------------------------------------------------------
 // Pure helpers
-
-/// The channel name a game uses for `source`, whether or not the recording
-/// has it. `None` for sources that no channel can serve: timing values,
-/// computed channels, other games' channels and common channels the game
-/// does not map.
-pub fn leaf_channel_name(
-    source: &Source,
-    game: &str,
-    common: &dyn Fn(CommonChannel) -> Option<&'static str>,
-) -> Option<String> {
-    match source {
-        Source::Common(c) => common(*c).map(str::to_string),
-        Source::Channel { game: g, name } if g == game => Some(name.clone()),
-        Source::Channel { .. } | Source::Computed(_) | Source::Timing(_) => None,
-    }
-}
-
-/// The channel of a recording (by name, in `channels`) that gives the values
-/// of `source`. `None` when there is none: the channel lives on a page the
-/// recording's channel list does not cover, belongs to another game, or is
-/// unknown.
-pub fn resolve_leaf(
-    source: &Source,
-    game: &str,
-    common: &dyn Fn(CommonChannel) -> Option<&'static str>,
-    channels: &[Channel],
-) -> Option<String> {
-    let name = leaf_channel_name(source, game, common)?;
-    channels.iter().any(|c| c.name == name).then_some(name)
-}
 
 /// Why `source` has no data in a recording of `game`.
 fn no_data_reason(source: &Source, game: &str) -> &'static str {
@@ -94,20 +63,6 @@ pub fn nearest_frame(frame_t: &[f64], t: f64) -> Option<usize> {
     })
 }
 
-/// Number of values a graph of `seconds` keeps at `hz` samples a second.
-pub fn history_len(seconds: f32, hz: u8) -> usize {
-    let n = (seconds * f32::from(hz.max(1))).ceil();
-    // `as` saturates, so a huge or NaN value still lands in the range.
-    (n as usize).clamp(MIN_HISTORY, MAX_HISTORY)
-}
-
-/// Time of value `i` of a history of `n` values that ends at `t`, sampled at
-/// `hz`. Times before `start` (the first frame) are clamped to it.
-pub fn history_time(t: f64, start: f64, i: usize, n: usize, hz: u8) -> f64 {
-    let back = n.saturating_sub(i + 1) as f64;
-    (t - back / f64::from(hz.max(1))).max(start)
-}
-
 /// Cursor after `dt` seconds of playback at `speed`, and whether it reached
 /// `end`.
 fn advance(cursor: f64, dt: f64, speed: f64, end: f64) -> (f64, bool) {
@@ -134,12 +89,6 @@ struct Leaf {
     source: Source,
     /// Name of a channel of the recording, `None` when there is none.
     channel: Option<String>,
-}
-
-/// Past values of one graph source, oldest first.
-struct History {
-    source: Source,
-    values: Vec<f32>,
 }
 
 /// The values of one widget's sources in a recording, at a cursor time.
@@ -217,26 +166,7 @@ impl RecordingValues {
         self.scratch = vec![None; n];
         self.compiled = compiled;
         self.redraw_hz = w.redraw_hz.max(1);
-        self.histories.clear();
-        for e in &w.elements {
-            let ElementKind::Graph {
-                sources, seconds, ..
-            } = &e.kind
-            else {
-                continue;
-            };
-            let len = history_len(*seconds, self.redraw_hz);
-            for line in sources {
-                match self.histories.iter_mut().find(|h| h.source == line.source) {
-                    Some(h) if h.values.len() < len => h.values.resize(len, f32::NAN),
-                    Some(_) => {}
-                    None => self.histories.push(History {
-                        source: line.source.clone(),
-                        values: vec![f32::NAN; len],
-                    }),
-                }
-            }
-        }
+        self.histories = graph_histories(w, f32::from(self.redraw_hz));
         self.stale = true;
     }
 
@@ -293,6 +223,7 @@ impl RecordingValues {
         let mut computed = std::mem::take(&mut self.computed);
         let mut scratch = std::mem::take(&mut self.scratch);
         let mut histories = std::mem::take(&mut self.histories);
+        let hz = f64::from(self.redraw_hz);
         self.frame = nearest_frame(&self.frame_t, t);
         match self.frame {
             Some(f) => self.eval_at(f, &mut computed),
@@ -301,11 +232,12 @@ impl RecordingValues {
         for h in &mut histories {
             let n = h.values.len();
             for i in 0..n {
-                let ti = history_time(t, a, i, n, self.redraw_hz);
+                // Nothing before the first frame.
+                let ti = history_time(t, i, n, hz).max(a);
                 let v = nearest_frame(&self.frame_t, ti).and_then(|f| match &h.source {
                     Source::Computed(name) => {
                         self.eval_at(f, &mut scratch);
-                        computed_value(&self.compiled, &scratch, name)
+                        computed_value(self.compiled.order(), &scratch, name)
                     }
                     other => self.leaf_value(other, f),
                 });
@@ -326,19 +258,7 @@ impl RecordingValues {
 
     /// Evaluates every computed channel at frame `f` into `out`, in order.
     fn eval_at(&self, f: usize, out: &mut [Option<f32>]) {
-        let order = self.compiled.order();
-        for i in 0..order.len().min(out.len()) {
-            let (done, rest) = out.split_at_mut(i);
-            let done: &[Option<f32>] = done;
-            let expr: &Expr = &order[i].1;
-            rest[0] = expr.eval(&|s: &Source| match s {
-                Source::Computed(name) => {
-                    let k = order[..i].iter().position(|(n, _)| n == name)?;
-                    done[k]
-                }
-                other => self.leaf_value(other, f),
-            });
-        }
+        eval_in_order(self.compiled.order(), &|s| self.leaf_value(s, f), out);
     }
 }
 
@@ -346,22 +266,14 @@ impl Values for RecordingValues {
     fn get(&self, s: &Source) -> Option<f32> {
         let f = self.frame?;
         match s {
-            Source::Computed(name) => computed_value(&self.compiled, &self.computed, name),
+            Source::Computed(name) => computed_value(self.compiled.order(), &self.computed, name),
             other => self.leaf_value(other, f),
         }
     }
 
     fn history(&self, s: &Source) -> &[f32] {
-        self.histories
-            .iter()
-            .find(|h| &h.source == s)
-            .map_or(&[], |h| h.values.as_slice())
+        history_of(&self.histories, s)
     }
-}
-
-fn computed_value(compiled: &CompiledWidget, values: &[Option<f32>], name: &str) -> Option<f32> {
-    let i = compiled.order().iter().position(|(n, _)| n == name)?;
-    values.get(i).copied().flatten()
 }
 
 // ---------------------------------------------------------------------------
@@ -398,10 +310,10 @@ fn open_for_preview(path: &Path, leaves: &[Source]) -> Result<Opened, String> {
         tl_games::get(&id).ok_or_else(|| format!("recordings of game '{id}' are not supported"))?;
     let mut preload: Vec<String> = Vec::new();
     for s in leaves {
-        if let Some(n) = leaf_channel_name(s, game.id, &|c| game.decoder.common_channel(c))
-            && !preload.contains(&n)
+        if let Some(n) = s.channel_name(game.id, &|c| game.decoder.common_channel(c))
+            && !preload.iter().any(|p| p == n)
         {
-            preload.push(n);
+            preload.push(n.to_string());
         }
     }
     let (rec, cols) = tl_games::open_recording(path, &preload).map_err(|e| format!("{e:#}"))?;
@@ -444,7 +356,8 @@ impl Loaded {
     fn set_widget(&mut self, w: &Widget) {
         let (game, decoder, channels) = (self.game.id, self.game.decoder, &self.channels);
         self.values.set_widget(w, &|s| {
-            resolve_leaf(s, game, &|c| decoder.common_channel(c), channels)
+            s.find_channel(game, &|c| decoder.common_channel(c), channels)
+                .map(|c| c.name.clone())
         });
     }
 }
@@ -868,10 +781,19 @@ fn recordings_dir(path: &Path) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use tl_analysis::ValueKind;
-    use tl_widgets::{Computed, Element, GraphLine, Rgb, TimingValue, URect};
+    use tl_analysis::{CommonChannel, ValueKind};
+    use tl_widgets::eval::history_len;
+    use tl_widgets::{Computed, Element, ElementKind, GraphLine, Rgb, TimingValue, URect};
 
     use super::*;
+
+    /// The channel of `channels` that serves `source` in ACR, as
+    /// `Loaded::set_widget` resolves it.
+    fn resolve_leaf(source: &Source, channels: &[Channel]) -> Option<String> {
+        source
+            .find_channel("acr", &common, channels)
+            .map(|c| c.name.clone())
+    }
 
     fn common(c: CommonChannel) -> Option<&'static str> {
         match c {
@@ -916,7 +838,7 @@ mod tests {
             channel("gas"),
             channel("wheel_load FL"),
         ];
-        let r = |s: &Source| resolve_leaf(s, "acr", &common, &channels);
+        let r = |s: &Source| resolve_leaf(s, &channels);
         // Common channels go through the game's mapping.
         assert_eq!(r(&com(CommonChannel::Speed)).as_deref(), Some("speed_kmh"));
         assert_eq!(r(&com(CommonChannel::Throttle)).as_deref(), Some("gas"));
@@ -936,7 +858,7 @@ mod tests {
         assert_eq!(r(&Source::Timing(TimingValue::Delta)), None);
         // The name alone does not need the channel list.
         assert_eq!(
-            leaf_channel_name(&com(CommonChannel::Fuel), "acr", &common).as_deref(),
+            com(CommonChannel::Fuel).channel_name("acr", &common),
             Some("fuel_elsewhere")
         );
     }
@@ -958,17 +880,23 @@ mod tests {
 
     #[test]
     fn history_sizes_and_times() {
-        assert_eq!(history_len(5.0, 20), 100);
-        assert_eq!(history_len(0.0, 20), 2);
-        assert_eq!(history_len(0.01, 0), 2);
-        assert_eq!(history_len(10_000.0, 20), 1800);
-        assert_eq!(history_len(f32::NAN, 20), 2);
-        // The last value is at the cursor, the others step back at `hz`.
-        assert_eq!(history_time(10.0, 0.0, 99, 100, 20), 10.0);
-        assert_eq!(history_time(10.0, 0.0, 98, 100, 20), 9.95);
-        assert_eq!(history_time(10.0, 0.0, 0, 100, 20), 10.0 - 99.0 / 20.0);
-        // Nothing before the start of the recording.
-        assert_eq!(history_time(1.0, 0.5, 0, 100, 20), 0.5);
+        // As `set_widget` sizes them: at the redraw rate, at least 1 Hz.
+        let len = |seconds: f32, hz: u8| history_len(seconds, f32::from(hz.max(1)));
+        assert_eq!(len(5.0, 20), 100);
+        assert_eq!(len(0.0, 20), 2);
+        assert_eq!(len(0.01, 0), 2);
+        assert_eq!(len(10_000.0, 20), 1800);
+        assert_eq!(len(f32::NAN, 20), 2);
+        // As `set_cursor` samples them: the last value is at the cursor, the
+        // others step back at `hz`, and nothing is before the start of the
+        // recording.
+        let time = |t: f64, start: f64, i: usize, n: usize, hz: u8| {
+            history_time(t, i, n, f64::from(hz.max(1))).max(start)
+        };
+        assert_eq!(time(10.0, 0.0, 99, 100, 20), 10.0);
+        assert_eq!(time(10.0, 0.0, 98, 100, 20), 9.95);
+        assert_eq!(time(10.0, 0.0, 0, 100, 20), 10.0 - 99.0 / 20.0);
+        assert_eq!(time(1.0, 0.5, 0, 100, 20), 0.5);
     }
 
     #[test]
@@ -1011,7 +939,7 @@ mod tests {
         assert!(v.insert_column("speed_kmh".into(), speed));
         assert!(v.insert_column("gas".into(), gas));
         let channels = [channel("speed_kmh"), channel("gas"), channel("brake")];
-        v.set_widget(w, &|s| resolve_leaf(s, "acr", &common, &channels));
+        v.set_widget(w, &|s| resolve_leaf(s, &channels));
         v
     }
 

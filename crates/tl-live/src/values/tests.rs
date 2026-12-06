@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use tl_analysis::ValueKind;
-use tl_widgets::{Align, Computed, Element, GraphLine, Rgb};
+use tl_widgets::{Align, Computed, Element, ElementKind, GraphLine, Rgb};
 
 use super::*;
 use crate::source::LiveState;

@@ -13,18 +13,17 @@ use tl_analysis::CommonChannel;
 
 use crate::compile::CompiledWidget;
 use crate::draw::Values;
+use crate::eval::{
+    History, computed_value, eval_in_order, graph_histories, history_of, history_time,
+};
 use crate::source::{Source, TimingValue};
-use crate::widget::{ElementKind, Widget};
+use crate::widget::Widget;
 
 /// Samples per second of the graph histories.
 pub const SAMPLE_HZ: f32 = 20.0;
 /// Highest engine speed of the sample car.
 pub const SAMPLE_MAX_RPM: f32 = 8000.0;
 
-/// Most values one history keeps (90 s at [`SAMPLE_HZ`]).
-const MAX_HISTORY: usize = 1800;
-/// Fewest values one history keeps.
-const MIN_HISTORY: usize = 2;
 const IDLE_RPM: f32 = 2000.0;
 const TOP_SPEED: f32 = 250.0;
 const GEARS: f64 = 6.0;
@@ -40,12 +39,6 @@ const DELTA_S: f64 = 8.0;
 const REFERENCE_S: f64 = 120.0;
 /// The sample run time restarts after this many seconds.
 const RUN_S: f64 = 100.0;
-
-/// Past values of one graph source, oldest first.
-struct History {
-    source: Source,
-    values: Vec<f32>,
-}
 
 /// Sample values for one widget. See the module docs.
 pub struct SampleValues {
@@ -65,33 +58,12 @@ impl SampleValues {
     pub fn new(widget: &Widget) -> Self {
         let (compiled, _errors) = widget.compile();
         let n = compiled.order().len();
-        let mut histories: Vec<History> = Vec::new();
-        for e in &widget.elements {
-            let ElementKind::Graph {
-                sources, seconds, ..
-            } = &e.kind
-            else {
-                continue;
-            };
-            let len = ((seconds * SAMPLE_HZ).ceil().max(MIN_HISTORY as f32)).min(MAX_HISTORY as f32)
-                as usize;
-            for line in sources {
-                match histories.iter_mut().find(|h| h.source == line.source) {
-                    Some(h) if h.values.len() < len => h.values.resize(len, f32::NAN),
-                    Some(_) => {}
-                    None => histories.push(History {
-                        source: line.source.clone(),
-                        values: vec![f32::NAN; len],
-                    }),
-                }
-            }
-        }
         let mut v = Self {
             t: 0.0,
             compiled,
             computed: vec![None; n],
             scratch: vec![None; n],
-            histories,
+            histories: graph_histories(widget, SAMPLE_HZ),
         };
         v.set_time(0.0);
         v
@@ -101,15 +73,16 @@ impl SampleValues {
     /// the values of the last samples up to `t`. Does not allocate.
     pub fn set_time(&mut self, t: f64) {
         self.t = t;
-        eval_computed(&self.compiled, t, &mut self.computed);
+        let order = self.compiled.order();
+        eval_in_order(order, &|s| sample(s, t), &mut self.computed);
         for h in &mut self.histories {
-            let last = h.values.len() - 1;
+            let n = h.values.len();
             for (i, slot) in h.values.iter_mut().enumerate() {
-                let ti = t - (last - i) as f64 / f64::from(SAMPLE_HZ);
+                let ti = history_time(t, i, n, f64::from(SAMPLE_HZ));
                 let v = match &h.source {
                     Source::Computed(name) => {
-                        eval_computed(&self.compiled, ti, &mut self.scratch);
-                        computed_value(&self.compiled, &self.scratch, name)
+                        eval_in_order(order, &|s| sample(s, ti), &mut self.scratch);
+                        computed_value(order, &self.scratch, name)
                     }
                     other => sample(other, ti),
                 };
@@ -127,38 +100,14 @@ impl SampleValues {
 impl Values for SampleValues {
     fn get(&self, s: &Source) -> Option<f32> {
         match s {
-            Source::Computed(name) => computed_value(&self.compiled, &self.computed, name),
+            Source::Computed(name) => computed_value(self.compiled.order(), &self.computed, name),
             other => sample(other, self.t),
         }
     }
 
     fn history(&self, s: &Source) -> &[f32] {
-        self.histories
-            .iter()
-            .find(|h| &h.source == s)
-            .map_or(&[], |h| h.values.as_slice())
+        history_of(&self.histories, s)
     }
-}
-
-/// Evaluates every computed channel at time `t` into `out`, in order.
-fn eval_computed(compiled: &CompiledWidget, t: f64, out: &mut [Option<f32>]) {
-    let order = compiled.order();
-    for i in 0..order.len().min(out.len()) {
-        let (done, rest) = out.split_at_mut(i);
-        let done: &[Option<f32>] = done;
-        rest[0] = order[i].1.eval(&|s: &Source| match s {
-            Source::Computed(name) => {
-                let k = order[..i].iter().position(|(n, _)| n == name)?;
-                done[k]
-            }
-            other => sample(other, t),
-        });
-    }
-}
-
-fn computed_value(compiled: &CompiledWidget, values: &[Option<f32>], name: &str) -> Option<f32> {
-    let i = compiled.order().iter().position(|(n, _)| n == name)?;
-    values.get(i).copied().flatten()
 }
 
 /// The sample value of a leaf source at time `t`.
@@ -221,7 +170,7 @@ fn phase_of(name: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::widget::{Computed, Element, GraphLine};
+    use crate::widget::{Computed, Element, ElementKind, GraphLine};
     use crate::{Rgb, URect};
 
     fn com(c: CommonChannel) -> Source {
