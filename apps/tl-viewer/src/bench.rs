@@ -346,9 +346,14 @@ fn plots_are_reordered_during_playback() {
         step(&mut viewer, Vec::new());
     }
     // ▼ of the first channel plot.
-    let (_, down): (Rect, Rect) = ctx
-        .data(|d| d.get_temp(crate::plots::order_buttons_id(0)))
-        .expect("order buttons drawn");
+    let buttons = |pos| -> (Rect, Rect) {
+        ctx.data(|d| d.get_temp(crate::plots::order_buttons_id(pos)))
+            .expect("order buttons drawn")
+    };
+    let (_, down) = buttons(0);
+    // The buttons do not move the layout: the next plot starts below this one.
+    let gap = buttons(1).1.top() - down.top();
+    assert!(gap >= crate::plots::PLOT_HEIGHT, "plots {gap} px apart");
     let at = down.center();
     let button = |pressed| Event::PointerButton {
         pos: at,

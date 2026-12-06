@@ -13,7 +13,7 @@ use crate::corners::{CornerMark, corner_marks, step_corner};
 use crate::labels::channel_label;
 use crate::{Shown, Viewer, XAxis, x_axis};
 
-const PLOT_HEIGHT: f32 = 150.0;
+pub(crate) const PLOT_HEIGHT: f32 = 150.0;
 /// Zoom per scrolled point with the left button held (a wheel notch is ~50 points, ~20 %).
 const WHEEL_ZOOM_PER_POINT: f32 = 0.0036;
 /// Resolution of the time delta plot.
@@ -400,7 +400,9 @@ const ORDER_BUTTON: f32 = 18.0;
 /// ▲ and ▼ in the top right corner of the channel plot in `rect`, the plot
 /// at `pos` of `count`. Returns `Some(true)` to move it up, `Some(false)` to
 /// move it down. The buttons lie over the plot, so a click on them is not a
-/// click on the plot (it does not move the playhead).
+/// click on the plot (it does not move the playhead). They are placed
+/// without moving the layout cursor (`Ui::place`, not `Ui::put`), so the
+/// next plot still starts below this one.
 fn order_buttons(ui: &mut egui::Ui, rect: egui::Rect, pos: usize, count: usize) -> Option<bool> {
     let size = egui::vec2(ORDER_BUTTON, ORDER_BUTTON);
     let down_at = rect.right_top() + egui::vec2(-ORDER_BUTTON - 4.0, 4.0);
@@ -411,11 +413,11 @@ fn order_buttons(ui: &mut egui::Ui, rect: egui::Rect, pos: usize, count: usize) 
                 .on_hover_text(hint)
         }
     };
-    let up = ui.put(
+    let up = ui.place(
         egui::Rect::from_min_size(up_at, size),
         button(pos > 0, "▲", "Move this plot up"),
     );
-    let down = ui.put(
+    let down = ui.place(
         egui::Rect::from_min_size(down_at, size),
         button(pos + 1 < count, "▼", "Move this plot down"),
     );
