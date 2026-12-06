@@ -161,18 +161,20 @@ impl LmuSource {
     }
 
     /// Copy `dst.len()` bytes at `offset` until two copies in a row are equal.
-    pub(crate) fn copy_stable(&mut self, offset: usize, dst: &mut [u8]) {
+    /// Returns false when they never were (`dst` then holds the last copy).
+    pub(crate) fn copy_stable(&mut self, offset: usize, dst: &mut [u8]) -> bool {
         let map = self.map.as_ref().expect("source not attached");
         let scratch = &mut self.scratch[..dst.len()];
         map.copy_range_to(offset, dst);
         for _ in 1..MAX_COPIES {
             map.copy_range_to(offset, scratch);
             if scratch == dst {
-                return;
+                return true;
             }
             self.torn_copies += 1;
             dst.copy_from_slice(scratch);
         }
+        false
     }
 
     /// Scoring slot of the player's vehicle (cached while it stays valid).
@@ -359,7 +361,9 @@ impl GameSource for LmuSource {
                 let (info, player) = buf.split_at_mut(size_of::<Scoring>());
                 self.copy_stable(SCORING_OFFSET, info);
                 match self.find_player_slot(telem_id) {
-                    Some(slot) => self.copy_stable(vehicle_scoring_offset(slot), player),
+                    Some(slot) => {
+                        self.copy_stable(vehicle_scoring_offset(slot), player);
+                    }
                     None => player.fill(0),
                 }
                 self.last_scoring = Some(et);

@@ -61,4 +61,18 @@ pub trait LiveSource: Send {
     /// Track or stage name, the same value recordings store as `track`
     /// (called when the session changes).
     fn track(&mut self) -> Option<String>;
+
+    /// Copy the latest consistent copy of the page named `page` (the
+    /// `Channel::page` of the game's channels, e.g. `physics`) into `buf`.
+    ///
+    /// `buf` is resized to the page size and its allocation is reused.
+    /// Returns false when not attached, the page is unknown, or no
+    /// consistent copy could be taken; `buf` must not be used then.
+    ///
+    /// Called only for pages a widget needs, up to ~30 times per second: it
+    /// must be cheap and must not allocate once `buf` has grown.
+    fn read_page(&mut self, page: &str, buf: &mut Vec<u8>) -> bool {
+        let _ = (page, buf);
+        false
+    }
 }
