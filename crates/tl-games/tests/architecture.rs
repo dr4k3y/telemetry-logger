@@ -18,6 +18,7 @@ const SHARED_CRATES: &[&str] = &[
     "tl-capture",
     "tl-analysis",
     "tl-live",
+    "tl-widgets",
 ];
 /// Apps allowed to use a game crate directly (developer tools for that game).
 const GAME_TOOLS: &[&str] = &["tl-dev"];
