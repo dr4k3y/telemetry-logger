@@ -182,7 +182,7 @@ pub struct Element {
     pub kind: ElementKind,
 }
 
-/// A channel calculated from others. The formula is parsed elsewhere.
+/// A channel calculated from others. See [`Widget::compile`] for parsing.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Computed {

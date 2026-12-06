@@ -3,16 +3,21 @@
 //! A [`Widget`] is a set of positioned [`Element`]s (labels, values, bars,
 //! graphs, shift lights) bound to [`Source`]s. The types here are plain data
 //! with serde support, so `tl-overlay` (drawing), `tl-settings` (storage) and
-//! `tl-viewer` (editing) share one model. There is no parsing of formulas, no
+//! `tl-viewer` (editing) share one model. Formulas of computed channels are
+//! parsed and checked here ([`parse_formula`], [`Widget::compile`]). There is no
 //! rendering and no Windows code in this crate.
 
 mod color;
+mod compile;
 mod draw;
+mod expr;
 mod source;
 mod widget;
 
 pub use color::{Rgb, Rgba};
+pub use compile::{CompileError, CompiledWidget};
 pub use draw::{DisplayList, DrawOp, PxRect, Values};
+pub use expr::{BinOp, Expr, Func, MAX_DEPTH, MAX_NODES, ParseError, parse as parse_formula};
 pub use source::{Source, TimingValue};
 pub use widget::{
     Align, Computed, Element, ElementKind, Format, FormatStyle, GraphLine, Orientation, Size,
