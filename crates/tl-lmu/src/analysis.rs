@@ -4,13 +4,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use core::mem::{offset_of, size_of};
 use tl_analysis::{
-    Channel, ChannelSource, Columns, CommonChannel, GameDecoder, Preloader, Recording, Run,
-    check_game, page_id,
+    Channel, ChannelSource, Columns, CommonChannel, GameDecoder, Recording, Run, open_checked,
+    page_id, scan_pages,
 };
-use tl_format::{ChunkKind, Reader};
 
 use crate::channels::telemetry_channels;
 use crate::laps::{ScoringSample, TelemSample, split_laps};
@@ -89,10 +88,8 @@ fn read_i32(frame: &[u8], offset: usize) -> i32 {
 }
 
 fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
-    let mut r =
-        Reader::open_path(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let mut r = open_checked(path, GAME_ID, LAYOUT)?;
     let header = r.header().clone();
-    check_game(&header, GAME_ID, LAYOUT)?;
     let telem_id = page_id(&header, TELEMETRY_PAGE, size_of::<Telemetry>())?;
     let scoring_id = page_id(&header, SCORING_PAGE, size_of::<ScoringFrame>())?;
 
@@ -107,20 +104,20 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
     let player_dist_o = size_of::<Scoring>() + offset_of!(VehicleScoring, lap_dist);
     let track_len_o = offset_of!(Scoring, lap_dist);
 
-    let scan = r.scan()?;
-    let mut preloader = Preloader::new(&channels, preload, telem_id, &scan.chunks);
     let mut telem = Vec::new();
     let mut positions = Vec::new();
     let mut scoring = Vec::new();
-    let mut events = Vec::new();
-    for c in &scan.chunks {
-        match c.header.kind {
-            ChunkKind::Frames if c.header.page == telem_id => {
-                let frames = r.read_frames(c)?;
+    let scanned = scan_pages(
+        &mut r,
+        &channels,
+        preload,
+        telem_id,
+        &[scoring_id],
+        |page, header, frames| {
+            if page == telem_id {
                 for (ts, f) in frames.iter() {
-                    let t = header.seconds(ts);
                     telem.push(TelemSample {
-                        t,
+                        t: header.seconds(ts),
                         et: read_f64(f, et_o),
                         lap: read_i32(f, lap_o),
                         lap_start_et: read_f64(f, start_o),
@@ -130,10 +127,7 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
                         read_f64(f, pos_o + offset_of!(Vec3, z)),
                     ));
                 }
-                preloader.add(&channels, &header, c, &frames);
-            }
-            ChunkKind::Frames if c.header.page == scoring_id => {
-                let frames = r.read_frames(c)?;
+            } else if page == scoring_id {
                 for (ts, f) in frames.iter() {
                     scoring.push(ScoringSample {
                         t: header.seconds(ts),
@@ -142,12 +136,10 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
                     });
                 }
             }
-            ChunkKind::Events => events.extend(r.read_events(c)?),
-            _ => {}
-        }
-    }
+        },
+    )?;
 
-    let (frame_t, chunks, preloaded) = preloader.finish();
+    let frame_t = scanned.frame_t;
     let runs = split_laps(&telem, &scoring)
         .into_iter()
         .enumerate()
@@ -174,11 +166,11 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
         frame_t,
         positions,
         runs,
-        events,
-        damaged_tail: scan.damaged_tail,
-        source: ChannelSource::new(path.to_path_buf(), telem_id, chunks),
+        events: scanned.events,
+        damaged_tail: scanned.damaged_tail,
+        source: ChannelSource::new(path.to_path_buf(), telem_id, scanned.chunks),
     };
-    Ok((rec, preloaded))
+    Ok((rec, scanned.preloaded))
 }
 
 #[cfg(test)]

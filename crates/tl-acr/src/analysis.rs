@@ -7,10 +7,9 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use tl_analysis::series::{interpolate, running_max};
 use tl_analysis::{
-    Channel, ChannelSource, Columns, CommonChannel, GameDecoder, Preloader, Recording, Run,
-    TrimPlan, check_game, page_id,
+    Channel, ChannelSource, Columns, CommonChannel, GameDecoder, Recording, Run, TrimPlan,
+    open_checked, page_id, scan_pages,
 };
-use tl_format::{ChunkKind, Reader};
 
 use crate::runs::{GfxSample, parse_clock_units, split_runs};
 use crate::{GAME_ID, Graphics, LAYOUT, Page, page_channels, utf16_units};
@@ -119,19 +118,14 @@ fn map_position(x: f32, z: f32) -> [f32; 2] {
 }
 
 fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
-    let mut r =
-        Reader::open_path(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let mut r = open_checked(path, GAME_ID, LAYOUT)?;
     let header = r.header().clone();
-    check_game(&header, GAME_ID, LAYOUT)?;
     let phys_id = page_id(&header, Page::Physics.name(), Page::Physics.size())?;
     let gfx_id = page_id(&header, Page::Graphics.name(), Page::Graphics.size())?;
 
     let channels = page_channels(Page::Physics);
-    let scan = r.scan()?;
-    let mut preloader = Preloader::new(&channels, preload, phys_id, &scan.chunks);
     let mut gfx = Vec::new();
     let mut positions = Vec::new();
-    let mut events = Vec::new();
 
     let gfx_channels = page_channels(Page::Graphics);
     let gfx_ch = |name: &str| {
@@ -149,29 +143,28 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
     let clock = core::mem::offset_of!(Graphics, current_time);
     let clock_len = size_of::<[u16; 15]>();
 
-    for c in &scan.chunks {
-        match c.header.kind {
-            ChunkKind::Frames if c.header.page == phys_id => {
-                let frames = r.read_frames(c)?;
-                preloader.add(&channels, &header, c, &frames);
+    let scanned = scan_pages(
+        &mut r,
+        &channels,
+        preload,
+        phys_id,
+        &[gfx_id],
+        |page, header, frames| {
+            if page != gfx_id {
+                return;
             }
-            ChunkKind::Frames if c.header.page == gfx_id => {
-                let frames = r.read_frames(c)?;
-                for (ts, f) in frames.iter() {
-                    gfx.push(GfxSample {
-                        t: header.seconds(ts),
-                        clock: parse_clock_units(utf16_units(&f[clock..clock + clock_len])),
-                        dist: dist_ch.value(f),
-                    });
-                    positions.push(map_position(x_ch.value(f), z_ch.value(f)));
-                }
+            for (ts, f) in frames.iter() {
+                gfx.push(GfxSample {
+                    t: header.seconds(ts),
+                    clock: parse_clock_units(utf16_units(&f[clock..clock + clock_len])),
+                    dist: dist_ch.value(f),
+                });
+                positions.push(map_position(x_ch.value(f), z_ch.value(f)));
             }
-            ChunkKind::Events => events.extend(r.read_events(c)?),
-            _ => {}
-        }
-    }
+        },
+    )?;
 
-    let (frame_t, phys_chunks, preloaded) = preloader.finish();
+    let frame_t = scanned.frame_t;
     let pos_t: Vec<f64> = gfx.iter().map(|g| g.t).collect();
     let gfx_dist: Vec<f32> = gfx.iter().map(|g| g.dist).collect();
     let distance = interpolate(&pos_t, &gfx_dist, &frame_t, MAX_INTERP_GAP_S);
@@ -185,11 +178,11 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
         pos_t,
         positions,
         runs,
-        events,
-        damaged_tail: scan.damaged_tail,
-        source: ChannelSource::new(path.to_path_buf(), phys_id, phys_chunks),
+        events: scanned.events,
+        damaged_tail: scanned.damaged_tail,
+        source: ChannelSource::new(path.to_path_buf(), phys_id, scanned.chunks),
     };
-    Ok((rec, preloaded))
+    Ok((rec, scanned.preloaded))
 }
 
 /// Runs split from the graphics samples, with their channel-page frames
