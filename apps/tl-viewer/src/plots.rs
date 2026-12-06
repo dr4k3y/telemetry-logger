@@ -432,6 +432,11 @@ fn full_x_range(runs: &[Shown<'_>], axis: XAxis) -> Option<(f64, f64)> {
 /// Width of the y axis title at the left edge of a plot; the drag handle
 /// starts right of it.
 const TITLE_WIDTH: f32 = 20.0;
+/// Grip of the drag handle: distance of its first column of dots from the
+/// left of the strip, distance between dots, number of rows.
+const GRIP_X: f32 = 4.0;
+const GRIP_STEP: f32 = 4.5;
+const GRIP_ROWS: usize = 4;
 /// Pointer this close (points) to the top or bottom of the plot list
 /// scrolls it while a plot is dragged.
 const DRAG_SCROLL_EDGE: f32 = 40.0;
@@ -449,7 +454,8 @@ fn handle_rect(left: f32, frame: egui::Rect) -> egui::Rect {
     )
 }
 
-/// The handle of the plot of channel `name`: a shaded strip with a grip,
+/// The handle of the plot of channel `name`: a strip with a grip (shaded
+/// while hovered or dragged),
 /// dragged with the left button to move the plot. It lies over the y axis,
 /// which does not zoom (see [`linked_plot`]).
 fn plot_handle(ui: &mut egui::Ui, rect: egui::Rect, name: &str, dragging: bool) -> egui::Response {
@@ -460,20 +466,22 @@ fn plot_handle(ui: &mut egui::Ui, rect: egui::Rect, name: &str, dragging: bool) 
     // Tests find the handle here (it has no fixed place on the screen).
     #[cfg(test)]
     ui.data_mut(|d| d.insert_temp(handle_id(name), rect));
-    let alpha = if dragging {
-        40
-    } else if resp.hovered() {
-        24
-    } else {
-        10
-    };
+    let active = dragging || resp.hovered();
     let painter = ui.painter();
-    painter.rect_filled(rect, 3.0, Color32::from_white_alpha(alpha));
-    // Grip: two columns of three dots at the top of the strip.
-    let grip = Color32::from_gray(if dragging || resp.hovered() { 200 } else { 130 });
-    for col in [-2.5, 2.5] {
-        for row in 0..3 {
-            let at = egui::pos2(rect.center().x + col, rect.top() + 8.0 + 5.0 * row as f32);
+    // The strip is shaded only while it is used, so it does not cover the
+    // axis numbers.
+    if active {
+        let alpha = if dragging { 30 } else { 18 };
+        painter.rect_filled(rect, 3.0, Color32::from_white_alpha(alpha));
+    }
+    // Grip: two columns of dots next to the title, centred in height. The
+    // axis numbers are right-aligned at the frame, so they stay clear of it.
+    let grip = Color32::from_gray(if active { 210 } else { 120 });
+    let rows = (GRIP_ROWS as f32 - 1.0) / 2.0;
+    for col in [GRIP_X, GRIP_X + GRIP_STEP] {
+        for row in 0..GRIP_ROWS {
+            let dy = (row as f32 - rows) * GRIP_STEP;
+            let at = egui::pos2(rect.left() + col, rect.center().y + dy);
             painter.circle_filled(at, 1.3, grip);
         }
     }
