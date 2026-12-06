@@ -222,6 +222,56 @@ Built-in templates as TOML strings in `tl-widgets` (Speed + gear, Pedals bars + 
 - After every task: `cargo fmt --all`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` (architecture test covers the new crate); `git branch --show-current` is `overlay-creator` before each commit.
 - End-to-end (user): in the editor create a widget with a value, a bar, a graph and shift lights, plus a computed channel `throttle - brake` shown as a bar and `speed / 3.6` as a value; save, enable; run ACR (and LMU) in borderless: live values while driving, hidden in menus; a formula with a missing channel shows "–"; "Position all on screen…" drags every widget; the Settings thumbnail shows the same positions; an old `config.toml` with only `[overlays.delta]` still works; `tl-overlay` CPU stays low with widgets disabled (no pages read).
 
+## Follow-up: steering wheel element (T62–T65)
+
+### Context
+The user wants a steering wheel that turns with the telemetry, as a new element kind in custom widgets. The wheel turns by `steering × lock / 2` (steering is -1..1 in both games, lock = lock-to-lock degrees of the car).
+
+Where the lock comes from (researched):
+- **LMU:** published live in telemetry, `visual_steering_wheel_range` (f32, degrees, `crates/tl-lmu/src/layout.rs`, offset 660; also `physical_steering_wheel_range`). Not exposed as a channel yet. Works for every car automatically.
+- **ACR:** not in shared memory (`Static` has no steering field). Car data is in encrypted UE5 `.pak/.ucas`; the setup save (`%LOCALAPPDATA%\acr\Saved\SaveGames\CarSetupsDataSaveSlot.sav`) has no lock; no public per-car list exists. **Decision (user): a per-car table in settings** `car_model → degrees` (ACR `Static.car_model`, the same string recordings store as `meta::CAR`), with the element's own default (540°) for unknown cars.
+- Look (user): rim + spokes only (no angle text, no colour thresholds).
+
+Precedence of the lock: game telemetry (if > 0) → per-car table → element's `lock_deg`.
+
+### Tasks
+
+| ID | Title | Agent | Wave | Files |
+|---|---|---|---|---|
+| T62 | `CommonChannel::SteeringLock`, LMU channel, ACR steering range check | sonnet · medium | 1 | `tl-analysis/common.rs`, `tl-lmu/{channels,analysis}.rs`, `tl-acr/{analysis,layout}.rs`, `tl-widgets/sample.rs` |
+| T63 | Car name from `LiveSource`, per-car lock table, fallback in `LiveValues`, overlay wiring | sonnet · high | 2 | `tl-live/{source,values}.rs`, `tl-acr/live.rs`, `tl-settings/overlay_config.rs`, `tl-overlay/app.rs` |
+| T64 | `ElementKind::SteeringWheel`: model, builder, editor, template | sonnet · high | 2 | `tl-widgets/{widget,build,templates}.rs`, `tl-viewer/overlay_editor/{model,properties,computed}.rs` |
+| T65 | "Steering lock per car" table in the Overlays tab + docs | sonnet · medium | 3 | `tl-viewer/overlays_tab.rs`, `settings.rs`, `docs/overlay-widgets.md`, `docs/architecture.md` |
+
+#### T62
+1. `CommonChannel::SteeringLock` ("steering_lock", "Steering lock", unit "°", doc: lock-to-lock wheel rotation in degrees); add to `ALL`.
+2. LMU: channel `steering_wheel_range` from `visual_steering_wheel_range` (f32, "°") in `channels.rs`; `common_channel(SteeringLock) => "steering_wheel_range"`. ACR: `None`.
+3. Adjust the "every common channel resolves" tests to allow `SteeringLock` missing in ACR.
+4. `SampleValues`: `SteeringLock` → constant 540.
+5. ACR `steer_angle`: layout comment says "Radians", the common mapping assumes -1..1. Check the max |steer_angle| in a real ACR recording (`tl-dev` or a quick test over a `.tlr` in the user's output folder); fix the layout doc comment, or add a scale if it really is radians. Report the finding.
+
+#### T63
+1. `LiveSource::car(&mut self) -> Option<String>` (default `None`), called with `track()` on session change. ACR: `wstr(&statics.car_model)`. LMU: `vehicle_name` (not needed for the lock, but keeps it game-neutral).
+2. Settings: `OverlaysSection.steering_locks: Vec<SteeringLock { game: String, car: String, degrees: f32 }>` (`[[overlays.steering_locks]]`), `clamped` 90..=1440, lookup `steering_lock(game, car) -> Option<f32>`. Old files load unchanged.
+3. `LiveValues::set_fallback(CommonChannel, Option<f32>)`: used when the common channel is unmapped, missing, or ≤ 0. Graph history and formulas see the same value.
+4. Overlay `app.rs`: on session change/reload, look up the table with `(game_id, car)` and set the `SteeringLock` fallback; clear it on detach.
+**Tests:** table lookup + TOML round trip; `LiveValues` fallback vs telemetry precedence with the fake source.
+
+#### T64
+1. `ElementKind::SteeringWheel { source (default common steering), lock_source: Option<Source> (default common steering_lock, `opt_source`), lock_deg: f32 = 540, color: Rgb = white, marker: Rgb = red-orange, rim_width: f32 = 4 }`; add to `Widget::sources()`.
+2. Builder in `build.rs`: angle = `clamp(steer, -1, 1) × lock / 2` where lock = `lock_source` value if > 0 else `lock_deg`; quantise angle to 0.5° (equal lists → no redraw). Draw with existing ops only, rotated about the rect centre (diameter = min(w, h) − rim_width): rim as closed `Polyline` (48 segments), 3 spokes (left, right, bottom) as `Polyline`s, hub `Circle`, top-centre marker as a short thick `Polyline` in `marker`. Missing steering → wheel at 0°. No new `DrawOp`, so both executors need no change.
+3. Editor: palette entry "Steering wheel" (default 100×100), properties (steering source, lock source, default lock °, colours, rim width), `computed.rs` rename handling for both sources.
+4. Template "Steering wheel" in `templates.rs` (wheel + small throttle/brake bars).
+**Tests:** angle for steer 0 / 1 / -0.5 with lock 540 and 900 (marker position); lock source missing → `lock_deg`; tiny steering change below 0.5° → equal display list; TOML round trip.
+
+#### T65
+1. Overlays tab, collapsing "Steering lock per car": rows (game combo, car text, degrees drag 90–1440, delete), "Add". Car names suggested from the recordings' `meta::CAR` if the viewer already has them indexed; otherwise free text. Saved through `Config::edit`; overlay reloads.
+2. Docs: `docs/overlay-widgets.md` (element table row, `steering_lock` common channel: LMU from telemetry, ACR from the table; precedence), `docs/architecture.md` (`LiveSource::car`), plan Results rows.
+
+### Verification
+- After each task: `cargo fmt --all`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`; `git branch --show-current` = `overlay-creator` before commit.
+- Manual (user): editor shows the wheel turning with sample values; LMU: wheel reaches full lock exactly when the in-game wheel does, for two cars with different locks; ACR: add the car to the table, the wheel matches the in-game wheel at full lock; unknown ACR car uses 540°.
+
 ## Results
 
 Filled in by the reviewer after each task.
@@ -244,3 +294,7 @@ Filled in by the reviewer after each task.
 | T59 | 1d12759 | Templates, import and export |
 | T60 | 9f7c6bf | Timing values as sources |
 | T61 | docs | Docs: `architecture.md`, `overlay-widgets.md`, README |
+| T62 | | |
+| T63 | | |
+| T64 | | |
+| T65 | | |
