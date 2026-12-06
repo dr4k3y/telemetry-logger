@@ -18,7 +18,6 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
 use tl_analysis::{Channel, ChannelSource};
-use tl_settings::Config;
 use tl_widgets::eval::{
     History, computed_value, eval_in_order, graph_histories, history_of, history_time,
 };
@@ -305,9 +304,7 @@ struct Opened {
 
 /// Opens `path` and decodes the channels `leaves` need in the same pass.
 fn open_for_preview(path: &Path, leaves: &[Source]) -> Result<Opened, String> {
-    let id = tl_analysis::read_game(path).map_err(|e| format!("{e:#}"))?;
-    let game =
-        tl_games::get(&id).ok_or_else(|| format!("recordings of game '{id}' are not supported"))?;
+    let game = tl_games::game_of(path).map_err(|e| format!("{e:#}"))?;
     let mut preload: Vec<String> = Vec::new();
     for s in leaves {
         if let Some(n) = s.channel_name(game.id, &|c| game.decoder.common_channel(c))
@@ -629,7 +626,7 @@ impl Preview {
             .last_dir
             .clone()
             .filter(|d| d.is_dir())
-            .or_else(|| recordings_dir(settings_path));
+            .or_else(|| crate::files::existing_configured_dir(settings_path));
         let mut dialog = rfd::FileDialog::new()
             .set_title("Preview recording")
             .add_filter("Telemetry recording", &["tlr"]);
@@ -771,12 +768,6 @@ impl Preview {
             }
         }
     }
-}
-
-/// The recordings folder from the settings file at `path`, when it exists.
-fn recordings_dir(path: &Path) -> Option<PathBuf> {
-    let dir = Config::load(path).ok()?.output.dir;
-    dir.is_dir().then_some(dir)
 }
 
 #[cfg(test)]

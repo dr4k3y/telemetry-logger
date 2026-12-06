@@ -19,7 +19,7 @@ pub fn root_and_game(dir: &Path) -> (PathBuf, Option<&'static str>) {
     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
     let game = tl_games::GAMES.iter().find(|g| {
         name.as_deref()
-            .is_some_and(|n| n.eq_ignore_ascii_case(g.id))
+            .is_some_and(|n| n.eq_ignore_ascii_case(&tl_capture::output::game_folder(g.id)))
     });
     match (game, dir.parent()) {
         (Some(g), Some(parent)) if !parent.as_os_str().is_empty() => {
@@ -36,15 +36,34 @@ pub fn matches_game(f: &FileEntry, game: Option<&str>) -> bool {
 
 /// Recordings folder configured in the logger (falls back to its default).
 pub fn logger_output_dir() -> PathBuf {
-    tl_settings::Config::load(&tl_settings::Config::default_path())
-        .unwrap_or_default()
-        .output
-        .dir
+    configured_dir(&tl_settings::Config::default_path())
+        .unwrap_or_else(|| tl_settings::Config::default().output.dir)
+}
+
+/// The folder typed in a settings field, or `saved` when the field is empty.
+pub fn typed_or_saved_dir(typed: &str, saved: &Path) -> PathBuf {
+    let typed = PathBuf::from(typed.trim());
+    if typed.as_os_str().is_empty() {
+        saved.to_path_buf()
+    } else {
+        typed
+    }
+}
+
+/// The recordings folder from the settings file at `path`, when the file
+/// loads and the folder exists.
+pub fn existing_configured_dir(path: &Path) -> Option<PathBuf> {
+    configured_dir(path).filter(|d| d.is_dir())
+}
+
+/// The recordings folder from the settings file at `path`, when it loads.
+fn configured_dir(path: &Path) -> Option<PathBuf> {
+    tl_settings::Config::load(path).ok().map(|c| c.output.dir)
 }
 
 /// `.tlr` files in the game subfolders of `dir` (`ACR`, `LMU`), newest first.
 pub fn list(dir: &Path) -> Vec<FileEntry> {
-    let mut found: Vec<(SystemTime, PathBuf, u64)> = tl_games::find_recordings(dir)
+    let mut found: Vec<(SystemTime, PathBuf, u64)> = tl_games::find_recordings(dir, true)
         .into_iter()
         .map(|(path, meta)| {
             let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);

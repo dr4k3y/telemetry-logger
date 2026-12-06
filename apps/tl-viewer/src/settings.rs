@@ -278,12 +278,7 @@ impl SettingsWindow {
 
     /// Folder with the recordings (as typed, or the saved one).
     fn recordings_dir(&self) -> PathBuf {
-        let typed = PathBuf::from(self.dir_text.trim());
-        if typed.as_os_str().is_empty() {
-            self.draft.output.dir.clone()
-        } else {
-            typed
-        }
+        crate::files::typed_or_saved_dir(&self.dir_text, &self.draft.output.dir)
     }
 
     /// Ask a running overlay to do something (`event`), or start one for it
@@ -397,7 +392,8 @@ impl SettingsWindow {
             ui.colored_label(
                 Color32::LIGHT_YELLOW,
                 format!(
-                    "Removes unfinished ACR runs from every recording in the {} subfolders of {}, and deletes recordings without a finished run or complete lap. This cannot be undone.",
+                    "Removes unfinished ACR runs from every recording in {}the {} subfolders of {}, and deletes recordings without a finished run or complete lap. This cannot be undone.",
+                    if self.draft.output.per_game_subfolders { "" } else { "that folder and " },
                     game_folder_names(),
                     dir.display()
                 ),
@@ -406,7 +402,12 @@ impl SettingsWindow {
                 if ui.button(RichText::new("Trim").strong()).clicked() {
                     self.confirm_trim = false;
                     let level = self.draft.capture.zstd_level;
-                    self.trimmer = Some(Trimmer::start(ui.ctx(), &dir, level));
+                    self.trimmer = Some(Trimmer::start(
+                        ui.ctx(),
+                        &dir,
+                        !self.draft.output.per_game_subfolders,
+                        level,
+                    ));
                 }
                 if ui.button("Cancel").clicked() {
                     self.confirm_trim = false;
