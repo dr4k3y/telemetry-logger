@@ -1,11 +1,9 @@
 //! Small pieces shared by the viewer's windows.
 
-use eframe::egui::{self, Color32};
+use eframe::egui;
 
-/// Colour of an error line.
-pub(crate) const ERROR: Color32 = Color32::from_rgb(0xff, 0x70, 0x70);
-/// Colour of a result line.
-pub(crate) const OK: Color32 = Color32::LIGHT_GREEN;
+/// Colours of an error line and a result line.
+pub(crate) use crate::theme::{ERROR, OK};
 
 /// One row of a two-column form grid: the label, the control, `end_row`.
 pub(crate) fn row<R>(

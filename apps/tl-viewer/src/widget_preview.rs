@@ -66,26 +66,34 @@ pub fn paint_list(painter: &egui::Painter, origin: Pos2, scale: f32, list: &Disp
     }
 }
 
-/// Loads the Segoe UI fonts as the families `"segoe"` and `"segoe-bold"`.
-/// Does nothing when either file is missing. The default fonts stay in place.
+/// Loads the Segoe UI fonts as the families `"segoe"` and `"segoe-bold"`,
+/// and puts regular Segoe UI first in the proportional family, so the whole
+/// viewer uses it. Does nothing when either file is missing. The default
+/// fonts stay in place as the fallback for glyphs Segoe UI lacks.
 /// Call once at start-up, never per frame.
 pub fn install_segoe_fonts(ctx: &egui::Context) {
     let (Ok(regular), Ok(bold)) = (std::fs::read(SEGOE_FILE), std::fs::read(SEGOE_BOLD_FILE))
     else {
         return;
     };
-    ctx.add_font(segoe_insert(SEGOE, regular));
-    ctx.add_font(segoe_insert(SEGOE_BOLD, bold));
+    let regular_families = [FontFamily::Proportional, FontFamily::Name(SEGOE.into())];
+    ctx.add_font(segoe_insert(SEGOE, regular, &regular_families));
+    let bold_families = [FontFamily::Name(SEGOE_BOLD.into())];
+    ctx.add_font(segoe_insert(SEGOE_BOLD, bold, &bold_families));
 }
 
-fn segoe_insert(name: &str, bytes: Vec<u8>) -> egui::FontInsert {
+/// The font `name`, placed first in each of `families`.
+fn segoe_insert(name: &str, bytes: Vec<u8>, families: &[FontFamily]) -> egui::FontInsert {
     egui::FontInsert::new(
         name,
         egui::FontData::from_owned(bytes),
-        vec![egui::InsertFontFamily {
-            family: FontFamily::Name(name.into()),
-            priority: egui::FontPriority::Highest,
-        }],
+        families
+            .iter()
+            .map(|family| egui::InsertFontFamily {
+                family: family.clone(),
+                priority: egui::FontPriority::Highest,
+            })
+            .collect(),
     )
 }
 
@@ -189,5 +197,28 @@ mod tests {
             FontFamily::Name(SEGOE_BOLD.into())
         );
         assert_eq!(text_family(true, true, false), FontFamily::Proportional);
+    }
+
+    #[test]
+    fn segoe_leads_the_proportional_family_when_installed() {
+        if !(std::path::Path::new(SEGOE_FILE).exists()
+            && std::path::Path::new(SEGOE_BOLD_FILE).exists())
+        {
+            return; // No Segoe UI here: the default fonts stay.
+        }
+        let ctx = egui::Context::default();
+        install_segoe_fonts(&ctx);
+        let input = crate::tests::util::raw_input(Vec2::new(100.0, 100.0), 0.0, Vec::new());
+        crate::tests::util::run_frame(&ctx, input, |_| ());
+        let families = ctx.fonts(|f| f.definitions().families.clone());
+        let proportional = &families[&FontFamily::Proportional];
+        assert_eq!(proportional[0], SEGOE);
+        // The default fonts follow, for glyphs Segoe UI lacks.
+        assert!(proportional.len() > 1);
+        assert_eq!(families[&FontFamily::Name(SEGOE.into())][0], SEGOE);
+        assert_eq!(
+            families[&FontFamily::Name(SEGOE_BOLD.into())][0],
+            SEGOE_BOLD
+        );
     }
 }

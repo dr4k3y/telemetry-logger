@@ -17,6 +17,7 @@ mod plots;
 mod recordings_panel;
 mod settings;
 mod summaries;
+mod theme;
 mod trim;
 mod ui_common;
 mod update;
@@ -72,6 +73,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             widget_preview::install_segoe_fonts(&cc.egui_ctx);
+            theme::apply(&cc.egui_ctx);
             Ok(Box::new(Viewer::new(cc, paths)))
         }),
     )

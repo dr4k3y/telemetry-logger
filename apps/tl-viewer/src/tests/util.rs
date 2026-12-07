@@ -81,15 +81,22 @@ pub(crate) fn run_frame(
     out
 }
 
-/// Runs `f` once in a headless 800×600 frame.
-pub(crate) fn run_headless(f: impl FnMut(&mut egui::Ui)) {
+/// A context with the viewer's theme, as the app has it.
+pub(crate) fn themed_context() -> egui::Context {
     let ctx = egui::Context::default();
+    crate::theme::apply(&ctx);
+    ctx
+}
+
+/// Runs `f` once in a headless 800×600 frame with the viewer's theme.
+pub(crate) fn run_headless(f: impl FnMut(&mut egui::Ui)) {
+    let ctx = themed_context();
     run_frame(&ctx, raw_input(Vec2::new(800.0, 600.0), 0.0, Vec::new()), f);
 }
 
-/// Draws a few frames of the whole viewer without a window.
+/// Draws a few frames of the whole viewer without a window, with its theme.
 pub(crate) fn draw(viewer: &mut Viewer) {
-    let ctx = egui::Context::default();
+    let ctx = themed_context();
     for i in 0..3 {
         let input = raw_input(Vec2::new(1400.0, 900.0), f64::from(i) / 60.0, Vec::new());
         run_frame(&ctx, input, |ui| viewer.draw(ui));
