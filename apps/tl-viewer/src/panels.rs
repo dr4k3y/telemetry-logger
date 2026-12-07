@@ -58,7 +58,7 @@ impl Viewer {
             ui.separator();
             ui.checkbox(&mut self.settings.show_map, "Map");
             ui.separator();
-            if let Some((p, _)) = self.loading.first() {
+            if let Some((p, ..)) = self.loading.first() {
                 ui.spinner();
                 ui.label(format!("Loading {}", file_name(p)));
             } else if let [o] = self.opens.as_slice() {
