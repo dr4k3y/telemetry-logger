@@ -61,19 +61,25 @@ const UNFINISHED: Color32 = widget_preview::colour32(palette::UNFINISHED);
 /// Name colour of the fastest finished run of all open recordings.
 const FASTEST: Color32 = widget_preview::colour32(palette::FASTEST);
 
+/// Title of the main window.
+const TITLE: &str = "Telemetry viewer";
+
 fn main() -> eframe::Result {
     use tl_settings::applog::{AppLog, log_panics};
     log_panics(AppLog::path_for("viewer"));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Telemetry viewer")
+            .with_title(TITLE)
+            // Our own title bar in the theme (`title_bar`), as the overlay
+            // editor has.
+            .with_decorations(false)
             .with_inner_size([1400.0, 900.0]),
         ..Default::default()
     };
     // The first file is opened, the others are added for comparison.
     let paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     eframe::run_native(
-        "Telemetry viewer",
+        TITLE,
         options,
         Box::new(move |cc| {
             widget_preview::install_segoe_fonts(&cc.egui_ctx);
@@ -463,7 +469,12 @@ impl Viewer {
 
 impl eframe::App for Viewer {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.draw(ui);
+        // The window has no Windows frame: our title bar, the content inset
+        // by the resize band, then resizing at the edges.
+        let (window, mut content) = title_bar::content_ui(ui);
+        title_bar::show(&mut content, "viewer_title", TITLE);
+        self.draw(&mut content);
+        title_bar::edges(ui, window);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

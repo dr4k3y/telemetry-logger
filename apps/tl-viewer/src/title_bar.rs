@@ -1,5 +1,6 @@
-//! A title bar in the theme for a viewer window without the Windows frame
-//! (the overlay editor): the title, drag to move, double click to maximise,
+//! A title bar in the theme for the viewer's windows without the Windows
+//! frame (the main window and the overlay editor): the title, drag to move,
+//! double click to maximise,
 //! the minimise, maximise and close buttons, and resizing at the edges.
 //!
 //! Without the frame, Windows still draws the window shadow.
