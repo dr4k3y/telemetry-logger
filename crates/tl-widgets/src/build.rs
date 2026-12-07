@@ -197,47 +197,16 @@ fn element(ops: &mut Vec<DrawOp>, e: &Element, v: &dyn Values, unit: f32, phase:
             grid,
             ..
         } => graph(ops, r, v, sources, (*min, *max), *grid, unit),
-        ElementKind::ShiftLights {
-            source,
-            max_source,
-            count,
-            first_pct,
-            last_pct,
-            flash_pct,
-            colors,
-            off,
-        } => {
-            let pct = percent(v, source, max_source.as_ref());
-            let lights = Lights {
-                count: usize::from(*count),
-                first_pct: *first_pct,
-                last_pct: *last_pct,
-                flash_pct: *flash_pct,
-                colors,
-                off: *off,
-            };
-            shift_lights(ops, r, pct, &lights, phase);
+        ElementKind::ShiftLights { .. } => {
+            if let Some((lights, source, max_source)) = Lights::of(&e.kind) {
+                let pct = percent(v, source, max_source);
+                shift_lights(ops, r, pct, &lights, phase);
+            }
         }
-        ElementKind::SteeringWheel {
-            source,
-            lock_source,
-            lock_deg,
-            color,
-            marker,
-            rim_width,
-        } => {
-            let lock = lock_source
-                .as_ref()
-                .and_then(|s| v.get(s))
-                .filter(|l| l.is_finite() && *l > 0.0)
-                .unwrap_or(*lock_deg);
-            let wheel = Wheel {
-                angle: wheel_angle(v.get(source), lock),
-                rim_width: finite_or_zero(*rim_width * unit).max(0.0),
-                color: *color,
-                marker: *marker,
-            };
-            steering_wheel(ops, r, &wheel);
+        ElementKind::SteeringWheel { .. } => {
+            if let Some(wheel) = Wheel::of(&e.kind, v, unit) {
+                steering_wheel(ops, r, &wheel);
+            }
         }
     }
 }
@@ -315,18 +284,7 @@ fn graph(
     unit: f32,
 ) {
     if grid {
-        let thick = unit.round().max(1.0);
-        for f in GRID_AT {
-            ops.push(DrawOp::Rect {
-                r: PxRect {
-                    y: (r.y + r.h * f).round(),
-                    h: thick,
-                    ..r
-                },
-                color: GRID,
-                radius: 0.0,
-            });
-        }
+        grid_lines(ops, r, unit);
     }
     for line in lines {
         let samples = v.history(&line.source);
@@ -355,48 +313,10 @@ fn graph(
             points.clear();
         };
         if samples.len() > 2 * columns {
-            let column = |i: usize| ((step * i as f32) as usize).min(columns - 1);
-            let mut i = 0;
-            while i < samples.len() {
-                let Some(first) = fraction(samples[i], range) else {
-                    flush(&mut points);
-                    i += 1;
-                    continue;
-                };
-                // The valid samples of one column from `i` on.
-                let col = column(i);
-                let (mut lo, mut hi) = ((first, i), (first, i));
-                let mut j = i + 1;
-                while j < samples.len() && column(j) == col {
-                    let Some(f) = fraction(samples[j], range) else {
-                        break;
-                    };
-                    if f < lo.0 {
-                        lo = (f, j);
-                    }
-                    if f > hi.0 {
-                        hi = (f, j);
-                    }
-                    j += 1;
-                }
-                // Lowest and highest, plus the ends of the unbroken part.
-                let mut keep = [lo.1, hi.1, usize::MAX, usize::MAX];
-                if points.is_empty() {
-                    keep[2] = i;
-                }
-                if j == samples.len() || fraction(samples[j], range).is_none() {
-                    keep[3] = j - 1;
-                }
-                keep.sort_unstable();
-                let mut prev = usize::MAX;
-                for k in keep {
-                    if k != usize::MAX && k != prev {
-                        points.extend(point(k));
-                        prev = k;
-                    }
-                }
-                i = j;
-            }
+            decimated_points(samples, range, step, columns, |kept| match kept {
+                Some(k) => points.extend(point(k)),
+                None => flush(&mut points),
+            });
         } else {
             for i in 0..samples.len() {
                 match point(i) {
@@ -410,6 +330,80 @@ fn graph(
     }
 }
 
+/// The horizontal grid lines of a graph.
+fn grid_lines(ops: &mut Vec<DrawOp>, r: PxRect, unit: f32) {
+    let thick = unit.round().max(1.0);
+    for f in GRID_AT {
+        ops.push(DrawOp::Rect {
+            r: PxRect {
+                y: (r.y + r.h * f).round(),
+                h: thick,
+                ..r
+            },
+            color: GRID,
+            radius: 0.0,
+        });
+    }
+}
+
+/// Reduces a long history to the lowest and highest sample of each pixel
+/// column, plus the ends of every unbroken part. Calls `visit(Some(index))`
+/// for each kept sample in time order and `visit(None)` at each break.
+fn decimated_points(
+    samples: &[f32],
+    range: (f32, f32),
+    step: f32,
+    columns: usize,
+    mut visit: impl FnMut(Option<usize>),
+) {
+    let column = |i: usize| ((step * i as f32) as usize).min(columns - 1);
+    // True at the start of an unbroken part.
+    let mut fresh = true;
+    let mut i = 0;
+    while i < samples.len() {
+        let Some(first) = fraction(samples[i], range) else {
+            visit(None);
+            fresh = true;
+            i += 1;
+            continue;
+        };
+        // The valid samples of one column from `i` on.
+        let col = column(i);
+        let (mut lo, mut hi) = ((first, i), (first, i));
+        let mut j = i + 1;
+        while j < samples.len() && column(j) == col {
+            let Some(f) = fraction(samples[j], range) else {
+                break;
+            };
+            if f < lo.0 {
+                lo = (f, j);
+            }
+            if f > hi.0 {
+                hi = (f, j);
+            }
+            j += 1;
+        }
+        // Lowest and highest, plus the ends of the unbroken part.
+        let mut keep = [lo.1, hi.1, usize::MAX, usize::MAX];
+        if fresh {
+            keep[2] = i;
+        }
+        if j == samples.len() || fraction(samples[j], range).is_none() {
+            keep[3] = j - 1;
+        }
+        keep.sort_unstable();
+        let mut prev = usize::MAX;
+        for k in keep {
+            if k != usize::MAX && k != prev {
+                visit(Some(k));
+                prev = k;
+            }
+        }
+        fresh = false;
+        i = j;
+    }
+}
+
 /// Settings of a row of shift lights.
 struct Lights<'a> {
     count: usize,
@@ -418,6 +412,34 @@ struct Lights<'a> {
     flash_pct: f32,
     colors: &'a [Rgb],
     off: Rgb,
+}
+
+impl<'a> Lights<'a> {
+    /// The settings of a shift lights element, with its sources.
+    fn of(kind: &'a ElementKind) -> Option<(Self, &'a Source, Option<&'a Source>)> {
+        let ElementKind::ShiftLights {
+            source,
+            max_source,
+            count,
+            first_pct,
+            last_pct,
+            flash_pct,
+            colors,
+            off,
+        } = kind
+        else {
+            return None;
+        };
+        let lights = Lights {
+            count: usize::from(*count),
+            first_pct: *first_pct,
+            last_pct: *last_pct,
+            flash_pct: *flash_pct,
+            colors,
+            off: *off,
+        };
+        Some((lights, source, max_source.as_ref()))
+    }
 }
 
 /// `count` circles evenly spaced over the width, each in a cell of
@@ -458,6 +480,34 @@ struct Wheel {
     rim_width: f32,
     color: Rgb,
     marker: Rgb,
+}
+
+impl Wheel {
+    /// The wheel of a steering wheel element at the current values.
+    fn of(kind: &ElementKind, v: &dyn Values, unit: f32) -> Option<Self> {
+        let ElementKind::SteeringWheel {
+            source,
+            lock_source,
+            lock_deg,
+            color,
+            marker,
+            rim_width,
+        } = kind
+        else {
+            return None;
+        };
+        let lock = lock_source
+            .as_ref()
+            .and_then(|s| v.get(s))
+            .filter(|l| l.is_finite() && *l > 0.0)
+            .unwrap_or(*lock_deg);
+        Some(Wheel {
+            angle: wheel_angle(v.get(source), lock),
+            rim_width: finite_or_zero(*rim_width * unit).max(0.0),
+            color: *color,
+            marker: *marker,
+        })
+    }
 }
 
 /// The wheel rotation for `steer` (-1..1, clamped; missing means 0) and a

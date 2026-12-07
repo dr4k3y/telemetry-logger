@@ -320,40 +320,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_template_parses() {
+    fn every_template_is_valid() {
         for t in TEMPLATES {
             let w = template_widget(t).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(w.name, t.name);
             assert!(!w.elements.is_empty(), "{}", t.name);
-        }
-    }
-
-    #[test]
-    fn every_template_compiles_without_errors() {
-        for t in TEMPLATES {
-            let w = template_widget(t).unwrap();
             let (_, errors) = w.compile();
             assert!(errors.is_empty(), "{}: {errors:?}", t.name);
-        }
-    }
-
-    #[test]
-    fn every_element_is_inside_the_widget() {
-        for t in TEMPLATES {
-            let w = template_widget(t).unwrap();
             for e in &w.elements {
                 let r = e.rect;
                 assert!(r.x >= 0.0 && r.y >= 0.0, "{}: {r:?}", t.name);
                 assert!(r.x + r.w <= w.size.w, "{}: {r:?}", t.name);
                 assert!(r.y + r.h <= w.size.h, "{}: {r:?}", t.name);
             }
-        }
-    }
-
-    #[test]
-    fn every_template_round_trips_through_toml() {
-        for t in TEMPLATES {
-            let w = template_widget(t).unwrap();
             let text = toml::to_string_pretty(&w).unwrap();
             let back: Widget = toml::from_str(&text).unwrap();
             assert_eq!(w, back, "{}\n{text}", t.name);

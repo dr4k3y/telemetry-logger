@@ -290,63 +290,38 @@ impl Widget {
     }
 }
 
-fn white() -> Rgb {
-    Rgb::WHITE
+/// Generates the one-line functions named by `#[serde(default = "..")]`.
+macro_rules! defaults {
+    ($($name:ident: $ty:ty = $value:expr;)*) => {
+        $(fn $name() -> $ty {
+            $value
+        })*
+    };
 }
-fn dark() -> Rgb {
-    Rgb(0x30, 0x30, 0x30)
-}
-fn one() -> f32 {
-    1.0
-}
-fn ten() -> f32 {
-    10.0
-}
-fn hundred() -> f32 {
-    100.0
-}
-fn default_px() -> f32 {
-    16.0
-}
-fn rpm() -> Source {
-    Source::Common(CommonChannel::Rpm)
-}
-fn max_rpm() -> Option<Source> {
-    Some(Source::Common(CommonChannel::MaxRpm))
-}
-fn steering() -> Source {
-    Source::Common(CommonChannel::Steering)
-}
-fn steering_lock() -> Option<Source> {
-    Some(Source::Common(CommonChannel::SteeringLock))
-}
-fn default_lock() -> f32 {
-    540.0
-}
-fn default_marker() -> Rgb {
-    Rgb(0xff, 0x60, 0x20)
-}
-fn default_rim_width() -> f32 {
-    4.0
-}
-fn default_lights() -> u8 {
-    10
-}
-fn default_first() -> f32 {
-    70.0
-}
-fn default_last() -> f32 {
-    95.0
-}
-fn default_flash() -> f32 {
-    98.0
-}
-fn default_colors() -> Vec<Rgb> {
-    vec![
+
+defaults! {
+    white: Rgb = Rgb::WHITE;
+    dark: Rgb = Rgb(0x30, 0x30, 0x30);
+    one: f32 = 1.0;
+    ten: f32 = 10.0;
+    hundred: f32 = 100.0;
+    default_px: f32 = 16.0;
+    rpm: Source = Source::Common(CommonChannel::Rpm);
+    max_rpm: Option<Source> = Some(Source::Common(CommonChannel::MaxRpm));
+    steering: Source = Source::Common(CommonChannel::Steering);
+    steering_lock: Option<Source> = Some(Source::Common(CommonChannel::SteeringLock));
+    default_lock: f32 = 540.0;
+    default_marker: Rgb = Rgb(0xff, 0x60, 0x20);
+    default_rim_width: f32 = 4.0;
+    default_lights: u8 = 10;
+    default_first: f32 = 70.0;
+    default_last: f32 = 95.0;
+    default_flash: f32 = 98.0;
+    default_colors: Vec<Rgb> = vec![
         Rgb(0x30, 0xd0, 0x40),
         Rgb(0xff, 0xd0, 0x20),
         Rgb(0xff, 0x30, 0x30),
-    ]
+    ];
 }
 
 /// `Option<Source>` stored as a string; an empty string means `None`.
