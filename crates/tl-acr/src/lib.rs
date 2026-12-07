@@ -12,6 +12,7 @@
 //! - the static page is all zeros until a stage is loaded.
 
 pub mod analysis;
+pub mod cars;
 pub mod channels;
 pub mod field;
 pub mod layout;
