@@ -485,6 +485,7 @@ mod tests {
     use tl_format::{Header, PageInfo, Writer};
 
     use super::*;
+    use crate::tests::util;
 
     /// A new empty folder in the temp folder.
     fn temp_dir(name: &str) -> PathBuf {
@@ -505,11 +506,6 @@ mod tests {
 
     fn summary(car: &str, class: Option<&str>) -> RecordingSummary {
         RecordingSummary {
-            game: "acr".into(),
-            car: car.into(),
-            track: "Stage".into(),
-            class: class.map(str::to_string),
-            start_unix_ms: 1_700_000_000_123,
             run_count: 3,
             finished: vec![
                 RunTime {
@@ -521,6 +517,7 @@ mod tests {
                     time: 0.1 + 0.2,
                 },
             ],
+            ..util::summary("acr", "Stage", car, class, 1_700_000_000_123, &[])
         }
     }
 

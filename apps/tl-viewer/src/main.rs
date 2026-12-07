@@ -25,9 +25,6 @@ mod widget_preview;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-mod bench;
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};

@@ -365,39 +365,30 @@ pub(crate) fn corner_marks(corners: &[Corner], reference: &Run, axis: XAxis) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::util::run;
 
     fn rect() -> egui::Rect {
         egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(20.0, 40.0))
     }
 
     #[test]
-    fn triangle_points_left_tip_is_on_the_left() {
+    fn triangle_tip_points_the_way() {
         let [tip, a, b] = triangle_points(rect(), true);
         assert!(tip.x < a.x && tip.x < b.x);
         assert_eq!(a.x, b.x);
-    }
-
-    #[test]
-    fn triangle_points_right_tip_is_on_the_right() {
         let [tip, a, b] = triangle_points(rect(), false);
         assert!(tip.x > a.x && tip.x > b.x);
         assert_eq!(a.x, b.x);
     }
 
     #[test]
-    fn triangle_points_lie_inside_the_rect() {
-        for left in [true, false] {
-            for p in triangle_points(rect(), left) {
-                assert!(rect().contains(p), "{p:?} outside the rect");
-            }
-        }
-    }
-
-    #[test]
-    fn triangle_points_are_centred() {
+    fn triangle_points_are_inside_and_centred() {
         let r = rect();
         for left in [true, false] {
             let pts = triangle_points(r, left);
+            for p in pts {
+                assert!(r.contains(p), "{p:?} outside the rect");
+            }
             let min_x = pts.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
             let max_x = pts.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
             let min_y = pts.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
@@ -405,5 +396,107 @@ mod tests {
             assert!(((min_x + max_x) / 2.0 - r.center().x).abs() < 1e-4);
             assert!(((min_y + max_y) / 2.0 - r.center().y).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn corner_ranges_follow_the_axis() {
+        // The helper run has 10 m and 1 s per sample: time is distance / 10.
+        let r = run(0, 0..11, true, 0.0);
+        let c = Corner {
+            number: 3,
+            turn: Turn::Left,
+            angle_deg: 85.4,
+            entry: 30.0,
+            apex: 50.0,
+            exit: 70.0,
+            start: 25.0,
+            end: 75.0,
+            apex_pos: [0.0, 0.0],
+        };
+        assert_eq!(corner_x_range(&c, &r, XAxis::Distance), Some((25.0, 75.0)));
+        assert_eq!(corner_x_range(&c, &r, XAxis::Time), Some((2.5, 7.5)));
+        // The corner ends past the distance driven: no time range.
+        let late = Corner {
+            end: 150.0,
+            ..c.clone()
+        };
+        assert_eq!(corner_x_range(&late, &r, XAxis::Time), None);
+        assert_eq!(corner_label(&c), "T3  L 85°");
+    }
+
+    #[test]
+    fn corner_steps_stop_at_both_ends() {
+        assert_eq!(step_corner(None, 0, true), None);
+        assert_eq!(step_corner(Some(0), 0, false), None);
+        assert_eq!(step_corner(None, 3, true), Some(0));
+        assert_eq!(step_corner(None, 3, false), Some(2));
+        assert_eq!(step_corner(Some(1), 3, true), Some(2));
+        assert_eq!(step_corner(Some(1), 3, false), Some(0));
+        assert_eq!(step_corner(Some(2), 3, true), None);
+        assert_eq!(step_corner(Some(0), 3, false), None);
+    }
+
+    #[test]
+    fn corner_times_per_run_and_missing_corner() {
+        // Reference: 10 m and 1 s per sample. The slow run takes 1.5 s per sample.
+        let fast = run(0, 0..31, true, 0.0);
+        let mut slow = run(1, 0..31, true, 0.0);
+        slow.x_time = Arc::from((0..31).map(|i| 1.5 * i as f64).collect::<Vec<_>>());
+        // This run stops at 70 m, before the corner ends.
+        let short = run(2, 0..8, false, 0.0);
+        let c = Corner {
+            number: 1,
+            turn: Turn::Right,
+            angle_deg: 90.0,
+            entry: 100.0,
+            apex: 110.0,
+            exit: 120.0,
+            start: 50.0,
+            end: 150.0,
+            apex_pos: [0.0, 0.0],
+        };
+        let times = corner_times(std::slice::from_ref(&c), &[&fast, &slow, &short]);
+        let rounded: Vec<Vec<Option<i64>>> = times
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|t| t.map(|t| (t * 1000.0).round() as i64))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(rounded, vec![vec![Some(10_000), Some(15_000), None]]);
+        assert!(corner_times(&[], &[&fast]).is_empty());
+    }
+
+    #[test]
+    fn corner_marks_follow_the_axis() {
+        // The helper run: time is distance / 10. Its distance ends at 100 m.
+        let r = run(0, 0..11, true, 0.0);
+        let c = Corner {
+            number: 3,
+            turn: Turn::Left,
+            angle_deg: 85.4,
+            entry: 30.0,
+            apex: 50.0,
+            exit: 70.0,
+            start: 25.0,
+            end: 75.0,
+            apex_pos: [0.0, 0.0],
+        };
+        // The second corner ends past the distance driven: no mark.
+        let late = Corner {
+            number: 4,
+            apex: 60.0,
+            end: 150.0,
+            ..c.clone()
+        };
+        let m = corner_marks(&[c.clone(), late], &r, XAxis::Time);
+        assert_eq!(m.len(), 1);
+        assert_eq!(
+            (m[0].number, m[0].x_apex, m[0].x_start, m[0].x_end),
+            (3, 5.0, 2.5, 7.5)
+        );
+        let m = corner_marks(&[c], &r, XAxis::Distance);
+        assert_eq!((m[0].x_apex, m[0].x_start, m[0].x_end), (50.0, 25.0, 75.0));
     }
 }

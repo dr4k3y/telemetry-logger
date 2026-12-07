@@ -856,6 +856,7 @@ fn set_y_range(pu: &mut PlotUi<'_>, range: Option<(f32, f32)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::util::run_headless;
 
     const VIEW: (f64, f64, usize) = (0.0, 10.0, 100);
 
@@ -979,21 +980,6 @@ mod tests {
         assert_eq!(range, Some((-2.0, 3.0)));
         let (_, range) = cache.delta_line(delta_key(1), Vec::new);
         assert_eq!(range, None);
-    }
-
-    /// Runs `f` once in a headless 800×600 frame.
-    fn run_headless(mut f: impl FnMut(&mut egui::Ui)) {
-        let ctx = egui::Context::default();
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(800.0, 600.0),
-            )),
-            ..Default::default()
-        };
-        let mut out = ctx.run_ui(input, |ui| f(ui));
-        // No GPU here: texture changes are dropped, as in `bench::frame`.
-        out.textures_delta.clear();
     }
 
     #[test]

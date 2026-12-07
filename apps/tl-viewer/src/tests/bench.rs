@@ -13,11 +13,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Event, Pos2, RawInput, Rect, Vec2};
+use eframe::egui::{self, Event, Pos2, Vec2};
 use tl_analysis::{Channel, ChannelSource, Columns, Recording, Run, ValueKind};
 use tl_format::Header;
-use tl_games::{RecordingSummary, RunTime};
 
+use super::util::{file_entry, list_files, raw_input, run_frame, summary};
 use crate::files::FileEntry;
 use crate::leaderboard::{BoardChoice, CarFilter};
 use crate::loading::Open;
@@ -148,39 +148,24 @@ fn synthetic(runs: usize, seconds: f64) -> Open {
 /// Lists `n` ACR recordings on 10 stages with 20 cars, each with three
 /// finished runs, and shows the leaderboard of the first stage.
 fn list_recordings(viewer: &mut Viewer, n: usize) {
-    for i in 0..n {
-        let track = format!("Stage {}", i % 10);
-        let car = format!("Car {}", i % 20);
-        let start = 1_700_000_000_000 + i as i64 * 600_000;
-        let path = PathBuf::from(format!("rec{i}.tlr"));
-        let summary = RecordingSummary {
-            game: "acr".into(),
-            car: car.clone(),
-            track: track.clone(),
-            class: Some("Rally2".into()),
-            start_unix_ms: start,
-            run_count: 4,
-            finished: (0..3)
-                .map(|index| RunTime {
-                    index,
-                    time: 200.0 + ((i * 7 + index * 3) % 50) as f32,
-                })
-                .collect(),
-        };
-        viewer.summaries.insert(path.clone(), Ok(summary));
-        viewer.files.push(FileEntry {
-            path,
-            game: Some("acr".into()),
-            stage: tl_analysis::stage_key_of("acr", &track),
-            track,
-            car,
-            start_unix_ms: start,
-            size: 50_000_000,
-            mtime_ms: start,
-        });
-    }
-    viewer.summary_progress = (n, n);
-    viewer.summary_gen += 1;
+    let files = (0..n)
+        .map(|i| {
+            let track = format!("Stage {}", i % 10);
+            let car = format!("Car {}", i % 20);
+            let start = 1_700_000_000_000 + i as i64 * 600_000;
+            let times: Vec<f32> = (0..3)
+                .map(|index| 200.0 + ((i * 7 + index * 3) % 50) as f32)
+                .collect();
+            let mut s = summary("acr", &track, &car, Some("Rally2"), start, &times);
+            s.run_count = 4;
+            let file = FileEntry {
+                size: 50_000_000,
+                ..file_entry(i, "acr", &track, &car, start)
+            };
+            (file, Some(Ok(s)))
+        })
+        .collect();
+    list_files(viewer, files);
     viewer.settings.board_game = Some("acr".into());
     viewer.settings.boards.insert(
         "acr".into(),
@@ -203,17 +188,9 @@ fn frame(ctx: &egui::Context, viewer: &mut Viewer, t: f64, pointer: Option<Pos2>
 
 /// Like [`frame`], with any input `events`.
 fn frame_with(ctx: &egui::Context, viewer: &mut Viewer, t: f64, events: Vec<Event>) -> Duration {
-    let input = RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0))),
-        time: Some(t),
-        predicted_dt: 1.0 / 60.0,
-        events,
-        ..Default::default()
-    };
+    let input = raw_input(Vec2::new(1400.0, 900.0), t, events);
     let start = Instant::now();
-    let mut out = ctx.run_ui(input, |ui| viewer.draw(ui));
-    // No GPU here: texture changes (the font atlas) are dropped, not uploaded.
-    out.textures_delta.clear();
+    let out = run_frame(ctx, input, |ui| viewer.draw(ui));
     let meshes = ctx.tessellate(out.shapes, out.pixels_per_point);
     let elapsed = start.elapsed();
     std::hint::black_box(meshes);
@@ -425,7 +402,7 @@ fn plots_are_dragged_to_a_new_place_during_playback() {
     for _ in 0..3 {
         step(&mut viewer, Vec::new());
     }
-    let handle = |name: &str| -> Rect {
+    let handle = |name: &str| -> egui::Rect {
         ctx.data(|d| d.get_temp(crate::plots::handle_id(name)))
             .expect("handle drawn")
     };

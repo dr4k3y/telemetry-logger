@@ -357,4 +357,24 @@ mod tests {
         assert!((x - 100.0 * LABEL_MARGIN).abs() < 1e-9);
         assert!((y - 200.0 * LABEL_MARGIN).abs() < 1e-9);
     }
+
+    #[test]
+    fn car_positions_are_interpolated() {
+        let xs = [0.0, 1.0, 2.0];
+        let ys = [10.0, 20.0, 40.0];
+        assert_eq!(lerp_at(&xs, &ys, 0.5), Some(15.0));
+        assert_eq!(lerp_at(&xs, &ys, 1.5), Some(30.0));
+        // Clamped to the ends; no samples give nothing.
+        assert_eq!(lerp_at(&xs, &ys, -1.0), Some(10.0));
+        assert_eq!(lerp_at(&xs, &ys, 9.0), Some(40.0));
+        assert_eq!(lerp_at(&[], &[], 1.0), None);
+
+        let pos_t = [0.0, 0.1, 5.0];
+        let positions = [[0.0, 0.0], [10.0, 20.0], [100.0, 100.0]];
+        assert_eq!(lerp_position(&pos_t, &positions, 0.05), Some([5.0, 10.0]));
+        // Across a long gap the nearest sample is used, not a line through it.
+        assert_eq!(lerp_position(&pos_t, &positions, 1.0), Some([10.0, 20.0]));
+        assert_eq!(lerp_position(&pos_t, &positions, 4.9), Some([100.0, 100.0]));
+        assert_eq!(lerp_position(&[], &[], 1.0), None);
+    }
 }

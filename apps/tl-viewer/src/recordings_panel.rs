@@ -805,13 +805,9 @@ fn board_tooltip(ui: &mut egui::Ui, r: &Row, noun: &str, offset_s: i64) {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
-    use eframe::egui::{Pos2, RawInput, Vec2};
-    use tl_games::{RecordingSummary, RunTime};
-
     use super::*;
     use crate::ViewerState;
+    use crate::tests::util::{draw, seeded_viewer};
 
     fn col(width: Width, drop: u8) -> Column<'static> {
         Column {
@@ -880,72 +876,6 @@ mod tests {
         let back: ViewerState = serde_json::from_str(&text).unwrap();
         assert_eq!(back.side_view, SideView::Leaderboard);
         assert_eq!(back.boards["acr"].filter, CarFilter::Class("H1".into()));
-    }
-
-    /// Recording `n` of `car` on `track`, as listed, with its summary.
-    fn seeded(game: &str, track: &str, car: &str, n: usize, times: &[f32]) -> (FileEntry, Summary) {
-        let start = 1_700_000_000_000 + n as i64 * 60_000;
-        let file = FileEntry {
-            path: PathBuf::from(format!("rec{n}.tlr")),
-            game: Some(game.into()),
-            stage: stage_key_of(game, track),
-            track: track.into(),
-            car: car.into(),
-            start_unix_ms: start,
-            size: 1_000_000,
-            mtime_ms: start,
-        };
-        let summary = RecordingSummary {
-            game: game.into(),
-            car: car.into(),
-            track: track.into(),
-            class: None,
-            start_unix_ms: start,
-            run_count: times.len() + 1,
-            finished: times
-                .iter()
-                .enumerate()
-                .map(|(index, &time)| RunTime { index, time })
-                .collect(),
-        };
-        (file, Ok(summary))
-    }
-
-    fn seeded_viewer() -> Viewer {
-        let mut viewer = Viewer::for_bench(Vec::new(), Vec::new());
-        let items = [
-            seeded("acr", "Monza", "Lancia", 0, &[130.0, 125.5]),
-            seeded("acr", "Monza", "Lancia", 1, &[126.0]),
-            seeded("acr", "Monza", "Audi", 2, &[120.0]),
-            seeded("acr", "Imola", "Audi", 3, &[90.0]),
-            seeded("lmu", "Monza", "Aston", 4, &[100.0]),
-        ];
-        let mut summaries = HashMap::new();
-        for (f, s) in items {
-            summaries.insert(f.path.clone(), s);
-            viewer.files.push(f);
-        }
-        // One more file still waits for its summary.
-        viewer.files.push(seeded("acr", "Monza", "Fiat", 5, &[]).0);
-        viewer.summary_progress = (summaries.len(), viewer.files.len());
-        viewer.summaries = summaries;
-        viewer.summary_gen = 1;
-        viewer
-    }
-
-    /// Draws a few frames without a window.
-    fn draw(viewer: &mut Viewer) {
-        let ctx = egui::Context::default();
-        for i in 0..3 {
-            let input = RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0))),
-                time: Some(f64::from(i) / 60.0),
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| viewer.draw(ui));
-            // No GPU: the font atlas is dropped, not uploaded.
-            out.textures_delta.clear();
-        }
     }
 
     #[test]

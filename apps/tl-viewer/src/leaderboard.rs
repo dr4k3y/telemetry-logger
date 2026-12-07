@@ -191,22 +191,10 @@ pub(crate) fn session_row(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tl_games::RunTime;
+    use crate::tests::util;
 
     fn summary(car: &str, class: Option<&str>, start: i64, times: &[f32]) -> RecordingSummary {
-        RecordingSummary {
-            game: "acr".into(),
-            car: car.into(),
-            track: "Monza".into(),
-            class: class.map(str::to_string),
-            start_unix_ms: start,
-            run_count: times.len(),
-            finished: times
-                .iter()
-                .enumerate()
-                .map(|(index, &time)| RunTime { index, time })
-                .collect(),
-        }
+        util::summary("acr", "Monza", car, class, start, times)
     }
 
     fn board(items: &[(&str, RecordingSummary)], filter: &CarFilter) -> Vec<Row> {

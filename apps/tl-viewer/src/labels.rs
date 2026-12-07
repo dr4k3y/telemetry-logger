@@ -140,6 +140,11 @@ pub(crate) fn channel_label(ch: &Channel) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    use tl_analysis::ValueKind;
+
+    use crate::tests::util::run;
 
     #[test]
     fn dates() {
@@ -179,5 +184,30 @@ mod tests {
     fn gaps() {
         assert_eq!(format_gap(1.2341), "+1.234");
         assert_eq!(format_gap(0.0), "+0.000");
+    }
+
+    #[test]
+    fn labels() {
+        assert_eq!(format_clock(0.0), "0:00.000");
+        assert_eq!(format_clock(83.25), "1:23.250");
+        assert_eq!(run_name("Lap", 0, 2, false), "Lap 3");
+        assert_eq!(run_name("Lap", 1, 0, true), "B1");
+        assert_eq!(file_letter(27), 'B');
+        assert_eq!(file_name(&PathBuf::from(r"C:\x\a.tlr")), "a.tlr");
+        let r = run(0, 0..3, true, 61.5);
+        assert_eq!(run_label("Run 1", &r), "Run 1: 1:01.500  1.23 km");
+        let mut ch = Channel {
+            page: "p",
+            group: "g",
+            name: "speed".into(),
+            offset: 0,
+            kind: ValueKind::F32,
+            unit: "km/h",
+            scale: 1.0,
+            add: 0.0,
+        };
+        assert_eq!(channel_label(&ch), "speed [km/h]");
+        ch.unit = "";
+        assert_eq!(channel_label(&ch), "speed");
     }
 }
