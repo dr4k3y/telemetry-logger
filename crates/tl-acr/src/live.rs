@@ -6,14 +6,12 @@
 use std::io;
 
 use core::mem::offset_of;
-use tl_capture::Phase;
-use tl_capture::process::{GameProcess, not_found_as_none};
+use tl_capture::{GameSource, Phase};
 use tl_live::{Completed, LiveSource, LiveState, RunProgress};
-use zerocopy::{FromZeros, IntoBytes};
 
 use crate::runs::{GfxSample, RunTracker, parse_clock_units};
-use crate::source::{LIVENESS_OFFSETS, MAX_RETRIES, Maps, STATIC_CHECK, phase, session_key};
-use crate::{GAME_ID, Graphics, Names, PROCESS_NAME, Page, Static, utf16_units, wstr};
+use crate::source::{AcrSource, MAX_RETRIES};
+use crate::{GAME_ID, Graphics, Page, utf16_units, wstr};
 
 const CLOCK: usize = offset_of!(Graphics, current_time);
 const CLOCK_LEN: usize = size_of::<[u16; 15]>();
@@ -21,13 +19,8 @@ const DISTANCE: usize = offset_of!(Graphics, distance_traveled);
 const _: () = assert!(CLOCK.is_multiple_of(4) && DISTANCE.is_multiple_of(4));
 
 pub struct AcrLive {
-    names: Names,
-    maps: Option<Maps>,
-    process: Option<GameProcess>,
-    statics: Static,
-    session_key: Option<u64>,
-    /// When the static page is read again (seconds, see [`LiveSource::poll`]).
-    next_static_check: f64,
+    /// Detection, game state and session identity are those of the capture source.
+    source: AcrSource,
     /// Packet id of the last graphics sample.
     last_gfx: Option<i32>,
     tracker: RunTracker,
@@ -37,33 +30,45 @@ pub struct AcrLive {
 impl AcrLive {
     /// Live source for the real game (requires `acr.exe`).
     pub fn new() -> Self {
-        Self::with_names(Names::Game)
+        Self::with(AcrSource::new())
     }
 
     /// Live source for the `tl-dev sim` simulator.
     pub fn simulated() -> Self {
-        Self::with_names(Names::Simulator)
+        Self::with(AcrSource::simulated())
     }
 
-    fn with_names(names: Names) -> Self {
+    fn with(source: AcrSource) -> Self {
         Self {
-            names,
-            maps: None,
-            process: None,
-            statics: Static::new_zeroed(),
-            session_key: None,
-            next_static_check: f64::MIN,
+            source,
             last_gfx: None,
             tracker: RunTracker::new(),
             run: None,
         }
     }
 
-    fn refresh_static(&mut self) {
-        if let Some(maps) = &self.maps {
-            maps.statics.copy_to(self.statics.as_mut_bytes());
-            self.session_key = session_key(&self.statics);
+    /// Sample the stage clock and distance if graphics changed since the
+    /// last sample.
+    fn sample(&mut self, now: f64) -> Option<Completed> {
+        let id = self.source.graphics_id();
+        if self.last_gfx == Some(id) {
+            return None;
         }
+        self.last_gfx = Some(id);
+        let graphics = self.source.map(Page::Graphics);
+        let mut bytes = [0u8; CLOCK_LEN];
+        graphics.copy_range_to(CLOCK, &mut bytes);
+        let step = self.tracker.push(GfxSample {
+            t: now,
+            clock: parse_clock_units(utf16_units(&bytes)),
+            dist: f32::from_bits(graphics.read_u32(DISTANCE)),
+        });
+        self.run = Some(RunProgress {
+            id: step.id,
+            time: step.time,
+            dist: step.dist,
+        });
+        step.finished.map(|time| Completed { id: step.id, time })
     }
 }
 
@@ -79,106 +84,62 @@ impl LiveSource for AcrLive {
     }
 
     fn attach(&mut self) -> io::Result<bool> {
-        let Some(maps) = not_found_as_none(Maps::open(self.names))? else {
-            return Ok(false);
-        };
-        // The same names are used by AC1/ACC: require acr.exe.
-        let Some(process) = GameProcess::producer(
-            self.names == Names::Simulator,
-            PROCESS_NAME,
-            crate::SIM_PID_MAPPING,
-        )?
-        else {
-            return Ok(false);
-        };
-        self.process = Some(process);
-        self.maps = Some(maps);
-        self.next_static_check = f64::MIN;
-        self.last_gfx = None;
-        Ok(true)
+        let ok = self.source.attach()?;
+        if ok {
+            self.last_gfx = None;
+        }
+        Ok(ok)
     }
 
     fn detach(&mut self) {
-        self.maps = None;
-        self.process = None;
-        self.session_key = None;
+        self.source.detach();
         self.run = None;
     }
 
     fn is_attached(&self) -> bool {
-        self.maps.is_some()
+        self.source.is_attached()
     }
 
     fn alive(&mut self) -> bool {
-        self.process.as_mut().is_none_or(GameProcess::alive)
+        self.source.alive()
     }
 
     fn poll(&mut self, now: f64) -> LiveState {
-        if self.maps.is_none() {
+        if !self.source.is_attached() {
             return LiveState::default();
         }
-        if self.session_key.is_none() || now >= self.next_static_check {
-            self.next_static_check = now + STATIC_CHECK.as_secs_f64();
-            self.refresh_static();
-        }
-        let Some(maps) = &self.maps else {
-            return LiveState::default();
-        };
-        let physics_zeroed = LIVENESS_OFFSETS
-            .iter()
-            .all(|&o| maps.physics.read_i32(o) == 0);
-        let phase = phase(
-            maps.graphics.read_i32(offset_of!(Graphics, status)),
-            self.session_key.is_some(),
-            physics_zeroed,
-        );
-        let mut completed = None;
-        let id = maps.graphics.read_i32(
-            Page::Graphics
-                .packet_id_offset()
-                .expect("graphics has a packet id"),
-        );
+        let obs = self.source.observe(tl_win::qpc_now());
+        let driving = obs.phase == Phase::Live;
         // Like the recordings: only graphics samples taken while driving.
-        if phase == Phase::Live && self.last_gfx != Some(id) {
-            self.last_gfx = Some(id);
-            let mut bytes = [0u8; CLOCK_LEN];
-            maps.graphics.copy_range_to(CLOCK, &mut bytes);
-            let step = self.tracker.push(GfxSample {
-                t: now,
-                clock: parse_clock_units(utf16_units(&bytes)),
-                dist: f32::from_bits(maps.graphics.read_u32(DISTANCE)),
-            });
-            completed = step.finished.map(|time| Completed { id: step.id, time });
-            self.run = Some(RunProgress {
-                id: step.id,
-                time: step.time,
-                dist: step.dist,
-            });
-        }
-        if phase != Phase::Live {
+        let completed = if driving {
+            self.sample(now)
+        } else {
             // After a menu, pause or restart, the run is known again from
             // the next graphics sample, never from before.
             self.run = None;
-        }
+            None
+        };
         LiveState {
-            driving: phase == Phase::Live,
-            session_key: self.session_key,
+            driving,
+            session_key: obs.session_key,
             run: self.run,
             completed,
         }
     }
 
     fn track(&mut self) -> Option<String> {
-        self.maps.as_ref()?;
-        self.refresh_static();
-        let track = wstr(&self.statics.track);
+        if !self.source.is_attached() {
+            return None;
+        }
+        let track = wstr(&self.source.read_static().track);
         (!track.trim().is_empty()).then_some(track)
     }
 
     fn car(&mut self) -> Option<String> {
-        self.maps.as_ref()?;
-        self.refresh_static();
-        let car = wstr(&self.statics.car_model);
+        if !self.source.is_attached() {
+            return None;
+        }
+        let car = wstr(&self.source.read_static().car_model);
         (!car.trim().is_empty()).then_some(car)
     }
 
@@ -186,13 +147,13 @@ impl LiveSource for AcrLive {
     /// while the packet id changes during the copy. The static page has no
     /// packet id; it only changes when a stage is loaded and is copied once.
     fn read_page(&mut self, page: &str, buf: &mut Vec<u8>) -> bool {
-        let Some(maps) = &self.maps else {
+        if !self.source.is_attached() {
             return false;
-        };
+        }
         let Some(page) = Page::ALL.into_iter().find(|p| p.name() == page) else {
             return false;
         };
-        let map = maps.page(page);
+        let map = self.source.map(page);
         buf.resize(page.size(), 0);
         match page.packet_id_offset() {
             Some(id) => map.copy_consistent(id, buf, MAX_RETRIES).clean,
@@ -207,8 +168,9 @@ impl LiveSource for AcrLive {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Physics, page_channels};
+    use crate::{Names, Physics, Static, page_channels};
     use tl_win::OwnedMapping;
+    use zerocopy::{FromZeros, IntoBytes};
 
     /// The simulator's mappings (physics, graphics, static), or `None` when
     /// they already exist (`tl-dev sim` is running).
