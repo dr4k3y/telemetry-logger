@@ -38,9 +38,32 @@ Waves:
 - **Wave 2 (in parallel, disjoint files):** T119, T120, T121, T122, T123, T124.
 - **Wave 3 (in parallel):** T125, T126, then T127 (docs).
 
+### Model and effort choice
+
+The scale is the one in `docs/cleanup-plan.md`:
+- `opus·high` for the shared core used by every other task;
+- `sonnet·high` for UI with a real regression risk;
+- `sonnet·medium` for well-described local changes;
+- `haiku` for mechanical work and docs.
+
+| ID | Agent | Why |
+|---|---|---|
+| T116 | opus · high | Sets the look of the whole app (Visuals, spacing, fonts) and the chrome/data colour split. Every later task builds on it, and a wrong choice here repeats everywhere. |
+| T117 | sonnet · medium | Picks the right dependency version, registers a font and re-exports names. Local, but needs judgment if no version matches egui 0.38. |
+| T118 | opus · high | The API of shared components used by six parallel tasks. It must be stable before wave 2, because a redesign later would mean conflicts in every file. |
+| T119 | sonnet · high | The most visible screen: four files, update-button states, keyboard shortcuts, and the corner-arrow change with its tests. |
+| T120 | sonnet · high | A hand-painted table with columns that drop out as the panel narrows. Easy to break the layout maths. |
+| T121 | sonnet · high | Plot layout is guarded by the 0.5 px reserve test and the plot-drag bench. Chrome only, but close to fragile code. |
+| T122 | sonnet · medium | One file with clear swaps (tabs, sections, Trim confirmation, footer). |
+| T123 | sonnet · medium | Small files and clear swaps. The thumbnail stays untouched. |
+| T124 | sonnet · high | The largest area: a separate viewport, many files, the unsaved-changes dialog, and shortcuts that must keep working. |
+| T125 | sonnet · high | A palette moved across crates (values must not change), template redesign, and reading the GDI canvas (`unsafe`, report only). |
+| T126 | haiku · medium | Colour constants and menu label texts, plus their tests. |
+| T127 | haiku · medium | Docs from finished code. Medium, not low, because `architecture.md` must stay accurate. |
+
 ## Tasks
 
-### T116: Theme module and palette · sonnet·high
+### T116: Theme module and palette · opus·high
 - New `apps/tl-viewer/src/theme.rs`:
   - `pub fn apply(ctx: &egui::Context)` forces the dark theme (`ctx.set_theme(ThemePreference::Dark)`). It sets `Visuals`: graphite panels and window fills, one accent colour (selection, hyperlinks, focus), corner radius 6 for widgets and 8 for windows, soft window shadow, extreme/faint bg for the table stripes. It also sets `Spacing` (item spacing, button padding, an indent that matches the fixed spacing scale `S=4, M=8, L=12, XL=24`) and `TextStyle` sizes (Heading, Body, Small, Monospace, Button).
   - Semantic chrome colours: `ACCENT`, `TEXT_MUTED`, `OK`, `WARN`, `ERROR`, `DANGER` (button fill), `DROP_LINE`, `GRIP`, `CANVAS_BG`, `CANVAS_GRID`.
@@ -54,7 +77,7 @@ Waves:
   - If no version matches egui 0.38, stop and report. The fallback is painter-drawn icons, as in `corners.rs:176`.
 - `theme::icons`: register the font in `theme::apply`, and re-export the few icons the app uses under app names (`OPEN`, `COMPARE`, `SETTINGS`, `FOLDER`, `REFRESH`, `PLAY`, `PAUSE`, `PREV`, `NEXT`, `ADD`, `REMOVE`, `DELETE`, `EDIT`, `DUPLICATE`, `EXPORT`, `IMPORT`, `UNDO`, `REDO`, `SAVE`, `WARNING`, `UPDATE`, `UP`, `DOWN`). Use the "regular" variant only.
 
-### T118: Shared components in `ui_common.rs` · sonnet·high
+### T118: Shared components in `ui_common.rs` · opus·high
 Each component gets a short doc comment and a unit test where there is logic.
 - `section(ui, title)`: one section-header style (strong, accent-coloured underline, spacing M above). It replaces `heading()` used as a section title.
 - `collapsing(ui, title, …)`: a `CollapsingHeader` with the same header text style everywhere.
@@ -71,7 +94,7 @@ All six tasks follow one pattern:
 - Keep each label's text (an icon may be added in front of it).
 - Keep every control, tooltip, context menu and shortcut.
 
-**T119: Main window and panels · sonnet·medium**
+**T119: Main window and panels · sonnet·high**
 - Files: `panels.rs`, `playback.rs`, `corners.rs` (UI only), `map.rs` (chrome only).
 - Top bar: icon buttons, `segmented` X axis, a status chip for warnings and errors, and an update button with an accent fill.
 - Runs list: the "x" button becomes an icon `REMOVE` with a tooltip.
@@ -118,11 +141,11 @@ All six tasks follow one pattern:
 - Refresh the 5 `templates.rs` templates so they share one style: one background (`#14161ae0`-like graphite from `delta.rs` `BACKGROUND`), radius 8, consistent padding, text sizes on a fixed scale, accent colours from the palette. This affects new widgets only; saved widgets are untouched. `every_template_is_valid` still passes.
 - Check that the GDI text in `crates/tl-win/src/overlay/canvas.rs` uses antialiased quality (`ANTIALIASED_QUALITY`/ClearType). Report the finding only and change nothing. Changing it would be a separate decision, because it affects the GDI pixel tests.
 
-**T126: Tray · haiku**
+**T126: Tray · haiku·medium**
 - `apps/tl-logger/src/icons.rs`: state colours aligned by value with the palette (Recording = `LOSS` red, Attached = warning amber, Paused = accent). `tl-logger` does not depend on `tl-widgets`, so the values are copied with a comment that names the source, keeping the logger small.
 - `tray/mod.rs`: consistent menu labels (sentence case, "..." for items that open a window). The ids and behaviour stay the same. Update the `status.rs` tests only where the text changes.
 
-**T127: Docs · haiku**
+**T127: Docs · haiku·medium**
 - `docs/architecture.md`: the `theme.rs` and `ui_common` components, the rule "chrome colours come from `theme`, data colours from `tl_widgets::palette`", and the icon font.
 - `docs/overlay-widgets.md`: the template look.
 - Add a "Results" section to `docs/gui-polish-plan.md`.
