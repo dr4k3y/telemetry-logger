@@ -4,13 +4,15 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::path::PathBuf;
 
-use eframe::egui::{self, Align2, Color32, Id, Stroke};
+use eframe::egui::{self, Align2, Color32, Id, Stroke, TextStyle};
 use egui_plot::{Line, Plot, PlotPoint, PlotPoints, PlotUi, Polygon, Text, VLine};
 use tl_analysis::series::{decimate, nearest_index, time_delta, time_delta_over_time};
 use tl_analysis::{Channel, Run, fastest_finished};
 
 use crate::corners::{CornerMark, corner_marks, step_corner};
 use crate::labels::channel_label;
+use crate::theme::{DROP_LINE, ERROR, GRIP, GRIP_ACTIVE, icons};
+use crate::ui_common::{empty_state, status_spinner};
 use crate::{Shown, Viewer, XAxis, x_axis};
 
 pub(crate) const PLOT_HEIGHT: f32 = 150.0;
@@ -116,9 +118,13 @@ impl LineCache {
 impl Viewer {
     pub(crate) fn central(&mut self, ui: &mut egui::Ui) {
         if self.opens.is_empty() {
-            ui.centered_and_justified(|ui| {
-                ui.label("Pick a recording on the left or use Open file...");
-            });
+            // Roughly centred in height: the placeholder is two lines tall.
+            ui.add_space((ui.available_height() / 2.0 - 40.0).max(0.0));
+            empty_state(
+                ui,
+                icons::OPEN,
+                "Pick a recording on the left or use Open file...",
+            );
             return;
         }
         // Before the flags below are taken, so a selection made in this frame
@@ -308,14 +314,14 @@ impl PlotFrame<'_> {
             return;
         };
         if runs.iter().any(|s| s.open.failed.contains(&ci)) {
-            ui.weak(format!("{name}: cannot be decoded"));
+            ui.colored_label(
+                ERROR,
+                format!("{} {name}: cannot be decoded", icons::WARNING),
+            );
             return;
         }
         if runs.iter().any(|s| !s.open.data.contains_key(&ci)) {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(format!("decoding {name}..."));
-            });
+            status_spinner(ui, format!("decoding {name}..."));
             return;
         }
         if !plot_visible(ui) {
@@ -516,8 +522,6 @@ const GRIP_ROWS: usize = 4;
 const DRAG_SCROLL_EDGE: f32 = 40.0;
 /// Fastest scroll while dragging (points per frame).
 const DRAG_SCROLL_SPEED: f32 = 12.0;
-/// Colour of the line that shows where a dragged plot lands.
-const DROP_LINE: Color32 = Color32::from_rgb(0x4e, 0xa1, 0xff);
 
 /// The drag handle of a plot whose frame is `frame` and whose widget starts
 /// at x `left`: the y axis strip between the axis title and the frame.
@@ -550,7 +554,7 @@ fn plot_handle(ui: &mut egui::Ui, rect: egui::Rect, name: &str, dragging: bool) 
     }
     // Grip: two columns of dots next to the title, centred in height. The
     // axis numbers are right-aligned at the frame, so they stay clear of it.
-    let grip = Color32::from_gray(if active { 210 } else { 120 });
+    let grip = if active { GRIP_ACTIVE } else { GRIP };
     let rows = (GRIP_ROWS as f32 - 1.0) / 2.0;
     for col in [GRIP_X, GRIP_X + GRIP_STEP] {
         for row in 0..GRIP_ROWS {
@@ -596,7 +600,7 @@ fn drag_feedback(
         p + egui::vec2(14.0, 0.0),
         Align2::LEFT_CENTER,
         name,
-        egui::FontId::proportional(14.0),
+        TextStyle::Body.resolve(ui.style()),
         ui.visuals().strong_text_color(),
     );
 }
