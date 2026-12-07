@@ -133,15 +133,9 @@ mod tests {
 
     fn sample() -> Header {
         Header {
-            qpc_frequency: 10_000_000,
             start_qpc: 1,
             start_unix_ms: 2,
-            pages: vec![PageInfo {
-                id: 1,
-                name: "physics".into(),
-                size: 4,
-            }],
-            meta: vec![("game".into(), "acr".into())],
+            ..Header::test(&[(1, "physics", 4)], &[("game", "acr")])
         }
     }
 

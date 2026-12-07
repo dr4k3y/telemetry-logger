@@ -2663,6 +2663,7 @@ version = "0.5.1"
 dependencies = [
  "crc32fast",
  "thiserror 2.0.21",
+ "tl-format",
  "zstd",
 ]
 
@@ -2738,6 +2739,7 @@ dependencies = [
  "dirs",
  "serde",
  "tl-capture",
+ "tl-format",
  "tl-games",
  "tl-widgets",
  "tl-win",

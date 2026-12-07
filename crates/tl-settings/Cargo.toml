@@ -16,5 +16,8 @@ tl-widgets.workspace = true
 tl-win.workspace = true
 toml.workspace = true
 
+[dev-dependencies]
+tl-format = { workspace = true, features = ["test-util"] }
+
 [lints]
 workspace = true

@@ -3,10 +3,11 @@
 
 use std::fs::File;
 use std::io::BufWriter;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use tl_analysis::GameDecoder;
-use tl_format::{Header, PageInfo, Writer};
+use tl_format::test_util::temp_dir;
+use tl_format::{Header, Writer};
 use tl_lmu::layout::{ScoringFrame, Telemetry};
 use zerocopy::{FromZeros, IntoBytes};
 
@@ -25,26 +26,18 @@ fn write_recording(path: &Path, car: &str, class: &str) {
 fn write_recording_with(path: &Path, car: &str, class: &str, extra: &[(&str, &str)]) {
     let mut header = Header {
         qpc_frequency: FREQ as u64,
-        start_qpc: 0,
-        start_unix_ms: 0,
-        pages: vec![
-            PageInfo {
-                id: 0,
-                name: "telemetry".into(),
-                size: size_of::<Telemetry>() as u32,
-            },
-            PageInfo {
-                id: 1,
-                name: "scoring".into(),
-                size: size_of::<ScoringFrame>() as u32,
-            },
-        ],
-        meta: vec![
-            ("game".into(), "lmu".into()),
-            ("layout".into(), "lmu-sm-1".into()),
-            ("car".into(), car.into()),
-            ("track".into(), "Test Circuit".into()),
-        ],
+        ..Header::test(
+            &[
+                (0, "telemetry", size_of::<Telemetry>() as u32),
+                (1, "scoring", size_of::<ScoringFrame>() as u32),
+            ],
+            &[
+                ("game", "lmu"),
+                ("layout", "lmu-sm-1"),
+                ("car", car),
+                ("track", "Test Circuit"),
+            ],
+        )
     };
     for (k, v) in extra {
         header.meta.push((k.to_string(), v.to_string()));
@@ -83,12 +76,6 @@ fn write_recording_with(path: &Path, car: &str, class: &str, extra: &[(&str, &st
     w.write_frames(0, &tts, &tdata).unwrap();
     w.write_frames(1, &sts, &sdata).unwrap();
     w.finish(&[]).unwrap();
-}
-
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("tl-lmu-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 #[test]
@@ -130,21 +117,13 @@ fn opens_recording_and_splits_laps() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Wrong games are covered by `tl-analysis` and the ACR tests; this checks a
+/// recording of LMU with a layout the decoder does not read.
 #[test]
-fn rejects_other_games_and_layouts() {
-    let dir = std::env::temp_dir().join(format!("tl-lmu-test-other-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+fn rejects_another_layout() {
+    let dir = temp_dir("tl-lmu-test-other");
     let path = dir.join("other.tlr");
-    let header = Header {
-        qpc_frequency: 1,
-        start_qpc: 0,
-        start_unix_ms: 0,
-        pages: Vec::new(),
-        meta: vec![
-            ("game".into(), "lmu".into()),
-            ("layout".into(), "lmu-sm-0".into()),
-        ],
-    };
+    let header = Header::test(&[], &[("game", "lmu"), ("layout", "lmu-sm-0")]);
     Writer::new(File::create(&path).unwrap(), &header, 1)
         .unwrap()
         .finish(&[])

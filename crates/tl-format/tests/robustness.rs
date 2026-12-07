@@ -3,40 +3,19 @@
 
 use std::io::Cursor;
 
-use tl_format::{ChunkKind, Codec, Error, Event, Header, PageInfo, Reader, Writer};
+use tl_format::{ChunkKind, Codec, Error, Event, Header, Reader, Writer};
 
-/// Deterministic pseudo-random generator (xorshift64), so tests need no dependencies.
-struct Rng(u64);
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-}
+mod common;
+
+use common::Rng;
 
 fn header() -> Header {
     Header {
-        qpc_frequency: 10_000_000,
         start_qpc: 1_000,
-        start_unix_ms: 0,
-        pages: vec![
-            PageInfo {
-                id: 0,
-                name: "physics".into(),
-                size: 64,
-            },
-            PageInfo {
-                id: 1,
-                name: "graphics".into(),
-                size: 24,
-            },
-        ],
-        meta: vec![("game".into(), "acr".into())],
+        ..Header::test(
+            &[(0, "physics", 64), (1, "graphics", 24)],
+            &[("game", "acr")],
+        )
     }
 }
 

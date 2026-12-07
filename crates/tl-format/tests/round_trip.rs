@@ -1,44 +1,27 @@
 use std::io::Cursor;
 
-use tl_format::{ChunkKind, Codec, Event, Header, PageInfo, Reader, Writer, meta};
+use tl_format::{ChunkKind, Codec, Event, Header, Reader, Writer, meta};
+
+mod common;
+
+use common::Rng;
 
 const PHYS: u16 = 0;
 const GFX: u16 = 1;
 const PHYS_SIZE: usize = 800;
 const GFX_SIZE: usize = 1588;
 
-/// Deterministic pseudo-random generator (xorshift64), so tests need no dependencies.
-struct Rng(u64);
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-}
-
 fn header() -> Header {
     Header {
-        qpc_frequency: 10_000_000,
         start_qpc: 1_000,
         start_unix_ms: 1_764_700_000_000,
-        pages: vec![
-            PageInfo {
-                id: PHYS,
-                name: "physics".into(),
-                size: PHYS_SIZE as u32,
-            },
-            PageInfo {
-                id: GFX,
-                name: "graphics".into(),
-                size: GFX_SIZE as u32,
-            },
-        ],
-        meta: vec![
-            (meta::GAME.into(), "acr".into()),
-            (meta::CAR.into(), "Lancia Stratos HF".into()),
-        ],
+        ..Header::test(
+            &[
+                (PHYS, "physics", PHYS_SIZE as u32),
+                (GFX, "graphics", GFX_SIZE as u32),
+            ],
+            &[(meta::GAME, "acr"), (meta::CAR, "Lancia Stratos HF")],
+        )
     }
 }
 

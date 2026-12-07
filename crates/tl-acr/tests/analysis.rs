@@ -4,19 +4,17 @@
 use std::fs::File;
 use std::io::BufWriter;
 
-use tl_acr::{Graphics, Page, Physics};
+use tl_acr::{Graphics, Physics};
 use tl_analysis::GameDecoder;
-use tl_format::{Header, PageInfo, Writer};
+use tl_format::test_util::temp_dir;
+use tl_format::{Header, Writer};
 use zerocopy::{FromZeros, IntoBytes};
 
-const FREQ: i64 = 1_000_000;
+mod common;
 
-fn set_clock(g: &mut Graphics, s: f32) {
-    let text = format!("{:02}:{:06.3}", (s / 60.0) as u32, s % 60.0);
-    for (dst, c) in g.current_time.iter_mut().zip(text.encode_utf16()) {
-        *dst = c;
-    }
-}
+use common::{page_specs, set_clock};
+
+const FREQ: i64 = 1_000_000;
 
 /// Writes a recording with two runs of 10 s for car `car`. With
 /// `stop_clock_at`, the clock of the first run stops after that many
@@ -34,23 +32,15 @@ fn write_recording_with(
 ) {
     let mut header = Header {
         qpc_frequency: FREQ as u64,
-        start_qpc: 0,
-        start_unix_ms: 0,
-        pages: Page::ALL
-            .iter()
-            .enumerate()
-            .map(|(i, p)| PageInfo {
-                id: i as u16,
-                name: p.name().into(),
-                size: p.size() as u32,
-            })
-            .collect(),
-        meta: vec![
-            ("game".into(), "acr".into()),
-            ("layout".into(), "acc-1.8".into()),
-            ("car".into(), car.into()),
-            ("track".into(), "Test Stage".into()),
-        ],
+        ..Header::test(
+            &page_specs(),
+            &[
+                ("game", "acr"),
+                ("layout", "acc-1.8"),
+                ("car", car),
+                ("track", "Test Stage"),
+            ],
+        )
     };
     for (k, v) in extra {
         header.meta.push((k.to_string(), v.to_string()));
@@ -92,8 +82,7 @@ fn write_recording_with(
 
 #[test]
 fn opens_recording_and_splits_runs() {
-    let dir = std::env::temp_dir().join(format!("tl-analysis-test-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = temp_dir("tl-analysis-test");
     let path = dir.join("rec.tlr");
     write_recording(&path, "Test Car", None);
 
@@ -157,8 +146,7 @@ fn opens_recording_and_splits_runs() {
 
 #[test]
 fn summarize_prefers_the_header_class() {
-    let dir = std::env::temp_dir().join(format!("tl-acr-test-class-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = temp_dir("tl-acr-test-class");
     let path = dir.join("rec.tlr");
     let class_of = |car: &str, extra: &[(&str, &str)]| {
         write_recording_with(&path, car, None, extra);
@@ -184,8 +172,7 @@ fn summarize_prefers_the_header_class() {
 
 #[test]
 fn summarize_agrees_with_open() {
-    let dir = std::env::temp_dir().join(format!("tl-acr-test-summary-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = temp_dir("tl-acr-test-summary");
 
     // Unknown car: no class. Known car: its class.
     for (car, class) in [
@@ -224,31 +211,18 @@ fn summarize_agrees_with_open() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The wrong-game and wrong-layout cases are covered by `tl-analysis`
+/// (`check_game_reports_wrong_and_missing_values`); this checks the wiring.
 #[test]
-fn rejects_other_games_and_layouts() {
-    let dir = std::env::temp_dir().join(format!("tl-acr-test-other-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    for (name, game, layout) in [
-        ("other_game.tlr", "lmu", "acc-1.8"),
-        ("other_layout.tlr", "acr", "lmu-sm-1"),
-    ] {
-        let path = dir.join(name);
-        let header = Header {
-            qpc_frequency: 1,
-            start_qpc: 0,
-            start_unix_ms: 0,
-            pages: Vec::new(),
-            meta: vec![
-                ("game".into(), game.into()),
-                ("layout".into(), layout.into()),
-            ],
-        };
-        Writer::new(BufWriter::new(File::create(&path).unwrap()), &header, 1)
-            .unwrap()
-            .finish(&[])
-            .unwrap();
-        let err = tl_acr::analysis::DECODER.open(&path, &[]).err().unwrap();
-        assert!(format!("{err:#}").contains("unsupported recording"));
-    }
+fn rejects_a_recording_of_another_game() {
+    let dir = temp_dir("tl-acr-test-other");
+    let path = dir.join("other_game.tlr");
+    let header = Header::test(&[], &[("game", "lmu"), ("layout", "acc-1.8")]);
+    Writer::new(BufWriter::new(File::create(&path).unwrap()), &header, 1)
+        .unwrap()
+        .finish(&[])
+        .unwrap();
+    let err = tl_acr::analysis::DECODER.open(&path, &[]).err().unwrap();
+    assert!(format!("{err:#}").contains("unsupported recording"));
     std::fs::remove_dir_all(&dir).ok();
 }

@@ -166,72 +166,52 @@ pub fn scan_pages<R: Read + Seek>(
 mod tests {
     use super::*;
     use crate::channel::ValueKind;
-    use tl_format::{ChunkHeader, Codec, PageInfo};
-
-    fn header(pages: &[(&str, u16, u32)], entries: &[(&str, &str)]) -> Header {
-        Header {
-            qpc_frequency: 1000,
-            start_qpc: 0,
-            start_unix_ms: 0,
-            pages: pages
-                .iter()
-                .map(|&(name, id, size)| PageInfo {
-                    id,
-                    name: name.to_string(),
-                    size,
-                })
-                .collect(),
-            meta: entries
-                .iter()
-                .map(|&(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
-        }
-    }
+    use tl_format::{ChunkHeader, Codec};
 
     #[test]
     fn check_game_accepts_matching_game_and_layout() {
-        let h = header(&[], &[("game", "acr"), ("layout", "acr-1")]);
+        let h = Header::test(&[], &[("game", "acr"), ("layout", "acr-1")]);
         assert!(check_game(&h, "acr", "acr-1").is_ok());
     }
 
     #[test]
     fn check_game_reports_wrong_and_missing_values() {
-        let h = header(&[], &[("game", "lmu"), ("layout", "acr-1")]);
+        let h = Header::test(&[], &[("game", "lmu"), ("layout", "acr-1")]);
         let err = check_game(&h, "acr", "acr-1").unwrap_err();
         assert_eq!(
             err.to_string(),
             "unsupported recording (game lmu, layout acr-1)"
         );
 
-        let h = header(&[], &[("game", "acr")]);
+        let h = Header::test(&[], &[("game", "acr")]);
         let err = check_game(&h, "acr", "acr-1").unwrap_err();
         assert_eq!(
             err.to_string(),
             "unsupported recording (game acr, layout ?)"
         );
 
-        let h = header(&[], &[]);
+        let h = Header::test(&[], &[]);
         let err = check_game(&h, "acr", "acr-1").unwrap_err();
         assert_eq!(err.to_string(), "unsupported recording (game ?, layout ?)");
     }
 
     #[test]
     fn page_id_finds_page_of_expected_size() {
-        let h = header(&[("physics", 3, 12), ("graphics", 4, 8)], &[]);
+        let h = Header::test(&[(3, "physics", 12), (4, "graphics", 8)], &[]);
         assert_eq!(page_id(&h, "physics", 12).unwrap(), 3);
         assert_eq!(page_id(&h, "graphics", 8).unwrap(), 4);
     }
 
     #[test]
     fn page_id_reports_missing_page() {
-        let h = header(&[("physics", 3, 12)], &[]);
+        let h = Header::test(&[(3, "physics", 12)], &[]);
         let err = page_id(&h, "graphics", 8).unwrap_err();
         assert_eq!(err.to_string(), "no graphics page in the recording");
     }
 
     #[test]
     fn page_id_reports_wrong_size() {
-        let h = header(&[("physics", 3, 10)], &[]);
+        let h = Header::test(&[(3, "physics", 10)], &[]);
         let err = page_id(&h, "physics", 12).unwrap_err();
         assert_eq!(err.to_string(), "physics page has 10 bytes, expected 12");
     }
@@ -268,7 +248,10 @@ mod tests {
             timestamps: vec![1000, 2000],
             data: vec![5, 9],
         };
-        let h = header(&[], &[]);
+        let h = Header {
+            qpc_frequency: 1000,
+            ..Header::test(&[], &[])
+        };
         let channels = [channel];
         let mut p = Preloader::new(
             &channels,
@@ -288,7 +271,10 @@ mod tests {
         use std::io::Cursor;
         use tl_format::Writer;
 
-        let h = header(&[("main", 1, 1), ("extra", 2, 1), ("other", 3, 1)], &[]);
+        let h = Header {
+            qpc_frequency: 1000,
+            ..Header::test(&[(1, "main", 1), (2, "extra", 1), (3, "other", 1)], &[])
+        };
         let mut w = Writer::new(Vec::new(), &h, 1).unwrap();
         w.write_frames(1, &[1000, 2000], &[5, 9]).unwrap();
         w.write_frames(2, &[1500], &[7]).unwrap();

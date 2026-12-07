@@ -11,5 +11,13 @@ crc32fast.workspace = true
 thiserror.workspace = true
 zstd.workspace = true
 
+[features]
+# Fixtures for tests of this crate and its dependants (`tl_format::test_util`).
+test-util = []
+
+[dev-dependencies]
+# Enables `test_util` for the integration tests.
+tl-format = { workspace = true, features = ["test-util"] }
+
 [lints]
 workspace = true

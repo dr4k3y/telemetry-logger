@@ -501,6 +501,7 @@ pub fn save_widget_placement(path: &Path, id: WidgetId, placement: Placement) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tl_format::test_util::temp_dir;
 
     #[test]
     fn values_are_clamped() {
@@ -621,8 +622,7 @@ car = 'Y'
 
     #[test]
     fn placement_is_saved_without_touching_other_settings() {
-        let path =
-            std::env::temp_dir().join(format!("tl-overlay-place-{}.toml", std::process::id()));
+        let path = temp_dir("tl-overlay-place").join("config.toml");
         let mut c = Config::default();
         c.capture.zstd_level = 4;
         c.overlays.delta.enabled = true;
@@ -802,10 +802,7 @@ name = "Minimal"
 
     #[test]
     fn save_widget_placement_changes_only_that_widget() {
-        let path = std::env::temp_dir().join(format!(
-            "tl-overlay-widget-place-{}.toml",
-            std::process::id()
-        ));
+        let path = temp_dir("tl-overlay-widget-place").join("config.toml");
         let mut c: Config = toml::from_str(TWO_WIDGETS).unwrap();
         c.capture.zstd_level = 4;
         c.save(&path).unwrap();
@@ -835,10 +832,7 @@ name = "Minimal"
 
     #[test]
     fn save_widget_placement_for_missing_id_is_a_no_op() {
-        let path = std::env::temp_dir().join(format!(
-            "tl-overlay-widget-missing-{}.toml",
-            std::process::id()
-        ));
+        let path = temp_dir("tl-overlay-widget-missing").join("config.toml");
         let mut c: Config = toml::from_str(TWO_WIDGETS).unwrap();
         c.capture.zstd_level = 3;
         c.save(&path).unwrap();
@@ -964,10 +958,7 @@ name = "Minimal"
     }
 
     fn temp_file(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("tl-overlay-config-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        dir.join("config.toml")
+        temp_dir(&format!("tl-overlay-config-{name}")).join("config.toml")
     }
 
     #[test]

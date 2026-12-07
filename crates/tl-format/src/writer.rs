@@ -152,21 +152,11 @@ fn chunk_count(raw_len: usize, count: usize) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Error, PageInfo};
+    use crate::Error;
     use std::io::Cursor;
 
     fn header() -> Header {
-        Header {
-            qpc_frequency: 10_000_000,
-            start_qpc: 0,
-            start_unix_ms: 0,
-            pages: vec![PageInfo {
-                id: 1,
-                name: "physics".into(),
-                size: 4,
-            }],
-            meta: vec![],
-        }
+        Header::test(&[(1, "physics", 4)], &[])
     }
 
     fn is_invalid_input(e: &Error) -> bool {

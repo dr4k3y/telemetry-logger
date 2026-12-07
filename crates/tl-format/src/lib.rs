@@ -29,6 +29,8 @@ mod codec;
 mod error;
 mod header;
 mod reader;
+#[cfg(any(test, feature = "test-util"))]
+pub mod test_util;
 mod writer;
 
 pub use chunk::{CHUNK_HEADER_LEN, ChunkHeader, ChunkKind, Codec};

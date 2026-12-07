@@ -13,6 +13,7 @@ use tl_capture::{
     Capture, CaptureConfig, CaptureState, GameSource, Observation, OutputConfig, PageDesc, Phase,
     Polling, StatusSnapshot,
 };
+use tl_format::test_util::temp_dir;
 use tl_format::{ChunkKind, Reader};
 
 const PAGE_SIZE: usize = 16;
@@ -75,12 +76,6 @@ impl GameSource for FakeGame {
             ("track".into(), "Test: Stage".into()),
         ]
     }
-}
-
-fn temp_dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("tl-capture-pipeline-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    d
 }
 
 fn config(dir: &Path) -> CaptureConfig {

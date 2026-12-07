@@ -101,6 +101,7 @@ pub fn log_panics(path: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tl_format::test_util::temp_dir;
 
     #[test]
     fn named_logs_sit_next_to_the_logger_log() {
@@ -111,8 +112,7 @@ mod tests {
 
     #[test]
     fn line_rotates_once_past_the_limit() {
-        let dir = std::env::temp_dir().join(format!("tl_applog_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = temp_dir("tl-applog");
         let path = dir.join("t.log");
         let mut log = AppLog::open(path.clone());
         log.max_len = 100;

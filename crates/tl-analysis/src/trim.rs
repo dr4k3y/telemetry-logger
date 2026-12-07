@@ -189,7 +189,7 @@ mod tests {
 
     use super::*;
     use crate::{ChannelSource, Columns, Recording, Run};
-    use tl_format::PageInfo;
+    use tl_format::test_util::temp_dir;
 
     /// Decoder whose runs have the given finished flags. It has no trim
     /// plan, so a file with unfinished runs is never rewritten.
@@ -244,21 +244,9 @@ mod tests {
 
     /// A closed recording with a header only, in a folder of its own.
     fn fixture(test: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("tl-analysis-trim-{}-{test}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = temp_dir(&format!("tl-analysis-trim-{test}"));
         let path = dir.join("rec.tlr");
-        let header = Header {
-            qpc_frequency: 1000,
-            start_qpc: 0,
-            start_unix_ms: 0,
-            pages: vec![PageInfo {
-                id: 0,
-                name: "physics".into(),
-                size: 4,
-            }],
-            meta: vec![("game".into(), "fake".into())],
-        };
+        let header = Header::test(&[(0, "physics", 4)], &[("game", "fake")]);
         let bytes = Writer::new(Vec::new(), &header, 1)
             .unwrap()
             .finish(&[])

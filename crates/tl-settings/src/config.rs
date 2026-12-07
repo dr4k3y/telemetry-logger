@@ -252,6 +252,7 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tl_format::test_util::temp_dir;
 
     #[test]
     fn partial_file_uses_defaults_for_the_rest() {
@@ -263,8 +264,7 @@ mod tests {
 
     #[test]
     fn save_and_load_round_trip() {
-        let path =
-            std::env::temp_dir().join(format!("tl-logger-config-{}.toml", std::process::id()));
+        let path = temp_dir("tl-logger-config").join("config.toml");
         let mut c = Config::default();
         c.output.dir = PathBuf::from(r"E:\Recordings");
         c.capture.zstd_level = 3;
@@ -280,8 +280,7 @@ mod tests {
 
     #[test]
     fn old_polling_keys_move_to_acr() {
-        let path =
-            std::env::temp_dir().join(format!("tl-logger-config-old-{}.toml", std::process::id()));
+        let path = temp_dir("tl-logger-config-old").join("config.toml");
         std::fs::write(
             &path,
             "[capture]

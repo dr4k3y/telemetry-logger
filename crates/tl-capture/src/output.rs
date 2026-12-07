@@ -169,12 +169,7 @@ pub fn unique_path(dir: &Path, name: &str, ext: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("tl-capture-test-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        d
-    }
+    use tl_format::test_util::temp_dir;
 
     #[test]
     fn render_and_sanitize() {

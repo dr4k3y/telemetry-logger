@@ -8,8 +8,13 @@ use std::path::{Path, PathBuf};
 
 use tl_acr::{Graphics, Page, Physics, Static};
 use tl_analysis::{GameDecoder, Recording, TrimOutcome, trim_file};
-use tl_format::{ChunkKind, Event, Header, PageInfo, Reader, Writer};
+use tl_format::test_util::temp_dir;
+use tl_format::{ChunkKind, Event, Header, Reader, Writer};
 use zerocopy::{FromZeros, IntoBytes};
+
+mod common;
+
+use common::{page_specs, set_clock};
 
 const FREQ: i64 = 1_000_000;
 const START_QPC: i64 = 5_000_000;
@@ -53,13 +58,6 @@ fn sample(kind: Kind, driving: f64) -> (f32, f32) {
     }
 }
 
-fn set_clock(g: &mut Graphics, s: f32) {
-    let text = format!("{:02}:{:06.3}", (s / 60.0) as u32, s % 60.0);
-    for (dst, c) in g.current_time.iter_mut().zip(text.encode_utf16()) {
-        *dst = c;
-    }
-}
-
 fn at(t: f64) -> i64 {
     START_QPC + (t * FREQ as f64) as i64
 }
@@ -86,22 +84,15 @@ fn write_recording(path: &Path, runs: &[Kind]) {
     let header = Header {
         qpc_frequency: FREQ as u64,
         start_qpc: START_QPC,
-        start_unix_ms: 0,
-        pages: Page::ALL
-            .iter()
-            .enumerate()
-            .map(|(i, p)| PageInfo {
-                id: i as u16,
-                name: p.name().into(),
-                size: p.size() as u32,
-            })
-            .collect(),
-        meta: vec![
-            ("game".into(), "acr".into()),
-            ("layout".into(), "acc-1.8".into()),
-            ("car".into(), "Test Car".into()),
-            ("track".into(), "Test Stage".into()),
-        ],
+        ..Header::test(
+            &page_specs(),
+            &[
+                ("game", "acr"),
+                ("layout", "acc-1.8"),
+                ("car", "Test Car"),
+                ("track", "Test Stage"),
+            ],
+        )
     };
     let phys_id = page_id(&header, Page::Physics);
     let gfx_id = page_id(&header, Page::Graphics);
@@ -168,10 +159,7 @@ fn write_recording(path: &Path, runs: &[Kind]) {
 }
 
 fn fixture(test: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("tl-acr-trim-{}-{test}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("rec.tlr")
+    temp_dir(&format!("tl-acr-trim-{test}")).join("rec.tlr")
 }
 
 fn cleanup(path: &Path) {

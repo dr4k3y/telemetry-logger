@@ -404,6 +404,7 @@ pub fn read_game(path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tl_format::test_util::temp_dir;
     use tl_format::{ChunkHeader, ChunkKind, Codec};
 
     fn chunk(count: u32, raw_len: u32) -> ChunkRef {
@@ -499,15 +500,8 @@ mod tests {
 
     fn header_with(car: &str, track: &str) -> Header {
         Header {
-            qpc_frequency: 1,
-            start_qpc: 0,
             start_unix_ms: 42,
-            pages: Vec::new(),
-            meta: vec![
-                ("game".into(), "acr".into()),
-                ("car".into(), car.into()),
-                ("track".into(), track.into()),
-            ],
+            ..Header::test(&[], &[("game", "acr"), ("car", car), ("track", track)])
         }
     }
 
@@ -557,8 +551,7 @@ mod tests {
 
     #[test]
     fn find_recordings_by_extension_and_depth() {
-        let root = std::env::temp_dir().join(format!("tl-analysis-find-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = temp_dir("tl-analysis-find");
         let deep = root.join("a").join("b");
         std::fs::create_dir_all(&deep).unwrap();
         for p in [
