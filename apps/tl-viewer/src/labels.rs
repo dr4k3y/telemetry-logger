@@ -48,7 +48,6 @@ pub(crate) fn format_clock(s: f32) -> String {
 }
 
 /// Gap to the leader as "+1.234".
-#[cfg_attr(not(test), allow(dead_code))] // T98 uses it.
 pub(crate) fn format_gap(s: f32) -> String {
     format!("+{s:.3}")
 }
@@ -79,7 +78,6 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
 
 /// "YYYY-MM-DD HH:MM" of a Unix time in milliseconds, shifted by the local
 /// UTC offset `offset_s`.
-#[cfg_attr(not(test), allow(dead_code))] // T98 uses it.
 pub(crate) fn format_date(unix_ms: i64, offset_s: i64) -> String {
     let secs = unix_ms.div_euclid(1000) + offset_s;
     let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
@@ -108,7 +106,6 @@ fn offset_from(local: &tl_win::time::LocalTime, now_unix_s: i64) -> i64 {
 }
 
 /// Local UTC offset in seconds (0 when the clock is unavailable).
-#[cfg_attr(not(test), allow(dead_code))] // T98 uses it.
 pub(crate) fn local_offset_s() -> i64 {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

@@ -16,8 +16,12 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Event, Pos2, RawInput, Rect, Vec2};
 use tl_analysis::{Channel, ChannelSource, Columns, Recording, Run, ValueKind};
 use tl_format::Header;
+use tl_games::{RecordingSummary, RunTime};
 
+use crate::files::FileEntry;
+use crate::leaderboard::{BoardChoice, CarFilter};
 use crate::loading::Open;
+use crate::recordings_panel::SideView;
 use crate::{Viewer, XAxis};
 
 /// Frame rate of the channel page (Hz).
@@ -141,6 +145,52 @@ fn synthetic(runs: usize, seconds: f64) -> Open {
     Open::new(rec, cols)
 }
 
+/// Lists `n` ACR recordings on 10 stages with 20 cars, each with three
+/// finished runs, and shows the leaderboard of the first stage.
+fn list_recordings(viewer: &mut Viewer, n: usize) {
+    for i in 0..n {
+        let track = format!("Stage {}", i % 10);
+        let car = format!("Car {}", i % 20);
+        let start = 1_700_000_000_000 + i as i64 * 600_000;
+        let path = PathBuf::from(format!("rec{i}.tlr"));
+        let summary = RecordingSummary {
+            game: "acr".into(),
+            car: car.clone(),
+            track: track.clone(),
+            class: Some("Rally2".into()),
+            start_unix_ms: start,
+            run_count: 4,
+            finished: (0..3)
+                .map(|index| RunTime {
+                    index,
+                    time: 200.0 + ((i * 7 + index * 3) % 50) as f32,
+                })
+                .collect(),
+        };
+        viewer.summaries.insert(path.clone(), Ok(summary));
+        viewer.files.push(FileEntry {
+            path,
+            game: Some("acr".into()),
+            stage: tl_analysis::stage_key_of("acr", &track),
+            track,
+            car,
+            start_unix_ms: start,
+            size: 50_000_000,
+            mtime_ms: start,
+        });
+    }
+    viewer.summary_progress = (n, n);
+    viewer.summary_gen += 1;
+    viewer.settings.board_game = Some("acr".into());
+    viewer.settings.boards.insert(
+        "acr".into(),
+        BoardChoice {
+            track: Some("Stage 0".into()),
+            filter: CarFilter::All,
+        },
+    );
+}
+
 /// Draws one frame at time `t` (s), tessellates it, and returns the time taken.
 fn frame(ctx: &egui::Context, viewer: &mut Viewer, t: f64, pointer: Option<Pos2>) -> Duration {
     frame_with(
@@ -181,19 +231,25 @@ struct Scenario {
     zoom: Option<(f64, f64)>,
     /// The pointer moves 4 px per frame along [`HOVER_Y`], from x = 400.
     hover: bool,
+    /// Recordings listed in the side panel, with their summaries.
+    recordings: usize,
+    /// List shown in the side panel.
+    side: SideView,
 }
 
 /// Height of the pointer in the hover scenario: inside the first channel
 /// plot (the time delta plot above it ends at about y = 193).
 const HOVER_Y: f32 = 280.0;
 
-const SCENARIOS: [Scenario; 3] = [
+const SCENARIOS: [Scenario; 5] = [
     Scenario {
         name: "hover_distance",
         axis: XAxis::Distance,
         playing: false,
         zoom: None,
         hover: true,
+        recordings: 0,
+        side: SideView::Sessions,
     },
     Scenario {
         name: "play_time_full",
@@ -201,6 +257,8 @@ const SCENARIOS: [Scenario; 3] = [
         playing: true,
         zoom: None,
         hover: false,
+        recordings: 0,
+        side: SideView::Sessions,
     },
     Scenario {
         name: "play_time_zoom",
@@ -208,6 +266,26 @@ const SCENARIOS: [Scenario; 3] = [
         playing: true,
         zoom: Some((0.0, 20.0)),
         hover: false,
+        recordings: 0,
+        side: SideView::Sessions,
+    },
+    Scenario {
+        name: "sessions_500",
+        axis: XAxis::Distance,
+        playing: false,
+        zoom: None,
+        hover: false,
+        recordings: 500,
+        side: SideView::Sessions,
+    },
+    Scenario {
+        name: "leaderboard_500",
+        axis: XAxis::Distance,
+        playing: false,
+        zoom: None,
+        hover: false,
+        recordings: 500,
+        side: SideView::Leaderboard,
     },
 ];
 
@@ -269,6 +347,8 @@ fn run_scenario(scenario: Scenario, size: &Size) -> (Stats, Viewer) {
         viewer.playback.playing = true;
         viewer.playback.x = Some(0.0);
     }
+    viewer.settings.side_view = scenario.side;
+    list_recordings(&mut viewer, scenario.recordings);
 
     let ctx = egui::Context::default();
     let mut t = 0.0;

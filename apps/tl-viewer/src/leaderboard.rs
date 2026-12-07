@@ -1,8 +1,5 @@
 //! Models of the recordings panel: the leaderboard of a stage and the rows of
 //! the session list. Pure functions, no UI.
-//!
-//! T98 uses everything here.
-#![allow(dead_code)]
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
