@@ -69,6 +69,22 @@ pub(crate) fn raw_input(size: Vec2, t: f64, events: Vec<Event>) -> RawInput {
     }
 }
 
+/// The events of a left click at `pos`, one list per frame: move there,
+/// press, release. The click is seen in the last frame.
+pub(crate) fn click_frames(pos: Pos2) -> [Vec<Event>; 3] {
+    let button = |pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    [
+        vec![Event::PointerMoved(pos)],
+        vec![button(true)],
+        vec![button(false)],
+    ]
+}
+
 /// Runs one frame of `f` in `ctx` with no window.
 pub(crate) fn run_frame(
     ctx: &egui::Context,
