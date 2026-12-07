@@ -318,6 +318,9 @@ impl GameSource for AcrSource {
             ("sm_version".to_string(), wstr(&s.sm_version)),
             ("ac_version".to_string(), wstr(&s.ac_version)),
         ]);
+        if let Some(class) = crate::cars::class_of(&wstr(&s.car_model)) {
+            m.push((meta::CLASS.to_string(), class.to_string()));
+        }
         push_build(&mut m, &self.build_id);
         m
     }
