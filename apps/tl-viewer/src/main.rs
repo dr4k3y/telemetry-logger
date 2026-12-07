@@ -6,6 +6,7 @@
 mod corners;
 mod files;
 mod labels;
+mod leaderboard;
 mod loading;
 mod map;
 mod overlay_editor;
