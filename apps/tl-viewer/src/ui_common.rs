@@ -14,7 +14,7 @@
 
 use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke, WidgetText};
 
-use crate::theme::{ACCENT, DANGER, M, S, TEXT_MUTED, WARN, XL};
+use crate::theme::{ACCENT, DANGER, M, S, TEXT_MUTED, XL};
 
 /// Colours of an error line and a result line.
 pub(crate) use crate::theme::{ERROR, OK};
@@ -29,7 +29,6 @@ const SEGMENT_GAP: f32 = 2.0;
 /// A section title: strong text, a thin accent line under it, and space M
 /// above it (none at the top of `ui`). Use it instead of `ui.heading` or a
 /// strong label above a group of controls.
-#[allow(dead_code, reason = "used from wave 2 (T119–T124)")]
 pub(crate) fn section(ui: &mut egui::Ui, title: impl Into<String>) -> egui::Response {
     if ui.cursor().top() > ui.max_rect().top() {
         ui.add_space(M);
@@ -50,7 +49,6 @@ pub(crate) fn section(ui: &mut egui::Ui, title: impl Into<String>) -> egui::Resp
 ///
 /// The id comes from the title text, as with `egui::CollapsingHeader::new`,
 /// so a header keeps its open state when it moves to this function.
-#[allow(dead_code, reason = "used from wave 2 (T119–T124)")]
 pub(crate) fn collapsing(title: impl Into<String>) -> egui::CollapsingHeader<'static> {
     egui::CollapsingHeader::new(RichText::new(title).strong())
 }
@@ -58,7 +56,6 @@ pub(crate) fn collapsing(title: impl Into<String>) -> egui::CollapsingHeader<'st
 /// A two-column grid for label and control rows, with spacing [12, 6]. Each
 /// column is at least `label_width` wide (Settings 170, editor properties
 /// 90). Fill it with [`row`]. For more columns, chain `.num_columns(n)`.
-#[allow(dead_code, reason = "used from wave 2 (T119–T124)")]
 pub(crate) fn form_grid(id_salt: impl egui::AsIdSalt, label_width: f32) -> egui::Grid {
     egui::Grid::new(id_salt)
         .num_columns(2)
@@ -93,7 +90,6 @@ pub(crate) fn row<R>(
 ///     s.option(Tab::Overlays, "Overlays").on_hover_text("…");
 /// });
 /// ```
-#[allow(dead_code, reason = "used from wave 2 (T119–T124)")]
 pub(crate) fn segmented<T: PartialEq>(
     ui: &mut egui::Ui,
     value: &mut T,
@@ -136,7 +132,6 @@ pub(crate) struct Segments<'a, T> {
 impl<T: PartialEq> Segments<'_, T> {
     /// Adds the option `value` with its `label`. Chosen when it equals the
     /// current value; a click makes it the current value.
-    #[allow(dead_code, reason = "used from wave 2 (T119–T124)")]
     pub(crate) fn option(&mut self, value: T, label: impl Into<WidgetText>) -> egui::Response {
         let response = self.ui.selectable_value(self.value, value, label.into());
         self.changed |= response.changed();
@@ -145,7 +140,6 @@ impl<T: PartialEq> Segments<'_, T> {
 }
 
 /// Size of a button.
-#[allow(dead_code, reason = "used from wave 2 (T119–T124)")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ButtonSize {
     /// Toolbars, footers and dialogs.
@@ -181,14 +175,12 @@ pub(crate) struct AppButton {
 }
 
 /// The main action of a window, such as Save: accent fill, dark text.
-#[allow(dead_code, reason = "used from wave 2 (T119–T124)")]
 pub(crate) fn primary_button(text: impl Into<String>) -> AppButton {
     AppButton::new(None, text.into(), Role::Primary)
 }
 
 /// A destructive action, such as Delete, Trim or Discard: danger fill,
 /// white text.
-#[allow(dead_code, reason = "used from wave 2 (T119–T124)")]
 pub(crate) fn danger_button(text: impl Into<String>) -> AppButton {
     AppButton::new(None, text.into(), Role::Danger)
 }
@@ -196,7 +188,6 @@ pub(crate) fn danger_button(text: impl Into<String>) -> AppButton {
 /// An icon without text (a `theme::icons` name). The frame shows only on
 /// hover. `tooltip` names the action; it shows on hover, also when the
 /// button is disabled.
-#[allow(dead_code, reason = "used from wave 2 (T119–T124)")]
 pub(crate) fn icon_button(icon: &'static str, tooltip: impl Into<String>) -> AppButton {
     let mut button = AppButton::new(Some(icon), String::new(), Role::Secondary);
     button.tooltip = Some(tooltip.into());
@@ -204,7 +195,6 @@ pub(crate) fn icon_button(icon: &'static str, tooltip: impl Into<String>) -> App
 }
 
 /// An icon in front of the text, as on toolbar buttons.
-#[allow(dead_code, reason = "used from wave 2 (T119–T124)")]
 pub(crate) fn icon_text_button(icon: &'static str, text: impl Into<String>) -> AppButton {
     AppButton::new(Some(icon), text.into(), Role::Secondary)
 }
@@ -221,14 +211,12 @@ impl AppButton {
     }
 
     /// Sets the size: [`ButtonSize::Row`] inside table and list rows.
-    #[allow(dead_code, reason = "used from wave 2 (T119–T124)")]
     pub(crate) fn size(mut self, size: ButtonSize) -> Self {
         self.size = size;
         self
     }
 
     /// Draws the button as the main action of a window.
-    #[allow(dead_code, reason = "used from wave 2 (T119–T124)")]
     pub(crate) fn primary(mut self) -> Self {
         self.role = Role::Primary;
         self
@@ -236,7 +224,6 @@ impl AppButton {
 
     /// Draws the button as a destructive action. An icon button gets a red
     /// icon instead of the danger fill.
-    #[allow(dead_code, reason = "used from wave 2 (T119–T124)")]
     pub(crate) fn danger(mut self) -> Self {
         self.role = Role::Danger;
         self
@@ -291,7 +278,6 @@ impl egui::Widget for AppButton {
 /// while it is set, then clears it on an answer. In a horizontal `ui` (a
 /// table row) everything is on one line; in a vertical `ui` the question
 /// wraps and the buttons go under it. Use [`ButtonSize::Row`] inside rows.
-#[allow(dead_code, reason = "used from wave 2 (T119–T124)")]
 pub(crate) fn confirm_inline(
     ui: &mut egui::Ui,
     question: impl Into<WidgetText>,
@@ -313,7 +299,6 @@ pub(crate) fn confirm_inline(
 
 /// A placeholder for an empty list or view: a large muted icon over a
 /// muted line of text, centred.
-#[allow(dead_code, reason = "used from wave 2 (T119–T124)")]
 pub(crate) fn empty_state(ui: &mut egui::Ui, icon: &str, text: impl Into<String>) {
     ui.vertical_centered(|ui| {
         ui.add_space(M);
@@ -324,7 +309,6 @@ pub(crate) fn empty_state(ui: &mut egui::Ui, icon: &str, text: impl Into<String>
 }
 
 /// A spinner and a line of text: work running in the background.
-#[allow(dead_code, reason = "used from wave 2 (T119–T124)")]
 pub(crate) fn status_spinner(ui: &mut egui::Ui, text: impl Into<WidgetText>) -> egui::Response {
     ui.horizontal(|ui| {
         ui.spinner();
@@ -346,11 +330,9 @@ pub(crate) fn games_text(games: &[String]) -> String {
     }
 }
 
-/// A line under the buttons: a result, a warning, or a problem.
+/// A line under the buttons: a result, or a problem.
 pub(crate) enum Message {
     Info(String),
-    #[allow(dead_code, reason = "used from wave 2 (T119–T124)")]
-    Warn(String),
     Error(String),
 }
 
@@ -359,7 +341,6 @@ impl Message {
     pub(crate) fn show(&self, ui: &mut egui::Ui) {
         match self {
             Self::Info(t) => ui.colored_label(OK, t),
-            Self::Warn(t) => ui.colored_label(WARN, t),
             Self::Error(t) => ui.colored_label(ERROR, t),
         };
     }

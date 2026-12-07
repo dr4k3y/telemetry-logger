@@ -204,7 +204,6 @@ fn every_component_draws() {
         status_spinner(ui, "Listing recordings...");
         for m in [
             Message::Info("done".into()),
-            Message::Warn("careful".into()),
             Message::Error("failed".into()),
         ] {
             m.show(ui);

@@ -31,23 +31,17 @@ pub const WARN: Color32 = Color32::from_rgb(0xf0, 0xb4, 0x3c);
 /// An error line.
 pub const ERROR: Color32 = Color32::from_rgb(0xf2, 0x6d, 0x6d);
 /// Fill of a button with a destructive action.
-#[allow(dead_code, reason = "used by the danger button (T118)")]
 pub const DANGER: Color32 = Color32::from_rgb(0xa8, 0x32, 0x3a);
 /// Where a dragged plot will be dropped. Same value as the first run colour,
 /// but chrome, not data.
-#[allow(dead_code, reason = "plots.rs moves to it in T121")]
 pub const DROP_LINE: Color32 = Color32::from_rgb(0x4e, 0xa1, 0xff);
 /// Dots of a drag handle at rest.
-#[allow(dead_code, reason = "plots.rs moves to it in T121")]
 pub const GRIP: Color32 = Color32::from_gray(120);
 /// Dots of a drag handle while it is hovered or dragged.
-#[allow(dead_code, reason = "plots.rs moves to it in T121")]
 pub const GRIP_ACTIVE: Color32 = Color32::from_gray(210);
 /// Background of the overlay editor canvas.
-#[allow(dead_code, reason = "the overlay editor moves to it in T124")]
 pub const CANVAS_BG: Color32 = Color32::from_gray(24);
 /// Grid lines on the overlay editor canvas (white, 14 of 255 opaque).
-#[allow(dead_code, reason = "the overlay editor moves to it in T124")]
 pub const CANVAS_GRID: Color32 = Color32::from_rgba_premultiplied(14, 14, 14, 14);
 
 /// Background of panels.
@@ -110,10 +104,6 @@ pub fn apply(ctx: &egui::Context) {
 ///
 /// Each icon is a one-glyph string, so it can sit in any label:
 /// `format!("{} Open", icons::OPEN)`.
-#[allow(
-    dead_code,
-    reason = "the icon set is declared in one place; later tasks use the rest"
-)]
 pub mod icons {
     use eframe::egui::{self, FontFamily};
     use egui_phosphor::regular as ph;
