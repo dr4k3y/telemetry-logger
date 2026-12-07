@@ -477,7 +477,9 @@ impl PlotFrame<'_> {
                 } else {
                     (b.min()[0], b.max()[0])
                 };
-                let buckets = pu.response().rect.width().max(100.0) as usize;
+                // One column per physical pixel (see `decimate`).
+                let buckets =
+                    (pu.response().rect.width() * pu.ctx().pixels_per_point()).max(100.0) as usize;
                 for s in runs {
                     let Some(values) = s.open.data.get(&ci) else {
                         continue;

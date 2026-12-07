@@ -24,7 +24,7 @@ The installer is not code-signed, so SmartScreen may warn about an unknown publi
 | `crates/tl-win` | Win32 wrappers: read-only shared memory, QPC, high-resolution timer, thread QoS, process lookup, disk space |
 | `crates/tl-format` | `.tlr` recording format: compressed, self-contained chunks of raw frames; survives crashes |
 | `crates/tl-capture` | Capture pipeline: game source → sampler thread → writer thread, session tracking, output folder handling |
-| `crates/tl-analysis` | Game-neutral recording model for the viewer: channels, runs, lazy channel decoding, time delta, min/max decimation |
+| `crates/tl-analysis` | Game-neutral recording model for the viewer: channels, runs, lazy channel decoding, time delta, per-pixel (M4) decimation |
 | `crates/tl-acr` | Assetto Corsa Rally: shared memory layout (ACC 1.8 compatible), capture source, recording decoder (runs split on restarts, finish detection) |
 | `crates/tl-lmu` | Le Mans Ultimate: own bindings of `LMU_Data` (checked against the game's header), lock-free capture source, recording decoder (laps, lap distance) |
 | `crates/tl-live` | Game-neutral live timing for the overlay: the `LiveSource` interface, reference runs and the delta against the fastest known run |

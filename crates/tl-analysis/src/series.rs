@@ -155,59 +155,84 @@ pub fn nearest_index(xs: &[f64], x: f64) -> Option<usize> {
     Some(if x - xs[i - 1] <= xs[i] - x { i - 1 } else { i })
 }
 
-/// Points of `(xs, ys)` inside `[lo, hi]` (plus one on each side), reduced to
-/// at most ~`2 * buckets` points by keeping the min and max of each bucket.
-/// `xs` must be sorted. Peaks are never lost, unlike plain subsampling.
-pub fn decimate(xs: &[f64], ys: &[f32], lo: f64, hi: f64, buckets: usize) -> Vec<[f64; 2]> {
+/// Points of `(xs, ys)` inside `[lo, hi]` (plus one on each side), reduced
+/// for a plot `columns` pixels wide. `xs` must be sorted.
+///
+/// Each pixel column keeps its first, lowest, highest and last point (M4), so
+/// the line looks the same as one through every point: peaks are never lost
+/// and there is no zigzag pattern of its own. Columns are cut at multiples of
+/// the column width (rounded to a step of 1/8 octave), counted from x = 0 and
+/// not from the left edge of the view, so panning (and playback scrolling the
+/// view) picks the same points for the same data and the line does not
+/// flicker. Unbounded `lo`/`hi` mean the whole data.
+pub fn decimate(xs: &[f64], ys: &[f32], lo: f64, hi: f64, columns: usize) -> Vec<[f64; 2]> {
     let n = xs.len().min(ys.len());
     let start = xs[..n].partition_point(|&x| x < lo).saturating_sub(1);
     let end = (xs[..n].partition_point(|&x| x <= hi) + 1).min(n);
     if start >= end {
         return Vec::new();
     }
-    let len = end - start;
-    let buckets = buckets.max(1);
-    if len <= 2 * buckets {
-        return (start..end)
+    let columns = columns.max(1);
+    let raw = || {
+        (start..end)
             .filter(|&i| ys[i].is_finite())
             .map(|i| [xs[i], f64::from(ys[i])])
-            .collect();
+            .collect()
+    };
+    if end - start <= 2 * columns {
+        return raw();
     }
-    let per = len.div_ceil(buckets);
-    let mut out = Vec::with_capacity(2 * buckets + 2);
+    let (a, b) = if lo.is_finite() && hi.is_finite() && hi > lo {
+        (lo, hi)
+    } else {
+        (xs[start], xs[end - 1])
+    };
+    let Some(w) = column_width((b - a) / columns as f64) else {
+        return raw();
+    };
+    let mut out = Vec::with_capacity(4 * columns + 8);
     let mut i = start;
     while i < end {
-        let j = (i + per).min(end);
-        let (mut lo_i, mut hi_i) = (None::<usize>, None::<usize>);
-        for k in i..j {
-            if !ys[k].is_finite() {
-                continue;
+        let column = (xs[i] / w).floor();
+        // First, lowest, highest and last finite point of the column.
+        let mut picked: Option<[usize; 4]> = None;
+        let mut j = i;
+        while j < end && (xs[j] / w).floor() == column {
+            if ys[j].is_finite() {
+                let p = picked.get_or_insert([j; 4]);
+                if ys[j] < ys[p[1]] {
+                    p[1] = j;
+                }
+                if ys[j] > ys[p[2]] {
+                    p[2] = j;
+                }
+                p[3] = j;
             }
-            if lo_i.is_none_or(|m| ys[k] < ys[m]) {
-                lo_i = Some(k);
-            }
-            if hi_i.is_none_or(|m| ys[k] > ys[m]) {
-                hi_i = Some(k);
-            }
+            j += 1;
         }
-        if let (Some(a), Some(b)) = (lo_i, hi_i) {
-            let (a, b) = if a <= b { (a, b) } else { (b, a) };
-            out.push([xs[a], f64::from(ys[a])]);
-            if b != a {
-                out.push([xs[b], f64::from(ys[b])]);
+        if let Some(mut p) = picked {
+            p.sort_unstable();
+            let mut last = None;
+            for k in p {
+                if last != Some(k) {
+                    out.push([xs[k], f64::from(ys[k])]);
+                    last = Some(k);
+                }
             }
         }
         i = j;
     }
-    // Keep both ends so the line reaches the edges of the visible range.
-    let last = end - 1;
-    if ys[start].is_finite() && out.first().is_none_or(|p| p[0] > xs[start]) {
-        out.insert(0, [xs[start], f64::from(ys[start])]);
-    }
-    if ys[last].is_finite() && out.last().is_none_or(|p| p[0] < xs[last]) {
-        out.push([xs[last], f64::from(ys[last])]);
-    }
     out
+}
+
+/// `w` rounded to a step of 1/8 octave (about 9 %), so a view whose width
+/// wobbles by rounding keeps the same columns. `None` if `w` is not a
+/// positive finite width.
+fn column_width(w: f64) -> Option<f64> {
+    (w.is_finite() && w > 0.0)
+        .then(|| (w.log2() * 8.0).round() / 8.0)
+        .map(f64::exp2)
+        .filter(|w| w.is_finite() && *w > 0.0)
 }
 
 #[cfg(test)]
@@ -282,11 +307,50 @@ mod tests {
         ys[51_234] = 9.0;
         ys[60_000] = -3.0;
         let pts = decimate(&xs, &ys, 50_000.0, 70_000.0, 100);
-        assert!(pts.len() <= 204);
+        // Up to four points per column, at most ~9 % more columns than asked.
+        assert!(pts.len() <= 4 * 112, "{}", pts.len());
         assert!(pts.iter().any(|p| p[1] == 9.0));
         assert!(pts.iter().any(|p| p[1] == -3.0));
         assert!(pts.windows(2).all(|w| w[0][0] <= w[1][0]));
         assert!(pts.first().unwrap()[0] <= 50_000.0 && pts.last().unwrap()[0] >= 70_000.0);
+    }
+
+    #[test]
+    fn panning_keeps_the_points_of_the_data_in_view() {
+        // A noisy signal, 50 samples per column.
+        let xs: Vec<f64> = (0..100_000).map(|i| f64::from(i) * 0.01).collect();
+        let ys: Vec<f32> = (0..100_000)
+            .map(|i| ((i * 7919) % 1000) as f32 / 1000.0)
+            .collect();
+        let a = decimate(&xs, &ys, 100.0, 200.0, 200);
+        // The same view width, moved by a fraction of a column.
+        let b = decimate(&xs, &ys, 100.123, 200.123, 200);
+        let inner = |p: &[[f64; 2]]| -> Vec<[f64; 2]> {
+            p.iter()
+                .copied()
+                .filter(|q| q[0] > 101.0 && q[0] < 199.0)
+                .collect()
+        };
+        assert_eq!(inner(&a), inner(&b));
+        // A view width that differs only by rounding keeps the columns too.
+        let c = decimate(&xs, &ys, 100.0, 200.000_001, 200);
+        assert_eq!(a, c);
+    }
+
+    #[test]
+    fn a_column_keeps_its_first_lowest_highest_and_last_point() {
+        let xs: Vec<f64> = (0..1000).map(f64::from).collect();
+        let ys: Vec<f32> = (0..1000).map(|i| ((i % 10) as f32 - 4.5).abs()).collect();
+        let pts = decimate(&xs, &ys, 0.0, 999.0, 10);
+        assert!(pts.windows(2).all(|w| w[0][0] < w[1][0]));
+        assert!(pts.iter().any(|p| p[1] == 4.5));
+        assert!(pts.iter().any(|p| p[1] == 0.5));
+        assert_eq!(pts.first().unwrap()[0], 0.0);
+        assert_eq!(pts.last().unwrap()[0], 999.0);
+        // Unbounded view: the whole data.
+        let all = decimate(&xs, &ys, f64::NEG_INFINITY, f64::INFINITY, 10);
+        assert_eq!(all.first().unwrap()[0], 0.0);
+        assert_eq!(all.last().unwrap()[0], 999.0);
     }
 
     #[test]
