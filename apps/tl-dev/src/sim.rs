@@ -13,6 +13,7 @@
 
 use std::time::Duration;
 
+use crate::fields::set_nul_terminated;
 use anyhow::{Context, Result, bail};
 use tl_acr::{Graphics, Names, Page, Physics, Static};
 use tl_win::time::duration_to_qpc;
@@ -99,14 +100,6 @@ fn parse_script(script: &str) -> Result<Vec<Step>> {
         .collect()
 }
 
-fn set_wstr(dst: &mut [u16], s: &str) {
-    dst.fill(0);
-    let max = dst.len() - 1; // keep the terminating NUL
-    for (d, c) in dst.iter_mut().take(max).zip(s.encode_utf16()) {
-        *d = c;
-    }
-}
-
 struct Game {
     /// Holds our PID for the logger (only for simulator names).
     _pid_map: Option<OwnedMapping>,
@@ -167,9 +160,9 @@ impl Game {
     fn load_stage(&mut self, stage: Option<&str>) {
         self.statics = Static::new_zeroed();
         if let Some(stage) = stage {
-            set_wstr(&mut self.statics.car_model, "Sim Rally Car");
-            set_wstr(&mut self.statics.track, stage);
-            set_wstr(&mut self.statics.player_name, "Sim Driver");
+            set_nul_terminated(&mut self.statics.car_model, "Sim Rally Car".encode_utf16());
+            set_nul_terminated(&mut self.statics.track, stage.encode_utf16());
+            set_nul_terminated(&mut self.statics.player_name, "Sim Driver".encode_utf16());
             self.statics.max_rpm = 8000;
             self.statics.track_spline_length = 10_000.0;
         }
@@ -242,7 +235,7 @@ impl Game {
         let time = format!("{:02}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000);
         let g = &mut self.graphics;
         g.packet_id = g.packet_id.wrapping_add(1);
-        set_wstr(&mut g.current_time, &time);
+        set_nul_terminated(&mut g.current_time, time.encode_utf16());
         if self.acc_status {
             g.status = acc_status;
             g.session = 4;

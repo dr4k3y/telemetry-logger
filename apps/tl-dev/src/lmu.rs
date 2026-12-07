@@ -24,7 +24,8 @@ use tl_win::ui::QueryEvent;
 use tl_win::{HiResTimer, OwnedMapping, SharedMapping, qpc_frequency, qpc_now};
 use zerocopy::{FromBytes, FromZeros, IntoBytes};
 
-use crate::stats::percentile;
+use crate::fields::set_nul_terminated;
+use crate::stats::spread;
 
 pub const DEFAULT_SIM_SCRIPT: &str = "menu:3,live:60,pause:3,live:30,menu:5";
 
@@ -55,14 +56,6 @@ fn parse_script(script: &str) -> Result<Vec<Step>> {
             })
         })
         .collect()
-}
-
-fn set_str(dst: &mut [u8], s: &str) {
-    dst.fill(0);
-    let max = dst.len() - 1;
-    for (d, b) in dst.iter_mut().take(max).zip(s.bytes()) {
-        *d = b;
-    }
 }
 
 const TRACK_LENGTH: f64 = 2000.0;
@@ -132,21 +125,21 @@ pub fn sim(script: &str, telemetry_hz: f64, scoring_hz: f64, repeat: bool) -> Re
         best_lap_time: 0.0,
     };
     let mut telem = Telemetry::new_zeroed();
-    set_str(&mut telem.vehicle_name, "Sim Racing #7");
-    set_str(&mut telem.track_name, "Sim Circuit");
-    set_str(&mut telem.vehicle_model, "Sim Hypercar");
+    set_nul_terminated(&mut telem.vehicle_name, "Sim Racing #7".bytes());
+    set_nul_terminated(&mut telem.track_name, "Sim Circuit".bytes());
+    set_nul_terminated(&mut telem.vehicle_model, "Sim Hypercar".bytes());
     telem.id = PLAYER_ID;
     let mut scoring = Scoring::new_zeroed();
-    set_str(&mut scoring.track_name, "Sim Circuit");
-    set_str(&mut scoring.player_name, "Sim Driver");
+    set_nul_terminated(&mut scoring.track_name, "Sim Circuit".bytes());
+    set_nul_terminated(&mut scoring.player_name, "Sim Driver".bytes());
     scoring.session = 1;
     scoring.lap_dist = TRACK_LENGTH;
     scoring.num_vehicles = 1;
     let mut veh = VehicleScoring::new_zeroed();
     veh.id = PLAYER_ID;
     veh.is_player = 1;
-    set_str(&mut veh.vehicle_name, "Sim Racing #7");
-    set_str(&mut veh.vehicle_class, "Hypercar");
+    set_nul_terminated(&mut veh.vehicle_name, "Sim Racing #7".bytes());
+    set_nul_terminated(&mut veh.vehicle_class, "Hypercar".bytes());
     map.write(
         tl_lmu::layout::GAME_VERSION_OFFSET,
         &1_000_i32.to_le_bytes(),
@@ -363,22 +356,19 @@ fn print_report(m: &Measurement, freq: f64) {
             .map(|w| (w[1] - w[0]) as f64 / freq * 1e3)
             .collect();
         iv.sort_by(f64::total_cmp);
+        let [min, median, p99, max] = spread(&iv);
         let secs = times
             .last()
             .zip(times.first())
             .map_or(0.0, |(b, a)| (b - a) as f64 / freq);
         println!(
-            "{name:<9} {:>6} updates, {:>6.1} /s; interval ms min {:.2} median {:.2} p99 {:.2} max {:.2}",
+            "{name:<9} {:>6} updates, {:>6.1} /s; interval ms min {min:.2} median {median:.2} p99 {p99:.2} max {max:.2}",
             times.len(),
             if secs > 0.0 {
                 (times.len() - 1) as f64 / secs
             } else {
                 0.0
             },
-            percentile(&iv, 0.0),
-            percentile(&iv, 0.5),
-            percentile(&iv, 0.99),
-            percentile(&iv, 1.0)
         );
     };
     println!();

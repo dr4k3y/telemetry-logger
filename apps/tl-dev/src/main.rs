@@ -15,6 +15,7 @@
 //! ```
 
 mod codec_bench;
+mod fields;
 mod lmu;
 mod pages;
 mod probe;

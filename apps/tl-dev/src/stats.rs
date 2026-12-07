@@ -9,9 +9,22 @@ pub fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[((sorted.len() - 1) as f64 * p).round() as usize]
 }
 
+/// Minimum, median, 99th percentile and maximum of an ascending-sorted
+/// slice, in that order. Every value is `NaN` when the slice is empty.
+pub fn spread(sorted: &[f64]) -> [f64; 4] {
+    [0.0, 0.5, 0.99, 1.0].map(|p| percentile(sorted, p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spread_is_min_median_p99_max() {
+        let v: Vec<f64> = (1..=101).map(f64::from).collect();
+        assert_eq!(spread(&v), [1.0, 51.0, 100.0, 101.0]);
+        assert!(spread(&[]).iter().all(|x| x.is_nan()));
+    }
 
     #[test]
     fn empty_is_nan() {
