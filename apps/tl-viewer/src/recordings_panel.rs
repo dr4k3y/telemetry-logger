@@ -17,6 +17,10 @@ use crate::labels::{file_name, format_clock, format_date, format_day, format_gap
 use crate::leaderboard::{self, BoardChoice, CarFilter, Row, session_row};
 use crate::loading::RunPick;
 use crate::summaries::Summary;
+use crate::theme::{TEXT_MUTED, icons};
+use crate::ui_common::{
+    ButtonSize, form_grid, icon_button, icon_text_button, section, segmented, status_spinner,
+};
 
 /// Which list the recordings panel shows.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -32,6 +36,8 @@ const LIST_HEIGHT: f32 = 240.0;
 const PAD: f32 = 3.0;
 /// Width of the "+" column.
 const PLUS_WIDTH: f32 = 20.0;
+/// Width of the labels (Stage/Track, Cars) of the leaderboard choice grid.
+const GRID_LABEL_WIDTH: f32 = 44.0;
 /// Narrowest width per share of the text columns before columns are hidden.
 const MIN_SHARE: f32 = 70.0;
 
@@ -263,17 +269,9 @@ fn header<const N: usize>(
     let height = ui.spacing().interact_size.y;
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
-    let color = ui.visuals().strong_text_color();
     for (c, span) in cols.iter().zip(spans) {
         if let Some(span) = *span {
-            cell(
-                ui,
-                rect,
-                span,
-                RichText::new(c.title).strong(),
-                c.right,
-                color,
-            );
+            cell(ui, rect, span, c.title, c.right, TEXT_MUTED);
         }
     }
 }
@@ -315,6 +313,8 @@ fn table_row<const N: usize>(
         if let Some(fill) = fill {
             ui.painter().rect_filled(rect, 2.0, fill);
         }
+        // Selected row: accent text on the selection fill (readable, see the
+        // theme tests).
         let color = if look.current {
             v.selection.stroke.color
         } else if look.weak {
@@ -410,12 +410,16 @@ fn plus_button(
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
         egui::Layout::centered_and_justified(egui::Direction::TopDown),
     ));
-    let resp = child.add_enabled(enabled.is_ok(), egui::Button::new("+").small());
-    let resp = match enabled {
-        Ok(()) => resp.on_hover_text("Compare: add to the open recordings"),
-        Err(why) => resp.on_disabled_hover_text(why),
+    let tooltip = match enabled {
+        Ok(()) => "Compare: add to the open recordings",
+        Err(why) => why,
     };
-    resp.clicked()
+    child
+        .add_enabled(
+            enabled.is_ok(),
+            icon_button(icons::ADD, tooltip).size(ButtonSize::Row),
+        )
+        .clicked()
 }
 
 /// Why "+" cannot add a recording of `row_stage` to the open recordings
@@ -460,47 +464,43 @@ fn runs_text(summary: Option<&Summary>, noun: &str) -> String {
 impl Viewer {
     /// Heading, folder, the two views and what was clicked in them.
     pub(crate) fn recordings_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Recordings");
+        section(ui, "Recordings");
         ui.horizontal(|ui| {
-            if ui.button("Folder...").clicked()
+            if ui
+                .add(icon_text_button(icons::FOLDER, "Folder..."))
+                .clicked()
                 && let Some(dir) = rfd::FileDialog::new()
                     .set_directory(self.settings.folder.clone().unwrap_or_default())
                     .pick_folder()
             {
                 self.set_folder(dir, ui.ctx());
             }
-            if ui.button("Refresh").clicked() {
+            if ui
+                .add(icon_text_button(icons::REFRESH, "Refresh"))
+                .clicked()
+            {
                 self.list_folder(ui.ctx());
             }
             if self.listing {
-                ui.spinner();
-                ui.label("Listing recordings...");
+                status_spinner(ui, "Listing recordings...");
             }
         });
         if let Some(dir) = &self.settings.folder {
-            ui.small(dir.display().to_string());
+            ui.label(
+                RichText::new(dir.display().to_string())
+                    .small()
+                    .color(TEXT_MUTED),
+            );
         }
-        ui.horizontal(|ui| {
-            let view = &mut self.settings.side_view;
-            ui.selectable_value(
-                view,
-                SideView::Sessions,
-                RichText::new("Last sessions").strong(),
-            )
-            .on_hover_text("Recordings, newest first");
-            ui.selectable_value(
-                view,
-                SideView::Leaderboard,
-                RichText::new("Leaderboard").strong(),
-            )
-            .on_hover_text("The best time of each car on a stage");
+        segmented(ui, &mut self.settings.side_view, |s| {
+            s.option(SideView::Sessions, "Last sessions")
+                .on_hover_text("Recordings, newest first");
+            s.option(SideView::Leaderboard, "Leaderboard")
+                .on_hover_text("The best time of each car on a stage");
         });
         let (done, total) = self.summary_progress;
         if done < total {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(format!("Reading run times: {done}/{total}"));
-            });
+            status_spinner(ui, format!("Reading run times: {done}/{total}"));
         }
         let action = match self.settings.side_view {
             SideView::Sessions => self.sessions(ui),
@@ -523,12 +523,11 @@ impl Viewer {
                 .count()
         };
         let mut choice = self.settings.game_filter.clone();
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut choice, None, format!("All ({})", count(None)))
+        segmented(ui, &mut choice, |s| {
+            s.option(None, format!("All ({})", count(None)))
                 .on_hover_text("Recordings of every game");
             for g in tl_games::GAMES {
-                ui.selectable_value(
-                    &mut choice,
+                s.option(
                     Some(g.id.to_string()),
                     format!("{} ({})", g.id.to_uppercase(), count(Some(g.id))),
                 )
@@ -661,10 +660,9 @@ impl Viewer {
     fn leaderboard(&mut self, ui: &mut egui::Ui) -> Option<Action> {
         let effective = self.board_game();
         let mut game = effective;
-        ui.horizontal_wrapped(|ui| {
+        segmented(ui, &mut game, |s| {
             for g in tl_games::GAMES {
-                ui.selectable_value(&mut game, g.id, g.id.to_uppercase())
-                    .on_hover_text(g.name);
+                s.option(g.id, g.id.to_uppercase()).on_hover_text(g.name);
             }
         });
         if game != effective {
@@ -741,52 +739,50 @@ impl Viewer {
         noun: &str,
         choice: &mut BoardChoice,
     ) {
-        egui::Grid::new("board_choice")
-            .num_columns(2)
-            .show(ui, |ui| {
-                ui.label(noun);
-                let none = format!("Choose a {}", noun.to_lowercase());
-                egui::ComboBox::from_id_salt("board_track")
-                    .width(ui.available_width().max(120.0))
-                    .truncate()
-                    .selected_text(choice.track.as_deref().unwrap_or(&none))
-                    .show_ui(ui, |ui| {
-                        for (t, n) in &self.board.tracks {
-                            ui.selectable_value(
-                                &mut choice.track,
-                                Some(t.clone()),
-                                format!("{t} ({n})"),
-                            );
-                        }
-                    });
-                ui.end_row();
-                ui.label("Cars");
-                let shown = match &choice.filter {
-                    CarFilter::All => "All cars",
-                    CarFilter::Class(c) | CarFilter::Car(c) => c,
-                };
-                egui::ComboBox::from_id_salt("board_filter")
-                    .width(ui.available_width().max(120.0))
-                    .truncate()
-                    .selected_text(shown)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut choice.filter, CarFilter::All, "All cars");
-                        for c in tl_games::car_classes(game) {
-                            ui.selectable_value(
-                                &mut choice.filter,
-                                CarFilter::Class(c.to_string()),
-                                *c,
-                            );
-                        }
-                        if !self.board.cars.is_empty() {
-                            ui.separator();
-                        }
-                        for c in &self.board.cars {
-                            ui.selectable_value(&mut choice.filter, CarFilter::Car(c.clone()), c);
-                        }
-                    });
-                ui.end_row();
-            });
+        form_grid("board_choice", GRID_LABEL_WIDTH).show(ui, |ui| {
+            ui.label(noun);
+            let none = format!("Choose a {}", noun.to_lowercase());
+            egui::ComboBox::from_id_salt("board_track")
+                .width(ui.available_width().max(120.0))
+                .truncate()
+                .selected_text(choice.track.as_deref().unwrap_or(&none))
+                .show_ui(ui, |ui| {
+                    for (t, n) in &self.board.tracks {
+                        ui.selectable_value(
+                            &mut choice.track,
+                            Some(t.clone()),
+                            format!("{t} ({n})"),
+                        );
+                    }
+                });
+            ui.end_row();
+            ui.label("Cars");
+            let shown = match &choice.filter {
+                CarFilter::All => "All cars",
+                CarFilter::Class(c) | CarFilter::Car(c) => c,
+            };
+            egui::ComboBox::from_id_salt("board_filter")
+                .width(ui.available_width().max(120.0))
+                .truncate()
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut choice.filter, CarFilter::All, "All cars");
+                    for c in tl_games::car_classes(game) {
+                        ui.selectable_value(
+                            &mut choice.filter,
+                            CarFilter::Class(c.to_string()),
+                            *c,
+                        );
+                    }
+                    if !self.board.cars.is_empty() {
+                        ui.separator();
+                    }
+                    for c in &self.board.cars {
+                        ui.selectable_value(&mut choice.filter, CarFilter::Car(c.clone()), c);
+                    }
+                });
+            ui.end_row();
+        });
     }
 }
 
