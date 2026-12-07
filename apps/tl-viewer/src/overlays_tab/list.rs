@@ -44,7 +44,7 @@ impl OverlaysTab {
                     ui.checkbox(&mut w.widget.enabled, "");
                     self.name_cell(ui, WidgetId::Custom(id), &w.widget.name);
                     ui.label("custom");
-                    ui.label(games_text(&w.widget.games));
+                    ui.label(crate::ui_common::games_text(&w.widget.games));
                     ui.horizontal(|ui| {
                         if self.confirm_delete == Some(id) {
                             ui.label("Delete?");
@@ -207,19 +207,6 @@ pub(super) fn widget_name(o: &OverlaysSection, id: WidgetId) -> String {
     }
 }
 
-/// "all games", or the game ids.
-fn games_text(games: &[String]) -> String {
-    if games.is_empty() {
-        "all games".into()
-    } else {
-        games
-            .iter()
-            .map(|g| g.to_uppercase())
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-}
-
 /// The widget as TOML text, the format of an exported file.
 fn widget_toml(w: &Widget) -> Result<String, String> {
     toml::to_string_pretty(w).map_err(|e| e.to_string())
@@ -263,8 +250,11 @@ mod tests {
         assert_eq!(short_name("Pedals"), "Pedals");
         let long = "x".repeat(40);
         assert_eq!(short_name(&long).chars().count(), NAME_CHARS);
-        assert_eq!(games_text(&[]), "all games");
-        assert_eq!(games_text(&["acr".into(), "lmu".into()]), "ACR, LMU");
+        assert_eq!(crate::ui_common::games_text(&[]), "all games");
+        assert_eq!(
+            crate::ui_common::games_text(&["acr".into(), "lmu".into()]),
+            "ACR, LMU"
+        );
     }
 
     #[test]

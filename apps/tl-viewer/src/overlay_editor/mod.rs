@@ -662,7 +662,7 @@ fn games_menu(ui: &mut egui::Ui, games: &mut Vec<String>) {
     let text = if games.is_empty() {
         "All games".to_string()
     } else {
-        games.join(", ").to_uppercase()
+        crate::ui_common::games_text(games)
     };
     ui.menu_button(format!("Games: {text}"), |ui| {
         if ui.selectable_label(games.is_empty(), "All games").clicked() {

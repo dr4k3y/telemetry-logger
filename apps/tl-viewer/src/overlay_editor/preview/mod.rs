@@ -30,7 +30,6 @@ mod loader;
 const PLAY_REPAINT: Duration = Duration::from_millis(33);
 /// Playback speeds offered.
 const SPEEDS: [(f64, &str); 3] = [(0.5, "0.5x"), (1.0, "1x"), (2.0, "2x")];
-const ERROR: egui::Color32 = egui::Color32::from_rgb(0xff, 0x70, 0x70);
 
 // ---------------------------------------------------------------------------
 // Pure helpers
@@ -215,13 +214,10 @@ impl Preview {
             .clone()
             .filter(|d| d.is_dir())
             .or_else(|| crate::files::existing_configured_dir(settings_path));
-        let mut dialog = rfd::FileDialog::new()
+        if let Some(p) = crate::files::tlr_dialog(start)
             .set_title("Preview recording")
-            .add_filter("Telemetry recording", &["tlr"]);
-        if let Some(d) = start {
-            dialog = dialog.set_directory(d);
-        }
-        if let Some(p) = dialog.pick_file() {
+            .pick_file()
+        {
             self.load(ctx, p, widget);
         }
     }
@@ -281,7 +277,7 @@ impl Preview {
                 ui.label(format!("Loading {name}..."));
             }
             if let Some(e) = &self.error {
-                ui.colored_label(ERROR, e);
+                ui.colored_label(crate::ui_common::ERROR, e);
             }
         });
         if !self.showing_recording() {

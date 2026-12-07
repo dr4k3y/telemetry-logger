@@ -21,9 +21,7 @@ impl Viewer {
                 self.settings_window.open();
             }
             if ui.button("Open file...").clicked()
-                && let Some(p) = rfd::FileDialog::new()
-                    .add_filter("Telemetry recording", &["tlr"])
-                    .set_directory(self.settings.folder.clone().unwrap_or_default())
+                && let Some(p) = crate::files::tlr_dialog(Some(self.settings.folder.clone().unwrap_or_default()))
                     .pick_file()
             {
                 self.open_file(ui.ctx(), p, false);
@@ -32,9 +30,7 @@ impl Viewer {
                 .add_enabled(!self.opens.is_empty(), egui::Button::new("Compare file..."))
                 .on_hover_text("Add runs from other recordings of the same stage")
                 .clicked()
-                && let Some(ps) = rfd::FileDialog::new()
-                    .add_filter("Telemetry recording", &["tlr"])
-                    .set_directory(self.settings.folder.clone().unwrap_or_default())
+                && let Some(ps) = crate::files::tlr_dialog(Some(self.settings.folder.clone().unwrap_or_default()))
                     .pick_files()
             {
                 for p in ps {

@@ -14,7 +14,7 @@ use tl_win::ui::NamedEvent;
 
 use crate::overlays_tab::{self, Action, OverlaysTab};
 use crate::trim::{self, Trimmer};
-use crate::ui_common::Message;
+use crate::ui_common::{Message, row};
 
 /// Width of the label column, the same in every section.
 pub(crate) const LABEL_WIDTH: f32 = 170.0;
@@ -366,59 +366,56 @@ impl SettingsWindow {
     fn output_grid(&mut self, ui: &mut egui::Ui) {
         let d = &mut self.draft;
         form_grid("settings_output").show(ui, |ui| {
-            ui.label("Folder");
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.dir_text).desired_width(300.0));
-                if ui.button("Browse...").clicked()
-                    && let Some(dir) = rfd::FileDialog::new()
-                        .set_title("Folder for telemetry recordings")
-                        .set_directory(&self.dir_text)
-                        .pick_folder()
-                {
-                    self.dir_text = dir.display().to_string();
-                }
+            row(ui, "Folder", |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.dir_text).desired_width(300.0));
+                    if ui.button("Browse...").clicked()
+                        && let Some(dir) = rfd::FileDialog::new()
+                            .set_title("Folder for telemetry recordings")
+                            .set_directory(&self.dir_text)
+                            .pick_folder()
+                    {
+                        self.dir_text = dir.display().to_string();
+                    }
+                });
             });
-            ui.end_row();
-
-            ui.label("");
-            ui.checkbox(
-                &mut d.output.per_game_subfolders,
-                "Separate subfolder per game (ACR, LMU, ...)",
-            )
-            .on_hover_text(
-                "The viewer and Trim recordings look for recordings only in these subfolders.",
-            );
-            ui.end_row();
-
-            ui.label("File name");
-            ui.vertical(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut d.output.file_name_template)
-                        .desired_width(300.0),
+            row(ui, "", |ui| {
+                ui.checkbox(
+                    &mut d.output.per_game_subfolders,
+                    "Separate subfolder per game (ACR, LMU, ...)",
+                )
+                .on_hover_text(
+                    "The viewer and Trim recordings look for recordings only in these subfolders.",
                 );
-                ui.small("{date} {time} {game} {car} {track}");
             });
-            ui.end_row();
-
-            ui.label("Low disk warning");
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::DragValue::new(&mut d.output.min_free_gb)
-                        .range(0.0..=1000.0)
-                        .speed(0.1)
-                        .suffix(" GB free"),
-                );
-                let running = self.trimmer.is_some();
-                if ui
-                    .add_enabled(!running, egui::Button::new("Trim recordings..."))
-                    .on_hover_text(trim_help())
-                    .clicked()
-                {
-                    self.confirm_trim = true;
-                    self.message = None;
-                }
+            row(ui, "File name", |ui| {
+                ui.vertical(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.output.file_name_template)
+                            .desired_width(300.0),
+                    );
+                    ui.small("{date} {time} {game} {car} {track}");
+                });
             });
-            ui.end_row();
+            row(ui, "Low disk warning", |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut d.output.min_free_gb)
+                            .range(0.0..=1000.0)
+                            .speed(0.1)
+                            .suffix(" GB free"),
+                    );
+                    let running = self.trimmer.is_some();
+                    if ui
+                        .add_enabled(!running, egui::Button::new("Trim recordings..."))
+                        .on_hover_text(trim_help())
+                        .clicked()
+                    {
+                        self.confirm_trim = true;
+                        self.message = None;
+                    }
+                });
+            });
         });
     }
 
@@ -456,28 +453,26 @@ impl SettingsWindow {
         let d = &mut self.draft;
         ui.heading("Recording");
         form_grid("settings_capture").show(ui, |ui| {
-            ui.label("");
-            ui.checkbox(
-                &mut d.capture.auto_record,
-                "Record automatically while driving",
-            );
-            ui.end_row();
-
-            ui.label("Stop in menu after");
-            ui.add(
-                egui::DragValue::new(&mut d.capture.menu_grace_s)
-                    .range(1..=600)
-                    .suffix(" s"),
-            );
-            ui.end_row();
-
-            ui.label("Stop when paused after");
-            ui.add(
-                egui::DragValue::new(&mut d.capture.idle_timeout_s)
-                    .range(5..=3600)
-                    .suffix(" s"),
-            );
-            ui.end_row();
+            row(ui, "", |ui| {
+                ui.checkbox(
+                    &mut d.capture.auto_record,
+                    "Record automatically while driving",
+                )
+            });
+            row(ui, "Stop in menu after", |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut d.capture.menu_grace_s)
+                        .range(1..=600)
+                        .suffix(" s"),
+                )
+            });
+            row(ui, "Stop when paused after", |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut d.capture.idle_timeout_s)
+                        .range(5..=3600)
+                        .suffix(" s"),
+                )
+            });
         });
     }
 
@@ -487,23 +482,24 @@ impl SettingsWindow {
         ui.heading("Games");
         form_grid("settings_games").show(ui, |ui| {
             for g in tl_games::GAMES {
-                ui.label("");
                 let section = d.games.entry(g.id.to_string()).or_default();
-                ui.checkbox(&mut section.enabled, format!("Record {}", g.name));
-                ui.end_row();
+                row(ui, "", |ui| {
+                    ui.checkbox(&mut section.enabled, format!("Record {}", g.name))
+                });
                 if g.decoder.trims_runs() {
-                    ui.label("");
-                    ui.checkbox(
-                        &mut section.discard_unfinished_runs,
-                        "Keep only finished runs",
-                    )
-                    .on_hover_text(DISCARD_HELP);
-                    ui.end_row();
+                    row(ui, "", |ui| {
+                        ui.checkbox(
+                            &mut section.discard_unfinished_runs,
+                            "Keep only finished runs",
+                        )
+                        .on_hover_text(DISCARD_HELP)
+                    });
                 }
                 if let Some(rate) = g.record_rate {
-                    ui.label(format!("{} {} rate", g.id.to_uppercase(), rate.page));
-                    rate_value(ui, g.id, &rate, &mut section.record_rate_hz);
-                    ui.end_row();
+                    let label = format!("{} {} rate", g.id.to_uppercase(), rate.page);
+                    row(ui, &label, |ui| {
+                        rate_value(ui, g.id, &rate, &mut section.record_rate_hz)
+                    });
                 }
             }
         });
@@ -515,13 +511,15 @@ impl SettingsWindow {
         let d = &mut self.draft;
         egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
             form_grid("settings_advanced").show(ui, |ui| {
-                ui.label("Compression level");
-                ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(&mut d.capture.zstd_level).range(ZSTD_LEVEL_RANGE))
+                row(ui, "Compression level", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut d.capture.zstd_level).range(ZSTD_LEVEL_RANGE),
+                        )
                         .on_hover_text(COMPRESSION_HELP);
-                    ui.label(compression_hint(d.capture.zstd_level));
+                        ui.label(compression_hint(d.capture.zstd_level));
+                    });
                 });
-                ui.end_row();
             });
             ui.small(COMPRESSION_HELP);
 
@@ -533,12 +531,12 @@ impl SettingsWindow {
                 ui.small("Trades CPU use against missed physics steps; see the docs folder.");
                 let section = d.games.entry(g.id.to_string()).or_default();
                 form_grid(("settings_polling", g.id)).show(ui, |ui| {
-                    ui.label("Polling period");
-                    poll_value(ui, &mut section.poll_period_us, default.period);
-                    ui.end_row();
-                    ui.label("Sleep after a physics step");
-                    poll_value(ui, &mut section.poll_after_frame_us, default.after_step);
-                    ui.end_row();
+                    row(ui, "Polling period", |ui| {
+                        poll_value(ui, &mut section.poll_period_us, default.period)
+                    });
+                    row(ui, "Sleep after a physics step", |ui| {
+                        poll_value(ui, &mut section.poll_after_frame_us, default.after_step)
+                    });
                 });
             }
         });

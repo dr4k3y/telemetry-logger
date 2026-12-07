@@ -92,10 +92,8 @@ impl OverlaysTab {
                     .as_ref()
                     .and_then(|p| p.parent())
                     .map_or_else(|| recordings_dir.to_path_buf(), Path::to_path_buf);
-                if let Some(p) = rfd::FileDialog::new()
+                if let Some(p) = crate::files::tlr_dialog(Some(start))
                     .set_title("Reference recording")
-                    .add_filter("Telemetry recording", &["tlr"])
-                    .set_directory(start)
                     .pick_file()
                 {
                     d.reference_file = Some(p);

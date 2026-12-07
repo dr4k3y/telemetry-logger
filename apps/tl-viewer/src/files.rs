@@ -5,6 +5,15 @@ use std::time::SystemTime;
 
 use crate::summaries::FileKey;
 
+/// A file dialog for telemetry recordings, starting in `dir` if given.
+pub(crate) fn tlr_dialog(dir: Option<PathBuf>) -> rfd::FileDialog {
+    let dialog = rfd::FileDialog::new().add_filter("Telemetry recording", &["tlr"]);
+    match dir {
+        Some(d) => dialog.set_directory(d),
+        None => dialog,
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FileEntry {
     pub path: PathBuf,
