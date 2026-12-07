@@ -3,15 +3,14 @@
 
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditState;
-use eframe::egui::{self, Color32, Pos2, RichText, Stroke, Vec2};
+use eframe::egui::{self, Pos2, RichText, Stroke, Vec2};
 use tl_analysis::CommonChannel;
 use tl_widgets::{
     CompileError, Computed, ElementKind, Func, MISSING, Source, TimingValue, Values, Widget,
 };
 
 use super::picker::{Picker, formula_text};
-
-const ERROR: Color32 = Color32::from_rgb(0xff, 0x70, 0x70);
+use crate::ui_common::ERROR;
 
 /// Why `name` cannot name a computed channel of `w` other than channel
 /// `index`, if it cannot.

@@ -34,16 +34,17 @@ struct Spec {
     add: f32,
 }
 
-const fn one(
+/// One row of [`CHANNELS`]. The shape says where its values are.
+const fn spec(
     name: &'static str,
-    offset: usize,
+    shape: Shape,
     kind: ValueKind,
     unit: &'static str,
     scale: f32,
 ) -> Spec {
     Spec {
         name,
-        shape: Shape::One(offset),
+        shape,
         kind,
         unit,
         scale,
@@ -53,46 +54,32 @@ const fn one(
 
 /// One `f64` value.
 const fn f64v(name: &'static str, offset: usize, unit: &'static str, scale: f32) -> Spec {
-    one(name, offset, ValueKind::F64, unit, scale)
+    spec(name, Shape::One(offset), ValueKind::F64, unit, scale)
 }
 
 /// One `f32` value.
 const fn f32v(name: &'static str, offset: usize, unit: &'static str, scale: f32) -> Spec {
-    one(name, offset, ValueKind::F32, unit, scale)
+    spec(name, Shape::One(offset), ValueKind::F32, unit, scale)
 }
 
 /// One `i32` value.
 const fn i32v(name: &'static str, offset: usize, unit: &'static str, scale: f32) -> Spec {
-    one(name, offset, ValueKind::I32, unit, scale)
+    spec(name, Shape::One(offset), ValueKind::I32, unit, scale)
 }
 
 /// One `u8` flag.
 const fn u8v(name: &'static str, offset: usize) -> Spec {
-    one(name, offset, ValueKind::U8, "", 1.0)
+    spec(name, Shape::One(offset), ValueKind::U8, "", 1.0)
 }
 
 /// A vector of three `f64` values.
 const fn vec3(name: &'static str, offset: usize, unit: &'static str, scale: f32) -> Spec {
-    Spec {
-        name,
-        shape: Shape::Vec3(offset),
-        kind: ValueKind::F64,
-        unit,
-        scale,
-        add: 0.0,
-    }
+    spec(name, Shape::Vec3(offset), ValueKind::F64, unit, scale)
 }
 
 /// An `f64` value for each wheel; `field` is its offset in [`Wheel`].
 const fn wheel(name: &'static str, field: usize, unit: &'static str, scale: f32) -> Spec {
-    Spec {
-        name,
-        shape: Shape::Wheel(field),
-        kind: ValueKind::F64,
-        unit,
-        scale,
-        add: 0.0,
-    }
+    spec(name, Shape::Wheel(field), ValueKind::F64, unit, scale)
 }
 
 macro_rules! t {

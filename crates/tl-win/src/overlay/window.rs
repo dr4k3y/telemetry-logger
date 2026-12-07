@@ -253,10 +253,6 @@ impl OverlayWindow {
         }
     }
 
-    pub fn is_interactive(&self) -> bool {
-        self.shared.interactive.get()
-    }
-
     /// Events since the last call.
     pub fn take_events(&self) -> Vec<WindowEvent> {
         std::mem::take(&mut *self.shared.events.borrow_mut())

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use tl_analysis::stage_key_of;
 use tl_games::RecordingSummary;
+use tl_widgets::MISSING;
 
 use crate::labels::{format_clock, format_date};
 use crate::loading::RunPick;
@@ -154,7 +155,7 @@ pub(crate) struct SessionRow {
 
 /// The line for one recording. `track`, `car` and `start_unix_ms` come from
 /// the file header, `summary` from the worker (`None`: not computed yet).
-/// Class and best show "…" while waiting, "?" for an unknown class and "–"
+/// Class and best show "…" while waiting, "?" for an unknown class and MISSING
 /// for no finished run or a failed summary.
 pub(crate) fn session_row(
     track: Option<&str>,
@@ -165,15 +166,15 @@ pub(crate) fn session_row(
 ) -> SessionRow {
     let text = |v: Option<&str>| match v.map(str::trim) {
         Some(t) if !t.is_empty() => t.to_string(),
-        _ => "–".to_string(),
+        _ => MISSING.to_string(),
     };
     let (class, best) = match summary {
         None => ("…".to_string(), "…".to_string()),
-        Some(Err(_)) => ("?".to_string(), "–".to_string()),
+        Some(Err(_)) => ("?".to_string(), MISSING.to_string()),
         Some(Ok(s)) => (
             s.class.clone().unwrap_or_else(|| "?".to_string()),
             s.best()
-                .map_or_else(|| "–".to_string(), |r| format_clock(r.time)),
+                .map_or_else(|| MISSING.to_string(), |r| format_clock(r.time)),
         ),
     };
     SessionRow {
@@ -182,7 +183,7 @@ pub(crate) fn session_row(
         class,
         date: start_unix_ms
             .filter(|ms| *ms > 0)
-            .map_or_else(|| "–".to_string(), |ms| format_date(ms, offset_s)),
+            .map_or_else(|| MISSING.to_string(), |ms| format_date(ms, offset_s)),
         best,
     }
 }
@@ -318,15 +319,18 @@ mod tests {
         );
         let waiting = session_row(Some("Monza"), None, None, None, 0);
         assert_eq!((waiting.class.as_str(), waiting.best.as_str()), ("…", "…"));
-        assert_eq!((waiting.car.as_str(), waiting.date.as_str()), ("–", "–"));
+        assert_eq!(
+            (waiting.car.as_str(), waiting.date.as_str()),
+            (MISSING, MISSING)
+        );
         let unknown = Ok(summary("X", None, 0, &[]));
         let r = session_row(None, Some("X"), Some(1), Some(&unknown), 0);
         assert_eq!(
             (r.stage.as_str(), r.class.as_str(), r.best.as_str()),
-            ("–", "?", "–")
+            (MISSING, "?", MISSING)
         );
         let failed = Err("bad".to_string());
         let r = session_row(None, None, None, Some(&failed), 0);
-        assert_eq!((r.class.as_str(), r.best.as_str()), ("?", "–"));
+        assert_eq!((r.class.as_str(), r.best.as_str()), ("?", MISSING));
     }
 }

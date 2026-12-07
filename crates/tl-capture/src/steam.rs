@@ -41,7 +41,7 @@ pub fn push_build(meta_entries: &mut Vec<(String, String)>, build: &BuildId) {
 
 /// Build id of Steam app `app_id`, from `appmanifest_<id>.acf` in any Steam library.
 #[cfg(windows)]
-pub fn find_build_id(app_id: u32) -> Option<String> {
+pub(crate) fn find_build_id(app_id: u32) -> Option<String> {
     let steam = PathBuf::from(tl_win::registry::read_hkcu_string(
         r"Software\Valve\Steam",
         "SteamPath",
