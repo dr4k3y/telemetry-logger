@@ -14,6 +14,7 @@ mod overlays_tab;
 mod panels;
 mod playback;
 mod plots;
+mod recordings_panel;
 mod settings;
 mod summaries;
 mod trim;
@@ -38,8 +39,10 @@ use tl_analysis::{Channel, Recording, Run};
 use crate::corners::CornerSet;
 use crate::files::FileEntry;
 use crate::labels::run_name;
+use crate::leaderboard::BoardChoice;
 use crate::loading::{Msg, Open, RunPick};
 use crate::overlay_editor::OverlayEditor;
+use crate::recordings_panel::{BoardCache, SideView};
 use crate::settings::{Outcome, SettingsWindow};
 use crate::summaries::{Summary, SummaryWorker};
 
@@ -94,6 +97,12 @@ struct ViewerState {
     show_map: bool,
     /// Game whose recordings are listed (`None`: all games).
     game_filter: Option<String>,
+    /// List shown in the recordings panel.
+    side_view: SideView,
+    /// Game of the leaderboard (`None`: follow the open recording).
+    board_game: Option<String>,
+    /// Stage and car filter of the leaderboard, per game id.
+    boards: HashMap<String, BoardChoice>,
 }
 
 impl Default for ViewerState {
@@ -104,6 +113,9 @@ impl Default for ViewerState {
             axis: XAxis::Distance,
             show_map: true,
             game_filter: None,
+            side_view: SideView::default(),
+            board_game: None,
+            boards: HashMap::new(),
         }
     }
 }
@@ -131,6 +143,10 @@ struct Viewer {
     /// Bumped on every change of `summaries`.
     summary_gen: u64,
     summary_worker: SummaryWorker,
+    /// Leaderboard lists, made again when their inputs change.
+    board: BoardCache,
+    /// Local UTC offset in seconds, read once at start.
+    utc_offset_s: i64,
     /// Open recordings; the first one decides the stage, the others are
     /// recordings of the same stage added for comparison.
     opens: Vec<Open>,
@@ -191,6 +207,8 @@ impl Viewer {
             summary_progress: (0, 0),
             summary_gen: 0,
             summary_worker,
+            board: BoardCache::default(),
+            utc_offset_s: labels::local_offset_s(),
             settings,
             opens: Vec::new(),
             loading: Vec::new(),
@@ -245,6 +263,8 @@ impl Viewer {
             summary_progress: (0, 0),
             summary_gen: 0,
             summary_worker: SummaryWorker::idle(),
+            board: BoardCache::default(),
+            utc_offset_s: 0,
             settings: ViewerState::default(),
             opens,
             loading: Vec::new(),

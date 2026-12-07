@@ -8,7 +8,6 @@ use crate::summaries::FileKey;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FileEntry {
     pub path: PathBuf,
-    pub label: String,
     /// Game id from the file header (`None` if unreadable).
     pub game: Option<String>,
     /// Game and stage from the file header (`None` if unreadable or unnamed).
@@ -102,13 +101,8 @@ pub fn list(dir: &Path) -> Vec<FileEntry> {
     found
         .into_iter()
         .map(|(modified, path, len)| {
-            let stem = path
-                .file_stem()
-                .map(|s| s.to_string_lossy().replace('_', " "))
-                .unwrap_or_default();
             let info = tl_analysis::read_info(&path);
             let mut entry = FileEntry {
-                label: format!("{stem}  ({:.0} MB)", len as f64 / 1e6),
                 size: len,
                 mtime_ms: unix_ms(modified),
                 path,

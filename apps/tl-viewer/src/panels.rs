@@ -1,4 +1,4 @@
-//! Top bar, recordings/runs/channels list and the info panel.
+//! Top bar, runs and channels lists and the info panel.
 
 use eframe::egui::{self, Color32, RichText};
 use tl_analysis::Channel;
@@ -6,7 +6,7 @@ use tl_analysis::Channel;
 use crate::labels::{channel_label, fastest_run, file_letter, file_name, run_label, run_name};
 use crate::map::{map_plot, zoom_map_plot};
 use crate::plots::frame_at;
-use crate::{FASTEST, Shown, UNFINISHED, Viewer, XAxis, files, run_color, update};
+use crate::{FASTEST, Shown, UNFINISHED, Viewer, XAxis, run_color, update};
 
 impl Viewer {
     pub(crate) fn top_bar(&mut self, ui: &mut egui::Ui) {
@@ -142,113 +142,11 @@ impl Viewer {
     }
 
     pub(crate) fn side_panel(&mut self, ui: &mut egui::Ui) {
-        self.recordings_list(ui);
+        self.recordings_panel(ui);
         ui.separator();
         self.runs_list(ui);
         ui.separator();
         self.channels_tree(ui);
-    }
-
-    /// Folder buttons, game selector and the list of recordings.
-    fn recordings_list(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Recordings");
-        ui.horizontal(|ui| {
-            if ui.button("Folder...").clicked()
-                && let Some(dir) = rfd::FileDialog::new()
-                    .set_directory(self.settings.folder.clone().unwrap_or_default())
-                    .pick_folder()
-            {
-                self.set_folder(dir, ui.ctx());
-            }
-            if ui.button("Refresh").clicked() {
-                self.refresh_files(ui.ctx());
-            }
-            if self.listing {
-                ui.spinner();
-                ui.label("Listing recordings...");
-            }
-        });
-        if let Some(dir) = &self.settings.folder {
-            ui.small(dir.display().to_string());
-        }
-        self.game_selector(ui);
-        let filter = self.settings.game_filter.clone();
-        let mut clicked = None;
-        let mut reference = None;
-        let stage = self.stage();
-        let listed: Vec<&files::FileEntry> = self
-            .files
-            .iter()
-            .filter(|f| files::matches_game(f, filter.as_deref()))
-            .collect();
-        if listed.is_empty() {
-            ui.weak(match filter.as_deref() {
-                Some(g) => format!("No {} recordings in this folder", tl_games::name(g)),
-                None => "No .tlr files in this folder".to_string(),
-            });
-        } else {
-            // Only the visible rows are laid out; every row has the same height.
-            let row_height = ui.spacing().interact_size.y;
-            egui::ScrollArea::vertical()
-                .id_salt("files")
-                .max_height(220.0)
-                .show_rows(ui, row_height, listed.len(), |ui, range| {
-                    for &f in &listed[range] {
-                        let current = self.opens.iter().any(|o| o.rec.path == f.path);
-                        let same_stage = stage.is_some() && f.stage == stage;
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(ui.available_width(), row_height),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                // "+" adds the file to the comparison; only for the same stage.
-                                let add = ui
-                                    .add_enabled(
-                                        same_stage && !current,
-                                        egui::Button::new("+").small(),
-                                    )
-                                    .on_hover_text("Compare: add the runs of this recording")
-                                    .on_disabled_hover_text(if current {
-                                        "Already open"
-                                    } else if stage.is_none() {
-                                        "Open a recording first"
-                                    } else {
-                                        "Different stage: only runs of the same stage can be compared"
-                                    });
-                                if add.clicked() {
-                                    clicked = Some((f.path.clone(), true));
-                                }
-                                let text = if stage.is_some() && !same_stage {
-                                    RichText::new(&f.label).weak()
-                                } else {
-                                    RichText::new(&f.label)
-                                };
-                                let label = ui.selectable_label(current, text).on_hover_ui(|ui| {
-                                    ui.label(format!(
-                                        "{}\n{}",
-                                        f.stage.as_deref().unwrap_or("unknown stage"),
-                                        f.path.display()
-                                    ));
-                                });
-                                if label.clicked() {
-                                    clicked = Some((f.path.clone(), false));
-                                }
-                                label.context_menu(|ui| {
-                                    if ui.button("Use as overlay reference").clicked() {
-                                        reference = Some(f.path.clone());
-                                        ui.close();
-                                    }
-                                });
-                            },
-                        );
-                    }
-                });
-        }
-        if let Some((p, add)) = clicked {
-            self.open_file(ui.ctx(), p, add);
-        }
-        if let Some(p) = reference {
-            self.settings_window.open_overlay_reference(p);
-        }
     }
 
     /// Runs of the open recordings: check boxes, colours and the fastest run.
@@ -344,31 +242,6 @@ impl Viewer {
                     }
                 }
             });
-    }
-
-    /// One button per supported game (with its number of recordings) and
-    /// "All": switches the list between games without changing folders.
-    fn game_selector(&mut self, ui: &mut egui::Ui) {
-        let count = |game: Option<&str>| {
-            self.files
-                .iter()
-                .filter(|f| files::matches_game(f, game))
-                .count()
-        };
-        let mut choice = self.settings.game_filter.clone();
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut choice, None, format!("All ({})", count(None)))
-                .on_hover_text("Recordings of every game");
-            for g in tl_games::GAMES {
-                ui.selectable_value(
-                    &mut choice,
-                    Some(g.id.to_string()),
-                    format!("{} ({})", g.id.to_uppercase(), count(Some(g.id))),
-                )
-                .on_hover_text(g.name);
-            }
-        });
-        self.settings.game_filter = choice;
     }
 
     /// Map and values at the cursor; a fixed panel so the plots never move.
