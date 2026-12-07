@@ -20,8 +20,10 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, RichText};
 use tl_settings::Config;
 use tl_settings::overlay_config::{DeltaOverlay, OverlaysSection, ReferenceMode, WidgetId};
+use tl_widgets::EDIT_OUTLINE;
 use tl_win::overlay::{Monitor, monitors};
 
+use crate::ui_common;
 use list::short_name;
 use thumbnail::{Drag, Preview};
 
@@ -114,11 +116,11 @@ impl OverlaysTab {
         self.follow_edit(ui.ctx(), o, settings_path);
         self.keep_selection_valid(o);
 
-        ui.heading("Widgets");
+        ui_common::section(ui, "Widgets");
         let mut action = self.widget_list(ui, o, settings_path);
 
         ui.add_space(6.0);
-        ui.label(RichText::new("Position and look").strong());
+        ui_common::section(ui, "Position and look");
         self.placement(ui, o);
         let buttons = self.buttons(ui);
         if matches!(action, Action::None) {
@@ -126,14 +128,14 @@ impl OverlaysTab {
         }
 
         ui.add_space(6.0);
-        egui::CollapsingHeader::new(RichText::new("Time delta options").strong())
+        ui_common::collapsing("Time delta options")
             .default_open(false)
             .show(ui, |ui| {
                 self.reference(ui, &mut o.delta, recordings_dir);
                 Self::show_options(ui, &mut o.delta);
             });
         ui.add_space(6.0);
-        egui::CollapsingHeader::new(RichText::new("Steering lock per car").strong())
+        ui_common::collapsing("Steering lock per car")
             .default_open(false)
             .show(ui, |ui| self.steering_locks(ui, &mut o.steering_locks));
         action
@@ -162,7 +164,11 @@ impl OverlaysTab {
         let mut action = Action::None;
         ui.horizontal(|ui| {
             let text = if self.is_editing() {
-                RichText::new("Done positioning").color(Color32::from_rgb(0xff, 0xc8, 0x3a))
+                RichText::new("Done positioning").color(Color32::from_rgb(
+                    EDIT_OUTLINE.0,
+                    EDIT_OUTLINE.1,
+                    EDIT_OUTLINE.2,
+                ))
             } else {
                 RichText::new("Position on screen...")
             };
@@ -178,7 +184,7 @@ impl OverlaysTab {
                 action = Action::ToggleEdit;
             }
             if ui
-                .button("Save and show test overlay")
+                .add(ui_common::primary_button("Save and show test overlay"))
                 .on_hover_text(
                     "Saves the settings and shows the overlays with sample values for 10 s",
                 )

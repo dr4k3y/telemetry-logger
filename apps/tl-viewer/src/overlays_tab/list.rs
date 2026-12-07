@@ -2,11 +2,13 @@
 
 use std::path::Path;
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use tl_settings::overlay_config::{OverlaysSection, WidgetId};
 use tl_widgets::{TEMPLATES, Widget, template_widget};
 
 use super::{Action, OverlaysTab};
+use crate::theme::{self, icons};
+use crate::ui_common::{self, ButtonSize};
 
 /// Longest widget name shown in the list before it is cut.
 const NAME_CHARS: usize = 24;
@@ -28,7 +30,7 @@ impl OverlaysTab {
         let mut duplicate = None;
         let mut delete = None;
         let mut export = None;
-        egui::Grid::new("overlay_widgets")
+        ui_common::form_grid("overlay_widgets", 0.0)
             .num_columns(5)
             .spacing([12.0, 4.0])
             .show(ui, |ui| {
@@ -47,24 +49,46 @@ impl OverlaysTab {
                     ui.label(crate::ui_common::games_text(&w.widget.games));
                     ui.horizontal(|ui| {
                         if self.confirm_delete == Some(id) {
-                            ui.label("Delete?");
-                            if ui.small_button("Yes").clicked() {
-                                delete = Some(id);
-                            }
-                            if ui.small_button("No").clicked() {
-                                self.confirm_delete = None;
+                            match ui_common::confirm_inline(
+                                ui,
+                                "Delete?",
+                                "Yes",
+                                "No",
+                                ButtonSize::Row,
+                            ) {
+                                Some(true) => delete = Some(id),
+                                Some(false) => self.confirm_delete = None,
+                                None => {}
                             }
                         } else {
-                            if ui.small_button("Edit...").clicked() {
+                            let row = |button: ui_common::AppButton| button.size(ButtonSize::Row);
+                            if ui
+                                .add(row(ui_common::icon_text_button(icons::EDIT, "Edit...")))
+                                .clicked()
+                            {
                                 action = Action::OpenEditor(Some(id));
                             }
-                            if ui.small_button("Duplicate").clicked() {
+                            if ui
+                                .add(row(ui_common::icon_text_button(
+                                    icons::DUPLICATE,
+                                    "Duplicate",
+                                )))
+                                .clicked()
+                            {
                                 duplicate = Some(id);
                             }
-                            if ui.small_button("Export...").clicked() {
+                            if ui
+                                .add(row(ui_common::icon_text_button(icons::EXPORT, "Export...")))
+                                .clicked()
+                            {
                                 export = Some(id);
                             }
-                            if ui.small_button("Delete").clicked() {
+                            if ui
+                                .add(row(
+                                    ui_common::icon_text_button(icons::DELETE, "Delete").danger()
+                                ))
+                                .clicked()
+                            {
                                 self.confirm_delete = Some(id);
                             }
                         }
@@ -87,7 +111,7 @@ impl OverlaysTab {
         }
 
         ui.horizontal(|ui| {
-            ui.menu_button("New widget...", |ui| {
+            ui.menu_button(format!("{} New widget...", icons::ADD), |ui| {
                 if ui.button("Empty widget").clicked() {
                     action = Action::OpenEditor(None);
                     ui.close();
@@ -106,20 +130,20 @@ impl OverlaysTab {
                     }
                 }
             });
-            if ui.button("Import...").clicked() {
+            if ui.button(format!("{} Import...", icons::IMPORT)).clicked() {
                 self.import_widget(o, settings_path);
             }
         });
         if let Some(msg) = &self.message {
-            ui.label(
-                RichText::new(msg.as_str())
-                    .small()
-                    .color(Color32::from_rgb(0xff, 0x60, 0x60)),
-            );
+            ui.label(RichText::new(msg.as_str()).small().color(theme::ERROR));
         }
-        ui.small(
-            "Shown while driving, over the game in windowed or borderless mode (not in \
+        ui.label(
+            RichText::new(
+                "Shown while driving, over the game in windowed or borderless mode (not in \
              exclusive fullscreen). Started by the logger; nothing is injected into the game.",
+            )
+            .small()
+            .color(theme::TEXT_MUTED),
         );
         action
     }

@@ -7,12 +7,12 @@ use tl_win::overlay::Monitor;
 
 use super::OverlaysTab;
 use super::list::{DELTA_NAME, short_name, widget_name};
-use crate::settings::form_grid;
+use crate::ui_common::form_grid;
 
 impl OverlaysTab {
     /// Widget, monitor, position, size and opacity of the selected widget.
     pub(super) fn placement(&mut self, ui: &mut egui::Ui, o: &mut OverlaysSection) {
-        form_grid("overlay_look").show(ui, |ui| {
+        form_grid("overlay_look", 170.0).show(ui, |ui| {
             ui.label("Widget");
             let mut selected = self.selected;
             egui::ComboBox::from_id_salt("overlay_widget")

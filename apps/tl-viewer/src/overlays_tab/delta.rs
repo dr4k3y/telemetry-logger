@@ -8,7 +8,8 @@ use eframe::egui::{self, RichText};
 use tl_settings::overlay_config::{BAR_RANGE_S, DeltaOverlay, ReferenceMode};
 
 use super::OverlaysTab;
-use crate::settings::form_grid;
+use crate::theme;
+use crate::ui_common::{form_grid, section};
 
 impl OverlaysTab {
     /// Which recording the delta is compared with.
@@ -18,7 +19,7 @@ impl OverlaysTab {
         d: &mut DeltaOverlay,
         recordings_dir: &Path,
     ) {
-        ui.label(RichText::new("Reference").strong());
+        section(ui, "Reference");
         ui.radio_value(
             &mut d.reference,
             ReferenceMode::Session,
@@ -37,17 +38,20 @@ impl OverlaysTab {
             ReferenceMode::Folder,
             "Fastest run of the stage among the recordings in the folder",
         );
-        ui.small(
-            "A recording is used only on its own stage or track. When you beat the reference, \
-             your new best run becomes the reference.",
+        ui.label(
+            RichText::new(
+                "A recording is used only on its own stage or track. When you beat the \
+                 reference, your new best run becomes the reference.",
+            )
+            .small()
+            .color(theme::TEXT_MUTED),
         );
     }
 
     /// What the overlay shows: the bar, the times and the result.
     pub(super) fn show_options(ui: &mut egui::Ui, d: &mut DeltaOverlay) {
-        ui.add_space(6.0);
-        ui.label(RichText::new("Show").strong());
-        form_grid("overlay_show").show(ui, |ui| {
+        section(ui, "Show");
+        form_grid("overlay_show", 170.0).show(ui, |ui| {
             ui.checkbox(&mut d.look.show_bar, "Delta bar");
             ui.add_enabled(
                 d.look.show_bar,

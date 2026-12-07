@@ -6,6 +6,8 @@ use tl_games::Game;
 use tl_settings::overlay_config::{STEERING_LOCK_RANGE, SteeringLock};
 
 use super::OverlaysTab;
+use crate::theme::icons;
+use crate::ui_common::{self, ButtonSize};
 
 impl OverlaysTab {
     /// The per-car steering lock table.
@@ -36,7 +38,14 @@ impl OverlaysTab {
                         .range(STEERING_LOCK_RANGE)
                         .suffix("°"),
                 );
-                if ui.button("Delete").clicked() {
+                if ui
+                    .add(
+                        ui_common::icon_text_button(icons::DELETE, "Delete")
+                            .danger()
+                            .size(ButtonSize::Row),
+                    )
+                    .clicked()
+                {
                     delete = Some(i);
                 }
             });
@@ -45,7 +54,10 @@ impl OverlaysTab {
             locks.remove(i);
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Add").clicked() {
+            if ui
+                .add(ui_common::icon_text_button(icons::ADD, "Add").size(ButtonSize::Row))
+                .clicked()
+            {
                 let game = lock_games()
                     .next()
                     .map_or_else(String::new, |g| g.id.to_string());
