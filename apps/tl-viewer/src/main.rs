@@ -36,7 +36,7 @@ use tl_analysis::{Channel, Recording, Run};
 use crate::corners::CornerSet;
 use crate::files::FileEntry;
 use crate::labels::run_name;
-use crate::loading::{Msg, Open};
+use crate::loading::{Msg, Open, RunPick};
 use crate::overlay_editor::OverlayEditor;
 use crate::settings::{Outcome, SettingsWindow};
 
@@ -124,11 +124,11 @@ struct Viewer {
     /// Open recordings; the first one decides the stage, the others are
     /// recordings of the same stage added for comparison.
     opens: Vec<Open>,
-    /// Recordings being opened: path and whether it is added to the open ones.
-    loading: Vec<(PathBuf, bool)>,
+    /// Recordings being opened: path, whether it is added to the open ones, and the run to show.
+    loading: Vec<(PathBuf, bool, Option<RunPick>)>,
     /// Recordings to add once the recording opened alone has loaded (it
     /// decides the stage, and would otherwise replace them).
-    queued: Vec<PathBuf>,
+    queued: Vec<(PathBuf, Option<RunPick>)>,
     error: Option<String>,
     filter: String,
     /// Cursor position on the x axis (from the previous frame).

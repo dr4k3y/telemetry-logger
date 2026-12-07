@@ -12,9 +12,9 @@ use crate::corners::{corner_label, corner_x_range, step_corner};
 use crate::labels::{
     channel_label, fastest_run, file_letter, file_name, format_clock, run_label, run_name,
 };
-use crate::loading::Open;
+use crate::loading::{Open, RunPick, pick_run};
 use crate::plots::{delta_reference, frame_at, run_ranges};
-use crate::{Shown, XAxis};
+use crate::{Shown, Viewer, XAxis};
 
 fn run(index: usize, frames: std::ops::Range<usize>, finished: bool, stage_time: f32) -> Run {
     let n = frames.len();
@@ -282,4 +282,51 @@ fn car_positions_are_interpolated() {
     assert_eq!(lerp_position(&pos_t, &positions, 1.0), Some([10.0, 20.0]));
     assert_eq!(lerp_position(&pos_t, &positions, 4.9), Some([100.0, 100.0]));
     assert_eq!(lerp_position(&[], &[], 1.0), None);
+}
+
+#[test]
+fn picked_run_is_found_by_index_or_time() {
+    let runs = [
+        run(0, 0..2, true, 90.0),
+        run(1, 2..4, false, 80.0),
+        run(2, 4..6, true, 80.0),
+    ];
+    let pick = |index, time| RunPick { index, time };
+    // Exact index and time.
+    assert_eq!(pick_run(&runs, pick(0, 90.003)), Some(0));
+    // The index shifted: found by time.
+    assert_eq!(pick_run(&runs, pick(5, 80.02)), Some(2));
+    // Unfinished run at the index: the finished one with that time.
+    assert_eq!(pick_run(&runs, pick(1, 80.0)), Some(2));
+    // Nothing near enough.
+    assert_eq!(pick_run(&runs, pick(0, 85.0)), None);
+    assert_eq!(pick_run(&runs, pick(0, 90.1)), None);
+}
+
+#[test]
+fn reopening_the_open_file_with_a_pick_does_not_reload() {
+    let rec = recording(vec![run(0, 0..2, true, 90.0), run(1, 2..4, true, 80.0)], 4);
+    let mut viewer = Viewer::for_bench(vec![Open::new(rec, Vec::new())], Vec::new());
+    let ctx = eframe::egui::Context::default();
+    let path = PathBuf::from("rec.tlr");
+    let pick = Some(RunPick {
+        index: 1,
+        time: 80.0,
+    });
+    viewer.open_file_at(&ctx, path.clone(), false, pick);
+    assert!(viewer.loading.is_empty());
+    assert_eq!(viewer.opens[0].shown, [false, true]);
+    assert!(viewer.reset_view);
+    // Added: the run is ticked, the others stay as they are.
+    viewer.open_file_at(
+        &ctx,
+        path,
+        true,
+        Some(RunPick {
+            index: 0,
+            time: 90.0,
+        }),
+    );
+    assert!(viewer.loading.is_empty());
+    assert_eq!(viewer.opens[0].shown, [true, true]);
 }

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use eframe::egui;
-use tl_analysis::{Channel, Columns, Recording};
+use tl_analysis::{Channel, Columns, Recording, Run};
 
 use crate::Viewer;
 use crate::files::FileEntry;
@@ -22,6 +22,41 @@ pub(crate) enum Msg {
         files: Vec<FileEntry>,
     },
 }
+
+/// A run to show when a recording opens: its index and finish time, as a
+/// summary of the recording recorded them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct RunPick {
+    pub index: usize,
+    pub time: f32,
+}
+
+/// Index of the run `pick` means: the run at its index when finished with
+/// the same time (within 5 ms), else the finished run nearest in time
+/// (within 50 ms). The index may have shifted after the run split changed.
+pub(crate) fn pick_run(runs: &[Run], pick: RunPick) -> Option<usize> {
+    let gap = |r: &Run| (r.stage_time - pick.time).abs();
+    if let Some(r) = runs.get(pick.index)
+        && r.finished
+        && gap(r) <= 0.005
+    {
+        return Some(pick.index);
+    }
+    runs.iter()
+        .enumerate()
+        .filter(|(_, r)| r.finished && gap(r) <= 0.05)
+        .min_by(|(_, a), (_, b)| gap(a).total_cmp(&gap(b)))
+        .map(|(i, _)| i)
+}
+
+/// Tick only run `i` of `open`.
+fn show_only(open: &mut Open, i: usize) {
+    for (k, shown) in open.shown.iter_mut().enumerate() {
+        *shown = k == i;
+    }
+}
+
+const PICK_NOT_FOUND: &str = "The chosen run was not found; showing all runs";
 
 /// Whether a listing with sequence number `seq` is the newest one started,
 /// so its result may replace the list.
@@ -91,7 +126,43 @@ impl Open {
 impl Viewer {
     /// Open `path` alone, or with `add` next to the open recordings (same stage only).
     pub(crate) fn open_file(&mut self, ctx: &egui::Context, path: PathBuf, add: bool) {
-        if add && self.opens.iter().any(|o| o.rec.path == path) {
+        self.open_file_at(ctx, path, add, None);
+    }
+
+    /// Like `open_file`; with `pick` only that run is shown once it is open.
+    pub(crate) fn open_file_at(
+        &mut self,
+        ctx: &egui::Context,
+        path: PathBuf,
+        add: bool,
+        pick: Option<RunPick>,
+    ) {
+        let open_at = self.opens.iter().position(|o| o.rec.path == path);
+        if let Some(at) = open_at
+            && (add || self.opens.len() == 1)
+        {
+            // Already open: no reload, only the chosen run changes.
+            let Some(pick) = pick else {
+                if !add {
+                    self.reset_view = true;
+                    self.view_x = None;
+                }
+                return;
+            };
+            let open = &mut self.opens[at];
+            match pick_run(&open.rec.runs, pick) {
+                Some(i) if add => open.shown[i] = true,
+                Some(i) => show_only(open, i),
+                None => self.error = Some(PICK_NOT_FOUND.into()),
+            }
+            if !add {
+                self.reset_view = true;
+                self.view_x = None;
+            }
+            self.lines.clear();
+            return;
+        }
+        if add && open_at.is_some() {
             return;
         }
         // Decode the channels this game shows while opening (one pass).
@@ -103,13 +174,13 @@ impl Viewer {
             // A file opened alone supersedes everything pending.
             self.loading.clear();
             self.queued.clear();
-        } else if self.loading.iter().any(|(_, a)| !a) {
-            if !self.queued.contains(&path) {
-                self.queued.push(path);
+        } else if self.loading.iter().any(|(_, a, _)| !a) {
+            if !self.queued.iter().any(|(p, _)| *p == path) {
+                self.queued.push((path, pick));
             }
             return;
         }
-        self.loading.push((path.clone(), add));
+        self.loading.push((path.clone(), add, pick));
         self.error = None;
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -175,13 +246,13 @@ impl Viewer {
             match msg {
                 Msg::Opened(path, res) => {
                     lines_changed = true;
-                    let Some(pos) = self.loading.iter().position(|(p, _)| *p == path) else {
+                    let Some(pos) = self.loading.iter().position(|(p, ..)| *p == path) else {
                         continue; // superseded by another file
                     };
-                    let (_, add) = self.loading.remove(pos);
+                    let (_, add, pick) = self.loading.remove(pos);
                     if !add {
-                        for p in std::mem::take(&mut self.queued) {
-                            self.open_file(ctx, p, true);
+                        for (p, pick) in std::mem::take(&mut self.queued) {
+                            self.open_file_at(ctx, p, true, pick);
                         }
                     }
                     match *res {
@@ -197,7 +268,14 @@ impl Viewer {
                                 self.reset_view = true;
                                 self.view_x = None;
                             }
-                            self.opens.push(Open::new(rec, cols));
+                            let mut open = Open::new(rec, cols);
+                            if let Some(pick) = pick {
+                                match pick_run(&open.rec.runs, pick) {
+                                    Some(i) => show_only(&mut open, i),
+                                    None => self.error = Some(PICK_NOT_FOUND.into()),
+                                }
+                            }
+                            self.opens.push(open);
                         }
                         Err(e) => self.error = Some(e),
                     }
