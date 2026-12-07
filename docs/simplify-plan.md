@@ -148,3 +148,13 @@ Report: files changed, items skipped (and why), tests removed (names), test summ
 
 | Task | Commit | Notes |
 |---|---|---|
+| T101 | d0d34b8 | `ACTIVE_VEHICLES_OFFSET` kept `pub`: unused anywhere, `pub(crate)` would fail clippy |
+| T102 | 6f77486 | Reviewer reverted the `CommonChannel` table: longer and less clear than the matches. `is_complete` takes a small `LapEnds` (the live tracker has no `Lap`) |
+| T103 | 7f7bf29 | `Lights::of`/`Wheel::of` return `Option` instead of `From`; four template tests merged into `every_template_is_valid` |
+| T104 | 8143b0f | – |
+| T105 | 636a961 | `labels::format_day` added; no net line saving, shorter functions |
+| T106 | ec9d29a | – |
+| T107 | 9748d19 | Grids not merged (spacing 12 vs 10, label width 170 vs 90) |
+| T108 | 234f689 | Reviewer kept the gear `match` (`gear_label` version was longer); `parse_script` not shared (formats differ) |
+
+Frame bench after wave 1 (mean / p95 ms): hover_distance 6.41/7.50, play_time_full 5.51/6.40, play_time_zoom 2.38/2.93, sessions_500 5.24/5.72, leaderboard_500 5.10/5.73. Before (T106 baseline): 6.76/7.33, 6.02/6.58, 2.64/3.19, 6.00/7.10, 5.67/6.59. No scenario slower.
