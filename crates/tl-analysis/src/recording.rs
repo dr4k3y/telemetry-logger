@@ -33,6 +33,26 @@ pub trait GameDecoder: Sync {
     /// `preload` in the same pass (unknown names are skipped).
     fn open(&self, path: &Path, preload: &[String]) -> Result<(Recording, Columns)>;
 
+    /// Per-recording summary for lists and leaderboards. The default opens
+    /// the whole recording; games override it to read only the pages they
+    /// need.
+    fn summarize(&self, path: &Path) -> Result<RecordingSummary> {
+        let (rec, _) = self.open(path, &[])?;
+        Ok(RecordingSummary::of(&rec, None))
+    }
+
+    /// Car classes of this game in display order. Empty when the game has
+    /// no classes.
+    fn car_classes(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Version of the run splitting and finish rules. Bump it when they
+    /// change, so cached summaries are computed again.
+    fn runs_version(&self) -> u32 {
+        1
+    }
+
     /// Whether the game can remove unfinished runs from a recording (see
     /// [`GameDecoder::trim_plan`]).
     fn trims_runs(&self) -> bool {
@@ -225,13 +245,94 @@ pub fn stage_key_of(game: &str, track: &str) -> Option<String> {
     (!track.is_empty()).then(|| format!("{game}: {track}"))
 }
 
-/// Game id and stage of a recording, read from its header only.
+/// Game, stage, car and start of a recording, read from its header only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileInfo {
     /// Value of the `game` header entry (empty if missing).
     pub game: String,
     /// Stage identity, see [`Recording::stage`].
     pub stage: Option<String>,
+    /// Value of the `car` header entry (empty if missing).
+    pub car: String,
+    /// Value of the `track` header entry (empty if missing).
+    pub track: String,
+    /// Wall-clock start of the recording, milliseconds since the Unix epoch.
+    pub start_unix_ms: i64,
+}
+
+/// Time of one finished run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RunTime {
+    /// Same as [`Run::index`].
+    pub index: usize,
+    /// Run time in seconds.
+    pub time: f32,
+}
+
+/// What lists and leaderboards need to know about a recording.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordingSummary {
+    pub game: String,
+    pub car: String,
+    pub track: String,
+    /// One of the decoder's `car_classes()`; `None` when unknown.
+    pub class: Option<String>,
+    pub start_unix_ms: i64,
+    pub run_count: usize,
+    /// Finished runs in recording order; times are finite and above zero.
+    pub finished: Vec<RunTime>,
+}
+
+impl RecordingSummary {
+    /// Summary of an opened recording.
+    pub fn of(rec: &Recording, class: Option<String>) -> Self {
+        Self::from_runs(
+            &rec.header,
+            rec.runs.iter().map(|r| (r.index, r.stage_time, r.finished)),
+            class,
+        )
+    }
+
+    /// Summary from `(index, time, finished)` of every run. Unfinished runs
+    /// and times that are not finite or not above zero are not listed in
+    /// `finished`, but still count in `run_count`.
+    pub fn from_runs(
+        header: &Header,
+        runs: impl IntoIterator<Item = (usize, f32, bool)>,
+        class: Option<String>,
+    ) -> Self {
+        let meta = |key| header.meta(key).unwrap_or("").to_string();
+        let mut run_count = 0;
+        let mut finished = Vec::new();
+        for (index, time, done) in runs {
+            run_count += 1;
+            if done && time.is_finite() && time > 0.0 {
+                finished.push(RunTime { index, time });
+            }
+        }
+        Self {
+            game: meta(tl_format::meta::GAME),
+            car: meta(tl_format::meta::CAR),
+            track: meta(tl_format::meta::TRACK),
+            class,
+            start_unix_ms: header.start_unix_ms,
+            run_count,
+            finished,
+        }
+    }
+
+    /// Fastest finished run. The first wins a tie.
+    pub fn best(&self) -> Option<RunTime> {
+        self.finished
+            .iter()
+            .copied()
+            .min_by(|a, b| a.time.total_cmp(&b.time))
+    }
+
+    /// Stage identity, see [`stage_key_of`].
+    pub fn stage(&self) -> Option<String> {
+        stage_key_of(&self.game, &self.track)
+    }
 }
 
 /// The item whose run is the fastest finished one (lowest stage time). On a
@@ -282,6 +383,12 @@ pub fn read_info(path: &Path) -> Option<FileInfo> {
     Some(FileInfo {
         game: header.meta(tl_format::meta::GAME).unwrap_or("").to_string(),
         stage: stage_key(header),
+        car: header.meta(tl_format::meta::CAR).unwrap_or("").to_string(),
+        track: header
+            .meta(tl_format::meta::TRACK)
+            .unwrap_or("")
+            .to_string(),
+        start_unix_ms: header.start_unix_ms,
     })
 }
 
@@ -388,6 +495,64 @@ mod tests {
         assert!(fastest_finished(none, |x| &x.1).is_none());
         let empty: Vec<Run> = Vec::new();
         assert!(fastest_finished(empty, |r| r).is_none());
+    }
+
+    fn header_with(car: &str, track: &str) -> Header {
+        Header {
+            qpc_frequency: 1,
+            start_qpc: 0,
+            start_unix_ms: 42,
+            pages: Vec::new(),
+            meta: vec![
+                ("game".into(), "acr".into()),
+                ("car".into(), car.into()),
+                ("track".into(), track.into()),
+            ],
+        }
+    }
+
+    #[test]
+    fn from_runs_keeps_only_valid_finished_times() {
+        let h = header_with("Car", "Stage");
+        let runs = [
+            (0, 10.0, true),
+            (1, 9.0, false),
+            (2, f32::NAN, true),
+            (3, 0.0, true),
+            (4, f32::INFINITY, true),
+            (5, 12.5, true),
+        ];
+        let s = RecordingSummary::from_runs(&h, runs, Some("R5".into()));
+        assert_eq!(s.run_count, 6);
+        let time = |index, time| RunTime { index, time };
+        assert_eq!(s.finished, [time(0, 10.0), time(5, 12.5)]);
+        assert_eq!((s.car.as_str(), s.track.as_str()), ("Car", "Stage"));
+        assert_eq!(s.class.as_deref(), Some("R5"));
+        assert_eq!(s.start_unix_ms, 42);
+    }
+
+    #[test]
+    fn best_is_lowest_and_first_wins_a_tie() {
+        let h = header_with("Car", "Stage");
+        let runs = [(0, 5.0, true), (1, 4.0, true), (2, 4.0, true)];
+        let s = RecordingSummary::from_runs(&h, runs, None);
+        assert_eq!(
+            s.best(),
+            Some(RunTime {
+                index: 1,
+                time: 4.0
+            })
+        );
+        let none = RecordingSummary::from_runs(&h, [(0, 5.0, false)], None);
+        assert_eq!(none.best(), None);
+    }
+
+    #[test]
+    fn summary_stage_matches_stage_key_of() {
+        let s = RecordingSummary::from_runs(&header_with("Car", " Stage "), [], None);
+        assert_eq!(s.stage(), stage_key_of("acr", " Stage "));
+        let blank = RecordingSummary::from_runs(&header_with("Car", ""), [], None);
+        assert_eq!(blank.stage(), None);
     }
 
     #[test]

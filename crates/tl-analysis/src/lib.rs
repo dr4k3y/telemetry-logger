@@ -17,7 +17,7 @@ pub use common::{CommonChannel, gear_label};
 pub use corners::{Corner, Turn, find_corners, run_corners, run_path, segment_time};
 pub use decode::{Preloader, Scanned, check_game, open_checked, page_id, scan_pages};
 pub use recording::{
-    ChannelSource, Columns, FileInfo, GameDecoder, Recording, Run, column, fastest_finished,
-    find_recordings, frame_count, read_game, read_info, stage_key_of,
+    ChannelSource, Columns, FileInfo, GameDecoder, Recording, RecordingSummary, Run, RunTime,
+    column, fastest_finished, find_recordings, frame_count, read_game, read_info, stage_key_of,
 };
 pub use trim::{TrimOutcome, TrimPlan, trim_file};
