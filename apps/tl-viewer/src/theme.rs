@@ -134,6 +134,10 @@ pub mod icons {
     pub const UPDATE: &str = ph::ARROW_CIRCLE_UP;
     pub const UP: &str = ph::CARET_UP;
     pub const DOWN: &str = ph::CARET_DOWN;
+    pub const MINIMISE: &str = ph::MINUS;
+    pub const MAXIMISE: &str = ph::SQUARE;
+    pub const RESTORE: &str = ph::COPY;
+    pub const CLOSE: &str = ph::X;
 
     /// Adds the icon font as the last fallback of the proportional family.
     /// The icons sit in the private use area, so no text font is shadowed,

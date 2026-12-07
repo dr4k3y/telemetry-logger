@@ -120,6 +120,8 @@ The viewer is always dark. `theme::apply` (`apps/tl-viewer/src/theme.rs`) runs o
 
 **The colour rule:** chrome colours come from `theme`. Data colours come from `tl_widgets::palette` and are shared with the overlay. Data colours are the run colours, gain and loss, best, unfinished, and the overlay background and text. Never mix the two, even when the values are equal, so that a change to one never changes the other.
 
+The overlay editor window has no Windows frame. `apps/tl-viewer/src/title_bar.rs` draws its title bar in the theme (title, drag to move, double click to maximise, minimise, maximise and close buttons) and resizes it from the edges. The close button asks the window to close, so the unsaved-changes question still comes up.
+
 The tray icon colours (`apps/tl-logger/src/tray/`, `icons.rs`) copy the palette and theme values by hand, because `tl-logger` does not depend on `tl-widgets` or the viewer.
 
 ## Viewer recordings panel

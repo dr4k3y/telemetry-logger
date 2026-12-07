@@ -18,6 +18,7 @@ mod recordings_panel;
 mod settings;
 mod summaries;
 mod theme;
+mod title_bar;
 mod trim;
 mod ui_common;
 mod update;

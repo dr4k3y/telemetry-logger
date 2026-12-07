@@ -89,6 +89,9 @@ impl OverlayEditor {
         let s = self.session.as_mut()?;
         let builder = ViewportBuilder::default()
             .with_title(s.title())
+            // Our own title bar in the theme (`title_bar`), as the Settings
+            // window has.
+            .with_decorations(false)
             .with_inner_size(WINDOW_SIZE)
             .with_min_inner_size([900.0, 520.0]);
         let id = ViewportId::from_hash_of("overlay_editor");
@@ -262,6 +265,8 @@ impl Session {
             self.picker.set_game(&game);
         }
 
+        let window = ui.max_rect();
+        crate::title_bar::show(ui, "oe_title", &self.title());
         let mut want_save = false;
         egui::Panel::top("oe_top").show(ui, |ui| {
             want_save = self.top_bar(ui);
@@ -304,6 +309,7 @@ impl Session {
         if self.confirm_close {
             saved = self.confirm(&ctx).or(saved);
         }
+        crate::title_bar::edges(ui, window);
         self.record(&ctx);
         if self.checking {
             self.unsaved = self.dirty();
