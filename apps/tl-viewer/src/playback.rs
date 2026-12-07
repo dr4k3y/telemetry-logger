@@ -10,6 +10,8 @@ use tl_analysis::Run;
 use tl_analysis::series::time_at_distance;
 
 use crate::plots::delta_reference;
+use crate::theme::icons;
+use crate::ui_common::icon_text_button;
 use crate::{Viewer, XAxis, x_axis};
 
 /// Playback speeds offered in the selector.
@@ -49,13 +51,13 @@ impl Default for Playback {
 impl Viewer {
     /// Play/Pause button, speed and playhead time, shown above the plots.
     pub(crate) fn playback_controls(&mut self, ui: &mut egui::Ui) {
-        let label = if self.playback.playing {
-            "Pause"
+        let button = if self.playback.playing {
+            icon_text_button(icons::PAUSE, "Pause")
         } else {
-            "Play"
+            icon_text_button(icons::PLAY, "Play")
         };
         if ui
-            .button(label)
+            .add(button)
             .on_hover_text(
                 "Play the runs in real time (Space). Switches the x axis to time and keeps the zoom; the view follows the playhead. Click a plot to move the playhead.",
             )

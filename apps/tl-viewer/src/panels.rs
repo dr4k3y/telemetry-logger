@@ -1,18 +1,22 @@
 //! Top bar, runs and channels lists and the info panel.
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use tl_analysis::Channel;
 
 use crate::labels::{channel_label, fastest_run, file_letter, file_name, run_label, run_name};
 use crate::map::{map_plot, zoom_map_plot};
 use crate::plots::frame_at;
+use crate::theme::{ERROR, TEXT_MUTED, WARN, icons};
+use crate::ui_common::{
+    ButtonSize, collapsing, icon_button, icon_text_button, section, segmented, status_spinner,
+};
 use crate::{FASTEST, Shown, UNFINISHED, Viewer, XAxis, run_color, update};
 
 impl Viewer {
     pub(crate) fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if ui
-                .button("Settings")
+                .add(icon_text_button(icons::SETTINGS, "Settings"))
                 .on_hover_text(
                     "Logger settings: recordings folder, file names, automatic recording, in-game overlay",
                 )
@@ -20,14 +24,19 @@ impl Viewer {
             {
                 self.settings_window.open();
             }
-            if ui.button("Open file...").clicked()
+            if ui
+                .add(icon_text_button(icons::OPEN, "Open file..."))
+                .clicked()
                 && let Some(p) = crate::files::tlr_dialog(Some(self.settings.folder.clone().unwrap_or_default()))
                     .pick_file()
             {
                 self.open_file(ui.ctx(), p, false);
             }
             if ui
-                .add_enabled(!self.opens.is_empty(), egui::Button::new("Compare file..."))
+                .add_enabled(
+                    !self.opens.is_empty(),
+                    icon_text_button(icons::COMPARE, "Compare file..."),
+                )
                 .on_hover_text("Add runs from other recordings of the same stage")
                 .clicked()
                 && let Some(ps) = crate::files::tlr_dialog(Some(self.settings.folder.clone().unwrap_or_default()))
@@ -40,8 +49,10 @@ impl Viewer {
             ui.separator();
             ui.label("X axis:");
             let before = self.settings.axis;
-            ui.radio_value(&mut self.settings.axis, XAxis::Distance, "Distance");
-            ui.radio_value(&mut self.settings.axis, XAxis::Time, "Time");
+            segmented(ui, &mut self.settings.axis, |s| {
+                s.option(XAxis::Distance, "Distance");
+                s.option(XAxis::Time, "Time");
+            });
             if self.settings.axis != before {
                 // With a corner selected, stay on it on the new axis.
                 match self.selected_corner.and_then(|i| self.corner_zoom(i)) {
@@ -55,8 +66,7 @@ impl Viewer {
             ui.checkbox(&mut self.settings.show_map, "Map");
             ui.separator();
             if let Some((p, ..)) = self.loading.first() {
-                ui.spinner();
-                ui.label(format!("Loading {}", file_name(p)));
+                status_spinner(ui, format!("Loading {}", file_name(p)));
             } else if let [o] = self.opens.as_slice() {
                 ui.label(RichText::new(format!("{}  |  {}", o.rec.car(), o.rec.track())).strong());
                 ui.label(format!(
@@ -69,13 +79,16 @@ impl Viewer {
                 ui.label(format!("{} recordings", self.opens.len()));
             }
             if self.opens.iter().any(|o| o.rec.damaged_tail.is_some()) {
-                ui.colored_label(Color32::ORANGE, "a file was not closed cleanly");
+                ui.colored_label(
+                    WARN,
+                    format!("{} a file was not closed cleanly", icons::WARNING),
+                );
             }
             if self.opens.iter().any(|o| !o.pending.is_empty()) {
                 ui.spinner();
             }
             if let Some(e) = &self.error {
-                ui.colored_label(Color32::LIGHT_RED, e);
+                ui.colored_label(ERROR, format!("{} {e}", icons::WARNING));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.version_button(ui);
@@ -102,7 +115,7 @@ impl Viewer {
             }
             update::State::Failed(e) => {
                 if ui
-                    .button(RichText::new(current).color(Color32::ORANGE))
+                    .button(RichText::new(current).color(WARN))
                     .on_hover_text(format!("{e}\nClick to check again."))
                     .clicked()
                 {
@@ -110,11 +123,11 @@ impl Viewer {
                 }
             }
             update::State::Available(r) => {
-                let text = RichText::new(format!("Update to {}", r.version))
-                    .color(Color32::BLACK)
-                    .strong();
                 if ui
-                    .add(egui::Button::new(text).fill(Color32::from_rgb(0x3c, 0xc8, 0x6e)))
+                    .add(
+                        icon_text_button(icons::UPDATE, format!("Update to {}", r.version))
+                            .primary(),
+                    )
                     .on_hover_text(format!(
                         "Download {} and install it (the viewer and the logger are closed and started again; settings and recordings are kept).\n{}",
                         r.asset, r.url
@@ -148,9 +161,9 @@ impl Viewer {
     /// Runs of the open recordings: check boxes, colours and the fastest run.
     fn runs_list(&mut self, ui: &mut egui::Ui) {
         let noun = self.run_noun;
-        ui.heading(format!("{noun}s"));
+        section(ui, format!("{noun}s"));
         if self.opens.is_empty() {
-            ui.weak("Open a recording");
+            ui.label(RichText::new("Open a recording").color(TEXT_MUTED));
         }
         let multi = self.opens.len() > 1;
         let fastest = fastest_run(&self.opens);
@@ -160,8 +173,10 @@ impl Viewer {
             if multi {
                 ui.horizontal(|ui| {
                     if ui
-                        .small_button("x")
-                        .on_hover_text("Remove from the comparison")
+                        .add(
+                            icon_button(icons::REMOVE, "Remove from the comparison")
+                                .size(ButtonSize::Row),
+                        )
                         .clicked()
                     {
                         remove = Some(fi);
@@ -203,11 +218,13 @@ impl Viewer {
             self.view_x = None;
         }
         if multi {
-            ui.small(
+            help_line(
+                ui,
                 "Δt is measured against the fastest ticked finished run (or the first ticked run).",
             );
         } else if !self.opens.is_empty() {
-            ui.small(
+            help_line(
+                ui,
                 "Use + next to a recording of the same stage to compare runs from several files.",
             );
         }
@@ -215,7 +232,7 @@ impl Viewer {
 
     /// Channel filter and the channels, grouped by field.
     fn channels_tree(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Channels");
+        section(ui, "Channels");
         ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("filter"));
         egui::ScrollArea::vertical()
             .id_salt("channels")
@@ -227,7 +244,7 @@ impl Viewer {
                     {
                         channel_checkbox(ui, &mut self.channels, &self.catalog[k]);
                     } else {
-                        egui::CollapsingHeader::new(field)
+                        collapsing(field)
                             .id_salt(field)
                             .default_open(!self.filter.is_empty())
                             .show(ui, |ui| {
@@ -251,6 +268,7 @@ impl Viewer {
         let mut clicked = None;
         egui::ScrollArea::vertical().id_salt("info").show(ui, |ui| {
             if self.settings.show_map {
+                section(ui, "Map");
                 map_plot(ui, &runs, axis, hover_x, corners, selected);
                 ui.add_space(4.0);
                 zoom_map_plot(ui, &runs, axis, hover_x, view_x, corners, selected);
@@ -260,12 +278,18 @@ impl Viewer {
                 clicked = crate::corners::corner_times_table(ui, &runs, list, selected);
                 ui.separator();
             }
+            section(ui, "Cursor values");
             values_or_help(ui, &runs, axis, hover_x, &self.channels, &self.catalog);
         });
         if let Some(i) = clicked {
             self.select_corner(Some(i));
         }
     }
+}
+
+/// A short help line in small, muted text.
+fn help_line(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).small().color(TEXT_MUTED));
 }
 
 /// Channels of `catalog` grouped by field, in catalog order. Each entry holds
@@ -308,9 +332,12 @@ pub(crate) fn values_or_help(
     match hover_x {
         Some(x) => cursor_values(ui, runs, axis, x, channels, catalog),
         None => {
-            ui.weak("Hover a plot to see values here.");
-            ui.weak(
-                "Drag to pan; hold the left button and scroll up/down (or Ctrl + wheel) to zoom; double click to reset.",
+            ui.label(RichText::new("Hover a plot to see values here.").color(TEXT_MUTED));
+            ui.label(
+                RichText::new(
+                    "Drag to pan; hold the left button and scroll up/down (or Ctrl + wheel) to zoom; double click to reset.",
+                )
+                .color(TEXT_MUTED),
             );
         }
     }

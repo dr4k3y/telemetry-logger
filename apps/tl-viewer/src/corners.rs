@@ -10,6 +10,8 @@ use tl_analysis::series::time_at_distance;
 use tl_analysis::{Corner, Run, Turn, find_corners, run_path};
 
 use crate::plots::delta_reference;
+use crate::theme::{TEXT_MUTED, icons};
+use crate::ui_common::{collapsing, icon_button};
 use crate::{Viewer, XAxis};
 
 /// Corners of the reference run, kept until the reference changes.
@@ -99,7 +101,7 @@ impl Viewer {
         ui.horizontal(|ui| {
             ui.label("Corner:");
             let Some(list) = list else {
-                ui.weak("No corners found");
+                ui.label(egui::RichText::new("No corners found").color(TEXT_MUTED));
                 return;
             };
             let len = list.len();
@@ -107,8 +109,11 @@ impl Viewer {
                 step_corner(choice, len, false),
                 step_corner(choice, len, true),
             );
-            if arrow_button(ui, prev.is_some(), true)
-                .on_hover_text("Previous corner (Left arrow)")
+            if ui
+                .add_enabled(
+                    prev.is_some(),
+                    icon_button(icons::PREV, "Previous corner (Left arrow)"),
+                )
                 .clicked()
             {
                 choice = prev;
@@ -128,13 +133,16 @@ impl Viewer {
                 .on_hover_text(
                     "Corners are found on the reference run: the fastest finished shown run, else the first shown run.",
                 );
-            if arrow_button(ui, next.is_some(), false)
-                .on_hover_text("Next corner (Right arrow)")
+            if ui
+                .add_enabled(
+                    next.is_some(),
+                    icon_button(icons::NEXT, "Next corner (Right arrow)"),
+                )
                 .clicked()
             {
                 choice = next;
             }
-            ui.weak(format!("{len} corners"));
+            ui.label(egui::RichText::new(format!("{len} corners")).color(TEXT_MUTED));
         });
         if choice != self.selected_corner {
             self.select_corner(choice);
@@ -173,45 +181,6 @@ pub(crate) fn corner_label(c: &Corner) -> String {
     format!("T{}  {}", c.number, turn_angle(c))
 }
 
-/// A square button with a filled triangle pointing left or right. The
-/// default fonts have no arrow glyphs, so the triangle is painted instead.
-/// A disabled button is drawn faded.
-pub(crate) fn arrow_button(ui: &mut egui::Ui, enabled: bool, left: bool) -> egui::Response {
-    let side = ui.spacing().interact_size.y;
-    let response = ui.add_enabled(
-        enabled,
-        egui::Button::new("").min_size(egui::vec2(side, side)),
-    );
-    let colour = if enabled {
-        ui.style().interact(&response).fg_stroke.color
-    } else {
-        ui.visuals().weak_text_color()
-    };
-    ui.painter().add(egui::Shape::convex_polygon(
-        triangle_points(response.rect, left).to_vec(),
-        colour,
-        egui::Stroke::NONE,
-    ));
-    response
-}
-
-/// Corners of a triangle inside `rect`, centred on it, pointing left or
-/// right. The tip is on the middle line and the base is on the far side.
-pub(crate) fn triangle_points(rect: egui::Rect, left: bool) -> [egui::Pos2; 3] {
-    let c = rect.center();
-    let half_w = rect.width() * 0.2;
-    let half_h = rect.height() * 0.3;
-    // `dir` is the direction from the base to the tip.
-    let dir = if left { -1.0 } else { 1.0 };
-    let tip = egui::pos2(c.x + dir * half_w, c.y);
-    let base_x = c.x - dir * half_w;
-    [
-        tip,
-        egui::pos2(base_x, c.y - half_h),
-        egui::pos2(base_x, c.y + half_h),
-    ]
-}
-
 /// Colour of a corner time that is slower than the reference.
 const LOSS: egui::Color32 = egui::Color32::from_rgb(0xe8, 0x4a, 0x5f);
 /// Colour of a corner time that is faster than the reference.
@@ -248,7 +217,7 @@ pub(crate) fn corner_times_table(
     let memory = ui.scope_id().with("corner_times_scrolled");
     let last: Option<usize> = ui.data(|d| d.get_temp::<Option<usize>>(memory)).flatten();
     let changed = selected != last;
-    egui::CollapsingHeader::new("Corner times")
+    collapsing("Corner times")
         .default_open(true)
         .show(ui, |ui| {
             egui::ScrollArea::vertical()
@@ -366,37 +335,6 @@ pub(crate) fn corner_marks(corners: &[Corner], reference: &Run, axis: XAxis) -> 
 mod tests {
     use super::*;
     use crate::tests::util::run;
-
-    fn rect() -> egui::Rect {
-        egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(20.0, 40.0))
-    }
-
-    #[test]
-    fn triangle_tip_points_the_way() {
-        let [tip, a, b] = triangle_points(rect(), true);
-        assert!(tip.x < a.x && tip.x < b.x);
-        assert_eq!(a.x, b.x);
-        let [tip, a, b] = triangle_points(rect(), false);
-        assert!(tip.x > a.x && tip.x > b.x);
-        assert_eq!(a.x, b.x);
-    }
-
-    #[test]
-    fn triangle_points_are_inside_and_centred() {
-        let r = rect();
-        for left in [true, false] {
-            let pts = triangle_points(r, left);
-            for p in pts {
-                assert!(r.contains(p), "{p:?} outside the rect");
-            }
-            let min_x = pts.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
-            let max_x = pts.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
-            let min_y = pts.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
-            let max_y = pts.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
-            assert!(((min_x + max_x) / 2.0 - r.center().x).abs() < 1e-4);
-            assert!(((min_y + max_y) / 2.0 - r.center().y).abs() < 1e-4);
-        }
-    }
 
     #[test]
     fn corner_ranges_follow_the_axis() {
