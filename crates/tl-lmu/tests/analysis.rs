@@ -18,7 +18,12 @@ const START: f64 = 400.0;
 /// Writes the synthetic recording of the tests: 50 s at 50 m/s from 400 m
 /// past the line (an out lap, a full lap and a lap cut short).
 fn write_recording(path: &Path, car: &str, class: &str) {
-    let header = Header {
+    write_recording_with(path, car, class, &[]);
+}
+
+/// As `write_recording`, with extra header entries.
+fn write_recording_with(path: &Path, car: &str, class: &str, extra: &[(&str, &str)]) {
+    let mut header = Header {
         qpc_frequency: FREQ as u64,
         start_qpc: 0,
         start_unix_ms: 0,
@@ -41,6 +46,9 @@ fn write_recording(path: &Path, car: &str, class: &str) {
             ("track".into(), "Test Circuit".into()),
         ],
     };
+    for (k, v) in extra {
+        header.meta.push((k.to_string(), v.to_string()));
+    }
     let mut w = Writer::new(BufWriter::new(File::create(path).unwrap()), &header, 1).unwrap();
 
     // Telemetry 10 Hz, scoring 2 Hz.
@@ -193,5 +201,25 @@ fn summary_class_falls_back_to_the_car_name() {
     let summary = tl_lmu::analysis::DECODER.summarize(&path).unwrap();
     assert_eq!(summary.class.as_deref(), Some("LMP3"));
 
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn summary_prefers_the_header_class() {
+    let dir = temp_dir("summary-header");
+    let path = dir.join("rec.tlr");
+    let class_of = |car: &str, text: &str, extra: &[(&str, &str)]| {
+        write_recording_with(&path, car, text, extra);
+        tl_lmu::analysis::DECODER.summarize(&path).unwrap().class
+    };
+    let hc = [("class", "Hypercar")];
+    assert_eq!(class_of("X LMP2", "LMP2", &hc).as_deref(), Some("Hypercar"));
+    assert_eq!(class_of("Plain Car", "", &hc).as_deref(), Some("Hypercar"));
+    // An invalid header class falls back to the frames.
+    let bad = [("class", "Nonsense")];
+    assert_eq!(
+        class_of("Plain Car", "LMGT3", &bad).as_deref(),
+        Some("LMGT3")
+    );
     std::fs::remove_dir_all(&dir).ok();
 }

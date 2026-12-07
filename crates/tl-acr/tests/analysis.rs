@@ -22,7 +22,17 @@ fn set_clock(g: &mut Graphics, s: f32) {
 /// `stop_clock_at`, the clock of the first run stops after that many
 /// seconds of driving, so the run counts as finished.
 fn write_recording(path: &std::path::Path, car: &str, stop_clock_at: Option<f64>) {
-    let header = Header {
+    write_recording_with(path, car, stop_clock_at, &[]);
+}
+
+/// As `write_recording`, with extra header entries.
+fn write_recording_with(
+    path: &std::path::Path,
+    car: &str,
+    stop_clock_at: Option<f64>,
+    extra: &[(&str, &str)],
+) {
+    let mut header = Header {
         qpc_frequency: FREQ as u64,
         start_qpc: 0,
         start_unix_ms: 0,
@@ -42,6 +52,9 @@ fn write_recording(path: &std::path::Path, car: &str, stop_clock_at: Option<f64>
             ("track".into(), "Test Stage".into()),
         ],
     };
+    for (k, v) in extra {
+        header.meta.push((k.to_string(), v.to_string()));
+    }
     let mut w = Writer::new(BufWriter::new(File::create(path).unwrap()), &header, 1).unwrap();
 
     // Two runs of 10 s: 1 s countdown, then 20 m/s. Physics 100 Hz, graphics 10 Hz.
@@ -139,6 +152,33 @@ fn opens_recording_and_splits_runs() {
     assert_eq!(loaded[0][1500], 2.0);
     assert_eq!(loaded[1], pre[0]);
 
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn summarize_prefers_the_header_class() {
+    let dir = std::env::temp_dir().join(format!("tl-acr-test-class-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rec.tlr");
+    let class_of = |car: &str, extra: &[(&str, &str)]| {
+        write_recording_with(&path, car, None, extra);
+        tl_acr::analysis::DECODER.summarize(&path).unwrap().class
+    };
+    // The header class wins, even for an unknown car.
+    assert_eq!(
+        class_of("Test Car", &[("class", "R5")]).as_deref(),
+        Some("R5")
+    );
+    assert_eq!(
+        class_of("Skoda Fabia RS Rally2", &[("class", "R5")]).as_deref(),
+        Some("R5")
+    );
+    // An invalid header class falls back to the car lookup.
+    assert_eq!(
+        class_of("Skoda Fabia RS Rally2", &[("class", "Nonsense")]).as_deref(),
+        Some("Rally2")
+    );
+    assert_eq!(class_of("Test Car", &[("class", "Nonsense")]), None);
     std::fs::remove_dir_all(&dir).ok();
 }
 

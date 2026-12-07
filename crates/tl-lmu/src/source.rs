@@ -219,6 +219,18 @@ impl LmuSource {
         Some(car_name(&t)).filter(|c| !c.is_empty())
     }
 
+    /// The player's class from its scoring record, normalised. `None` when
+    /// the player is not in a car or the class is unknown.
+    fn player_class(&mut self) -> Option<&'static str> {
+        let (_, t) = self.player_records()?;
+        let slot = self.find_player_slot(u32::try_from(t.id).ok()?)?;
+        let mut raw = [0u8; size_of::<VehicleScoring>()];
+        self.copy_stable(vehicle_scoring_offset(slot), &mut raw);
+        let v = VehicleScoring::read_from_bytes(&raw).ok()?;
+        let class = v.vehicle_class;
+        crate::classes::normalise_class(&cstr(&class))
+    }
+
     /// Identity of the session: track, session number and the player's car.
     fn read_session_key(&mut self) -> Option<u64> {
         let (s, t) = self.player_records()?;
@@ -408,6 +420,9 @@ impl GameSource for LmuSource {
                 "track_length_m".to_string(),
                 format!("{:.1}", { s.lap_dist }),
             ));
+        }
+        if let Some(class) = self.player_class() {
+            m.push((meta::CLASS.to_string(), class.to_string()));
         }
         let version = self.map().read_i32(crate::layout::GAME_VERSION_OFFSET);
         m.push(("game_version".to_string(), version.to_string()));

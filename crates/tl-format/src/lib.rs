@@ -64,6 +64,8 @@ pub mod meta {
     pub const APP_VERSION: &str = "app_version";
     pub const CAR: &str = "car";
     pub const TRACK: &str = "track";
+    /// Car class, when the logger knew it at the start (older files lack it).
+    pub const CLASS: &str = "class";
 
     /// Key of the reduced recording rate of a page (frames per second, set
     /// only when frames of the page were skipped on purpose).

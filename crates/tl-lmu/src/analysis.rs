@@ -245,10 +245,11 @@ fn summarize(path: &Path) -> Result<RecordingSummary> {
     let header = r.header().clone();
     let samples = collect_samples(&mut r, &header, &[], &[], |_| {})?;
     let laps = split_laps(&samples.telem, &samples.scoring);
-    let class = samples
-        .class_text
-        .as_deref()
-        .and_then(normalise_class)
+    // Prefer the class the logger wrote, when it is one of ours.
+    let class = header
+        .meta(tl_format::meta::CLASS)
+        .and_then(|c| classes::CLASSES.iter().copied().find(|k| *k == c))
+        .or_else(|| samples.class_text.as_deref().and_then(normalise_class))
         .or_else(|| class_from_car(header.meta(tl_format::meta::CAR).unwrap_or("")))
         .map(str::to_string);
     Ok(RecordingSummary::from_runs(
