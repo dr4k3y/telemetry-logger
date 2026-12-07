@@ -119,11 +119,7 @@ impl OverlaysSection {
     pub fn placement_mut(&mut self, id: WidgetId) -> Option<&mut Placement> {
         match id {
             WidgetId::Delta => Some(&mut self.delta.placement),
-            WidgetId::Custom(n) => self
-                .widgets
-                .iter_mut()
-                .find(|w| w.widget.id == n)
-                .map(|w| &mut w.placement),
+            WidgetId::Custom(n) => self.widget_mut(n).map(|w| &mut w.placement),
         }
     }
 
@@ -131,12 +127,13 @@ impl OverlaysSection {
     pub fn opacity_mut(&mut self, id: WidgetId) -> Option<&mut f32> {
         match id {
             WidgetId::Delta => Some(&mut self.delta.opacity),
-            WidgetId::Custom(n) => self
-                .widgets
-                .iter_mut()
-                .find(|w| w.widget.id == n)
-                .map(|w| &mut w.opacity),
+            WidgetId::Custom(n) => self.widget_mut(n).map(|w| &mut w.opacity),
         }
+    }
+
+    /// The custom widget with this id, for changing it.
+    fn widget_mut(&mut self, id: u32) -> Option<&mut CustomWidgetConfig> {
+        self.widgets.iter_mut().find(|w| w.widget.id == id)
     }
 
     /// The id for a new custom widget: one more than the largest in use.
@@ -335,7 +332,6 @@ impl CustomWidgetConfig {
     /// The settings with every value in its allowed range.
     pub fn clamped(&self) -> Self {
         let d = Self::default();
-        let p = Placement::default();
         let mut widget = self.widget.clone();
         widget.size.w = clamp_or(widget.size.w, WIDGET_SIZE_RANGE, d.widget.size.w);
         widget.size.h = clamp_or(widget.size.h, WIDGET_SIZE_RANGE, d.widget.size.h);
@@ -343,12 +339,7 @@ impl CustomWidgetConfig {
         widget.radius = clamp_or(widget.radius, WIDGET_RADIUS_RANGE, d.widget.radius);
         Self {
             widget,
-            placement: Placement {
-                x: clamp_or(self.placement.x, 0.0..=1.0, p.x),
-                y: clamp_or(self.placement.y, 0.0..=1.0, p.y),
-                scale: clamp_or(self.placement.scale, SCALE_RANGE, p.scale),
-                ..self.placement
-            },
+            placement: self.placement.clamped(),
             opacity: clamp_or(self.opacity, OPACITY_RANGE, d.opacity),
         }
     }
@@ -383,6 +374,18 @@ pub struct Placement {
 }
 
 impl Placement {
+    /// The placement with `x`, `y` and `scale` in their allowed ranges.
+    /// Other keys stay as they are.
+    pub fn clamped(&self) -> Self {
+        let p = Self::default();
+        Self {
+            x: clamp_or(self.x, 0.0..=1.0, p.x),
+            y: clamp_or(self.y, 0.0..=1.0, p.y),
+            scale: clamp_or(self.scale, SCALE_RANGE, p.scale),
+            ..*self
+        }
+    }
+
     /// The index of the monitor to show on, of `count` connected: the chosen
     /// one if it is connected, else the first (what the overlay does).
     pub fn monitor_index(&self, count: usize) -> usize {
@@ -482,15 +485,9 @@ impl DeltaOverlay {
     /// The settings with every value in its allowed range.
     pub fn clamped(&self) -> Self {
         let d = Self::default();
-        let p = Placement::default();
         Self {
             bar_range_s: clamp_or(self.bar_range_s, BAR_RANGE_S, d.bar_range_s),
-            placement: Placement {
-                x: clamp_or(self.placement.x, 0.0..=1.0, p.x),
-                y: clamp_or(self.placement.y, 0.0..=1.0, p.y),
-                scale: clamp_or(self.placement.scale, SCALE_RANGE, p.scale),
-                ..self.placement
-            },
+            placement: self.placement.clamped(),
             opacity: clamp_or(self.opacity, OPACITY_RANGE, d.opacity),
             ..self.clone()
         }
@@ -508,12 +505,6 @@ fn clamp_or<T: PartialOrd + Copy>(v: T, range: std::ops::RangeInclusive<T>, defa
     } else {
         v
     }
-}
-
-/// Store a new position and size of the delta overlay in the settings file,
-/// changing nothing else (the viewer may have saved other settings).
-pub fn save_delta_placement(path: &Path, placement: Placement) -> Result<()> {
-    save_widget_placement(path, WidgetId::Delta, placement)
 }
 
 /// Store `widget` in the settings file `path` (see
@@ -667,7 +658,7 @@ car = 'Y'
             y: 0.9,
             scale: 1.5,
         };
-        save_delta_placement(&path, placement).unwrap();
+        save_widget_placement(&path, WidgetId::Delta, placement).unwrap();
         let back = Config::load(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(back.capture.zstd_level, 4);
