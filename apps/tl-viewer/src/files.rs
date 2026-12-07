@@ -3,6 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::summaries::FileKey;
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FileEntry {
     pub path: PathBuf,
     pub label: String,
@@ -10,6 +13,31 @@ pub struct FileEntry {
     pub game: Option<String>,
     /// Game and stage from the file header (`None` if unreadable or unnamed).
     pub stage: Option<String>,
+    /// Track and car from the file header (empty if unreadable or missing).
+    pub track: String,
+    pub car: String,
+    /// Wall-clock start from the file header, ms since the Unix epoch (0 if unreadable).
+    pub start_unix_ms: i64,
+    /// File size in bytes and last change, ms since the Unix epoch.
+    pub size: u64,
+    pub mtime_ms: i64,
+}
+
+impl FileEntry {
+    /// What decides whether a cached summary of this file is still valid.
+    pub fn key(&self) -> FileKey {
+        FileKey {
+            path: self.path.clone(),
+            size: self.size,
+            mtime_ms: self.mtime_ms,
+        }
+    }
+}
+
+/// Milliseconds since the Unix epoch (0 before it).
+pub fn unix_ms(t: SystemTime) -> i64 {
+    t.duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// The folder to list for `dir`, and the game to show: the logger keeps each
@@ -73,18 +101,27 @@ pub fn list(dir: &Path) -> Vec<FileEntry> {
     found.sort_by_key(|f| std::cmp::Reverse(f.0));
     found
         .into_iter()
-        .map(|(_, path, len)| {
+        .map(|(modified, path, len)| {
             let stem = path
                 .file_stem()
                 .map(|s| s.to_string_lossy().replace('_', " "))
                 .unwrap_or_default();
             let info = tl_analysis::read_info(&path);
-            FileEntry {
+            let mut entry = FileEntry {
                 label: format!("{stem}  ({:.0} MB)", len as f64 / 1e6),
-                game: info.as_ref().map(|i| i.game.clone()),
-                stage: info.and_then(|i| i.stage),
+                size: len,
+                mtime_ms: unix_ms(modified),
                 path,
+                ..FileEntry::default()
+            };
+            if let Some(info) = info {
+                entry.game = Some(info.game);
+                entry.stage = info.stage;
+                entry.track = info.track;
+                entry.car = info.car;
+                entry.start_unix_ms = info.start_unix_ms;
             }
+            entry
         })
         .collect()
 }
@@ -114,10 +151,8 @@ mod tests {
     #[test]
     fn filter_by_game() {
         let f = |game: Option<&str>| FileEntry {
-            path: PathBuf::new(),
-            label: String::new(),
             game: game.map(str::to_string),
-            stage: None,
+            ..FileEntry::default()
         };
         assert!(matches_game(&f(Some("acr")), None));
         assert!(matches_game(&f(None), None));

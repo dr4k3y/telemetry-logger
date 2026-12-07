@@ -14,6 +14,7 @@ mod panels;
 mod playback;
 mod plots;
 mod settings;
+mod summaries;
 mod trim;
 mod ui_common;
 mod update;
@@ -39,6 +40,7 @@ use crate::labels::run_name;
 use crate::loading::{Msg, Open, RunPick};
 use crate::overlay_editor::OverlayEditor;
 use crate::settings::{Outcome, SettingsWindow};
+use crate::summaries::{Summary, SummaryWorker};
 
 const RUN_COLORS: [Color32; 6] = [
     Color32::from_rgb(0x4e, 0xa1, 0xff),
@@ -121,6 +123,13 @@ struct Viewer {
     list_seq: u64,
     /// A folder listing is running in the background.
     listing: bool,
+    /// Summaries of the listed recordings, filled in by `summary_worker`.
+    summaries: HashMap<PathBuf, Summary>,
+    /// Summaries known and files listed.
+    summary_progress: (usize, usize),
+    /// Bumped on every change of `summaries`.
+    summary_gen: u64,
+    summary_worker: SummaryWorker,
     /// Open recordings; the first one decides the stage, the others are
     /// recordings of the same stage added for comparison.
     opens: Vec<Open>,
@@ -171,10 +180,16 @@ impl Viewer {
             .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
             .unwrap_or_default();
         let (tx, rx) = channel();
+        let summary_worker =
+            SummaryWorker::start(tx.clone(), cc.egui_ctx.clone(), summaries::cache_path());
         let mut v = Self {
             files: Vec::new(),
             list_seq: 0,
             listing: false,
+            summaries: HashMap::new(),
+            summary_progress: (0, 0),
+            summary_gen: 0,
+            summary_worker,
             settings,
             opens: Vec::new(),
             loading: Vec::new(),
@@ -225,6 +240,10 @@ impl Viewer {
             files: Vec::new(),
             list_seq: 0,
             listing: false,
+            summaries: HashMap::new(),
+            summary_progress: (0, 0),
+            summary_gen: 0,
+            summary_worker: SummaryWorker::idle(),
             settings: ViewerState::default(),
             opens,
             loading: Vec::new(),
