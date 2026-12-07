@@ -160,8 +160,7 @@ impl Viewer {
             // Already open: no reload, only the chosen run changes.
             let Some(pick) = pick else {
                 if !add {
-                    self.reset_view = true;
-                    self.view_x = None;
+                    self.reset_x_view();
                 }
                 return;
             };
@@ -172,8 +171,7 @@ impl Viewer {
                 None => self.error = Some(PICK_NOT_FOUND.into()),
             }
             if !add {
-                self.reset_view = true;
-                self.view_x = None;
+                self.reset_x_view();
             }
             self.lines.clear();
             return;
@@ -263,67 +261,11 @@ impl Viewer {
             match msg {
                 Msg::Opened(path, res) => {
                     lines_changed = true;
-                    let Some(pos) = self.loading.iter().position(|(p, ..)| *p == path) else {
-                        continue; // superseded by another file
-                    };
-                    let (_, add, pick) = self.loading.remove(pos);
-                    if !add {
-                        for (p, pick) in std::mem::take(&mut self.queued) {
-                            self.open_file_at(ctx, p, true, pick);
-                        }
-                    }
-                    match *res {
-                        Ok((rec, cols)) => {
-                            if add {
-                                if let Err(e) = self.can_add(&rec) {
-                                    self.error = Some(e);
-                                    continue;
-                                }
-                            } else {
-                                self.opens.clear();
-                                self.set_game(&rec);
-                                self.reset_view = true;
-                                self.view_x = None;
-                            }
-                            let mut open = Open::new(rec, cols);
-                            if let Some(pick) = pick {
-                                match pick_run(&open.rec.runs, pick) {
-                                    Some(i) => show_only(&mut open, i),
-                                    None => self.error = Some(PICK_NOT_FOUND.into()),
-                                }
-                            }
-                            self.opens.push(open);
-                        }
-                        Err(e) => self.error = Some(e),
-                    }
+                    self.on_opened(ctx, path, *res);
                 }
                 Msg::Loaded(path, channels, res) => {
                     lines_changed = true;
-                    let Some(open) = self.opens.iter_mut().find(|o| o.rec.path == path) else {
-                        continue;
-                    };
-                    match res {
-                        Ok(cols) => {
-                            let all_ok = channels
-                                .into_iter()
-                                .zip(cols)
-                                .fold(true, |ok, (i, v)| open.insert(i, v) && ok);
-                            if !all_ok {
-                                self.error = Some(format!(
-                                    "{} changed on disk; open it again",
-                                    file_name(&path)
-                                ));
-                            }
-                        }
-                        Err(e) => {
-                            // Not requested again until unticked and ticked again.
-                            for i in channels {
-                                open.pending.remove(&i);
-                                open.failed.insert(i);
-                            }
-                            self.error = Some(e);
-                        }
-                    }
+                    self.on_loaded(path, channels, res);
                 }
                 Msg::Listed { seq, files } => {
                     // A listing that was overtaken by a newer one is dropped.
@@ -363,6 +305,87 @@ impl Viewer {
         if lines_changed {
             self.lines.clear();
         }
+    }
+
+    /// A recording finished opening (or failed to).
+    fn on_opened(
+        &mut self,
+        ctx: &egui::Context,
+        path: PathBuf,
+        res: Result<(Recording, Columns), String>,
+    ) {
+        let Some(pos) = self.loading.iter().position(|(p, ..)| *p == path) else {
+            return; // superseded by another file
+        };
+        let (_, add, pick) = self.loading.remove(pos);
+        if !add {
+            for (p, pick) in std::mem::take(&mut self.queued) {
+                self.open_file_at(ctx, p, true, pick);
+            }
+        }
+        match res {
+            Ok((rec, cols)) => {
+                if add {
+                    if let Err(e) = self.can_add(&rec) {
+                        self.error = Some(e);
+                        return;
+                    }
+                } else {
+                    self.opens.clear();
+                    self.set_game(&rec);
+                    self.reset_x_view();
+                }
+                let mut open = Open::new(rec, cols);
+                if let Some(pick) = pick {
+                    match pick_run(&open.rec.runs, pick) {
+                        Some(i) => show_only(&mut open, i),
+                        None => self.error = Some(PICK_NOT_FOUND.into()),
+                    }
+                }
+                self.opens.push(open);
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// Decoded values of `channels` arrived for the recording at `path`.
+    fn on_loaded(
+        &mut self,
+        path: PathBuf,
+        channels: Vec<usize>,
+        res: Result<Vec<Vec<f32>>, String>,
+    ) {
+        let Some(open) = self.opens.iter_mut().find(|o| o.rec.path == path) else {
+            return;
+        };
+        match res {
+            Ok(cols) => {
+                let all_ok = channels
+                    .into_iter()
+                    .zip(cols)
+                    .fold(true, |ok, (i, v)| open.insert(i, v) && ok);
+                if !all_ok {
+                    self.error = Some(format!(
+                        "{} changed on disk; open it again",
+                        file_name(&path)
+                    ));
+                }
+            }
+            Err(e) => {
+                // Not requested again until unticked and ticked again.
+                for i in channels {
+                    open.pending.remove(&i);
+                    open.failed.insert(i);
+                }
+                self.error = Some(e);
+            }
+        }
+    }
+
+    /// Show every plot from its full x range again.
+    fn reset_x_view(&mut self) {
+        self.reset_view = true;
+        self.view_x = None;
     }
 
     /// Whether `rec` can be compared with the open recordings.

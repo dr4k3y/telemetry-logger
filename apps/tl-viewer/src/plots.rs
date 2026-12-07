@@ -148,14 +148,7 @@ impl Viewer {
         }
 
         // Corner markers, once per frame, on the reference run's axis.
-        let corner_list = match (&self.corners, delta_reference(&runs)) {
-            (Some(set), Some(i)) => corner_marks(&set.list, runs[i].run, axis),
-            _ => Vec::new(),
-        };
-        let selected = self
-            .selected_corner
-            .and_then(|i| self.corners.as_ref()?.list.get(i))
-            .map(|c| c.number);
+        let (corner_list, selected) = self.corner_marks_for(&runs, axis);
         let marks = Marks {
             corners: &corner_list,
             selected,
@@ -165,9 +158,7 @@ impl Viewer {
         // Channels that get a plot (or a decoding line), in plot order, as
         // indices into `self.channels`. `slots` gets the top and bottom (y)
         // of each of them, to find where a dragged plot is dropped.
-        let order: Vec<usize> = (0..self.channels.len())
-            .filter(|&k| self.catalog.iter().any(|c| c.name == self.channels[k]))
-            .collect();
+        let order = self.plot_order();
         let mut slots: Vec<(f32, f32)> = Vec::with_capacity(order.len());
         let dragged = self.plot_drag.as_deref();
         let frame = PlotFrame {
@@ -187,9 +178,7 @@ impl Viewer {
                     && runs.len() > 1
                     && plot_visible(ui)
                 {
-                    let o = delta_plot(
-                        ui, &runs, reference, axis, frame.link, reset, zoom, &marks, &mut lines,
-                    );
+                    let o = frame.delta_plot(ui, reference, &mut lines);
                     out.hover = o.hover;
                     out.active_view = o.active.then_some(o.view);
                 }
@@ -209,6 +198,32 @@ impl Viewer {
         }
         self.drop_plot(ui.ctx(), &order, &slots);
         self.follow_plots(ui, axis, marks.play_x, &out);
+    }
+
+    /// The corner marks of the reference run on `axis`, and the number of the
+    /// selected corner.
+    fn corner_marks_for(
+        &self,
+        runs: &[Shown<'_>],
+        axis: XAxis,
+    ) -> (Vec<CornerMark>, Option<usize>) {
+        let list = match (&self.corners, delta_reference(runs)) {
+            (Some(set), Some(i)) => corner_marks(&set.list, runs[i].run, axis),
+            _ => Vec::new(),
+        };
+        let selected = self
+            .selected_corner
+            .and_then(|i| self.corners.as_ref()?.list.get(i))
+            .map(|c| c.number);
+        (list, selected)
+    }
+
+    /// Channels that get a plot (or a decoding line), in plot order, as
+    /// indices into `self.channels`.
+    fn plot_order(&self) -> Vec<usize> {
+        (0..self.channels.len())
+            .filter(|&k| self.catalog.iter().any(|c| c.name == self.channels[k]))
+            .collect()
     }
 
     /// Arrow keys step through the corners, unless a text field has focus
@@ -307,18 +322,7 @@ impl PlotFrame<'_> {
             return;
         }
         let left = ui.cursor().min.x;
-        let o = channel_plot(
-            ui,
-            runs,
-            ci,
-            &catalog[ci],
-            self.axis,
-            self.link,
-            self.reset,
-            self.zoom,
-            self.marks,
-            lines,
-        );
+        let o = self.channel_plot(ui, ci, &catalog[ci], lines);
         out.view = Some(o.view);
         if o.active {
             out.active_view = Some(o.view);
@@ -379,104 +383,112 @@ impl PlotOut {
     }
 }
 
-/// Time delta of every shown run against the run at index `reference`.
-#[allow(clippy::too_many_arguments)]
-fn delta_plot(
-    ui: &mut egui::Ui,
-    runs: &[Shown<'_>],
-    reference_index: usize,
-    axis: XAxis,
-    link: Id,
-    reset: bool,
-    zoom: Option<(f64, f64)>,
-    marks: &Marks<'_>,
-    lines: &mut LineCache,
-) -> PlotOut {
-    let reference = &runs[reference_index];
-    let reference_key = (reference.open.rec.path.clone(), reference.run.index);
-    let full_x = full_x_range(runs, axis);
-    let resp = linked_plot("delta", link, reset)
-        .y_axis_label(format!("Δt vs {} [s]", reference.name))
-        .show(ui, |pu| {
-            let mut range = None;
-            for (_, s) in runs
-                .iter()
-                .enumerate()
-                .filter(|&(i, _)| i != reference_index)
-            {
-                let (reference, run) = (reference.run, s.run);
-                let key = (
-                    reference_key.clone(),
-                    (s.open.rec.path.clone(), run.index),
-                    axis,
-                );
-                let (pts, line_range) = lines.delta_line(key, || {
-                    let (r, o) = (
-                        (&reference.x_dist[..], &reference.x_time[..]),
-                        (&run.x_dist[..], &run.x_time[..]),
+impl PlotFrame<'_> {
+    /// Time delta of every shown run against the run at index `reference`.
+    fn delta_plot(
+        &self,
+        ui: &mut egui::Ui,
+        reference_index: usize,
+        lines: &mut LineCache,
+    ) -> PlotOut {
+        let Self {
+            runs,
+            axis,
+            link,
+            reset,
+            zoom,
+            marks,
+            ..
+        } = *self;
+        let reference = &runs[reference_index];
+        let reference_key = (reference.open.rec.path.clone(), reference.run.index);
+        let full_x = full_x_range(runs, axis);
+        let resp = linked_plot("delta", link, reset)
+            .y_axis_label(format!("Δt vs {} [s]", reference.name))
+            .show(ui, |pu| {
+                let mut range = None;
+                for (_, s) in runs
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| i != reference_index)
+                {
+                    let (reference, run) = (reference.run, s.run);
+                    let key = (
+                        reference_key.clone(),
+                        (s.open.rec.path.clone(), run.index),
+                        axis,
                     );
-                    match axis {
-                        XAxis::Distance => time_delta(r, o, DELTA_STEP_M),
-                        XAxis::Time => time_delta_over_time(r, o, DELTA_STEP_S),
-                    }
-                });
-                range = line_range.map_or(range, |(lo, hi)| merge_range(range, lo, hi));
-                pu.line(Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color));
-            }
-            draw_marks(pu, marks, range);
-            finish_plot(pu, range, full_x, zoom)
-        });
-    PlotOut::new(&resp)
-}
+                    let (pts, line_range) = lines.delta_line(key, || {
+                        let (r, o) = (
+                            (&reference.x_dist[..], &reference.x_time[..]),
+                            (&run.x_dist[..], &run.x_time[..]),
+                        );
+                        match axis {
+                            XAxis::Distance => time_delta(r, o, DELTA_STEP_M),
+                            XAxis::Time => time_delta_over_time(r, o, DELTA_STEP_S),
+                        }
+                    });
+                    range = line_range.map_or(range, |(lo, hi)| merge_range(range, lo, hi));
+                    pu.line(Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color));
+                }
+                draw_marks(pu, marks, range);
+                finish_plot(pu, range, full_x, zoom)
+            });
+        PlotOut::new(&resp)
+    }
 
-/// Plot of channel `ci` (`ch`) for every shown run.
-#[allow(clippy::too_many_arguments)]
-fn channel_plot(
-    ui: &mut egui::Ui,
-    runs: &[Shown<'_>],
-    ci: usize,
-    ch: &Channel,
-    axis: XAxis,
-    link: Id,
-    reset: bool,
-    zoom: Option<(f64, f64)>,
-    marks: &Marks<'_>,
-    lines: &mut LineCache,
-) -> PlotOut {
-    let full_x = full_x_range(runs, axis);
-    // Whole-run value range of the shown runs: zooming and
-    // panning never change the y axis.
-    let range = runs
-        .iter()
-        .filter_map(|s| s.open.ranges.get(&ci).map(|r| r[s.run.index]))
-        .filter(|(a, b)| a <= b)
-        .fold(None, |r, (a, b)| merge_range(r, a, b));
-    let resp = linked_plot(("channel", ci), link, reset)
-        .y_axis_label(channel_label(ch))
-        .show(ui, |pu| {
-            let b = pu.plot_bounds();
-            let (lo, hi) = if pu.auto_bounds().x || b.width() <= 0.0 {
-                (f64::NEG_INFINITY, f64::INFINITY)
-            } else {
-                (b.min()[0], b.max()[0])
-            };
-            let buckets = pu.response().rect.width().max(100.0) as usize;
-            for s in runs {
-                let Some(values) = s.open.data.get(&ci) else {
-                    continue;
+    /// Plot of channel `ci` (`ch`) for every shown run.
+    fn channel_plot(
+        &self,
+        ui: &mut egui::Ui,
+        ci: usize,
+        ch: &Channel,
+        lines: &mut LineCache,
+    ) -> PlotOut {
+        let Self {
+            runs,
+            axis,
+            link,
+            reset,
+            zoom,
+            marks,
+            ..
+        } = *self;
+        let full_x = full_x_range(runs, axis);
+        // Whole-run value range of the shown runs: zooming and
+        // panning never change the y axis.
+        let range = runs
+            .iter()
+            .filter_map(|s| s.open.ranges.get(&ci).map(|r| r[s.run.index]))
+            .filter(|(a, b)| a <= b)
+            .fold(None, |r, (a, b)| merge_range(r, a, b));
+        let resp = linked_plot(("channel", ci), link, reset)
+            .y_axis_label(channel_label(ch))
+            .show(ui, |pu| {
+                let b = pu.plot_bounds();
+                let (lo, hi) = if pu.auto_bounds().x || b.width() <= 0.0 {
+                    (f64::NEG_INFINITY, f64::INFINITY)
+                } else {
+                    (b.min()[0], b.max()[0])
                 };
-                let key = (s.open.rec.path.clone(), s.run.index, ci, axis);
-                let pts = lines.channel_line(key, (lo, hi, buckets), || {
-                    let xs = x_axis(s.run, axis);
-                    let ys = &values[s.run.frames.clone()];
-                    decimate(xs, ys, lo, hi, buckets)
-                });
-                pu.line(Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color));
-            }
-            draw_marks(pu, marks, range);
-            finish_plot(pu, range, full_x, zoom)
-        });
-    PlotOut::new(&resp)
+                let buckets = pu.response().rect.width().max(100.0) as usize;
+                for s in runs {
+                    let Some(values) = s.open.data.get(&ci) else {
+                        continue;
+                    };
+                    let key = (s.open.rec.path.clone(), s.run.index, ci, axis);
+                    let pts = lines.channel_line(key, (lo, hi, buckets), || {
+                        let xs = x_axis(s.run, axis);
+                        let ys = &values[s.run.frames.clone()];
+                        decimate(xs, ys, lo, hi, buckets)
+                    });
+                    pu.line(Line::new(s.name.as_str(), PlotPoints::new(pts)).color(s.color));
+                }
+                draw_marks(pu, marks, range);
+                finish_plot(pu, range, full_x, zoom)
+            });
+        PlotOut::new(&resp)
+    }
 }
 
 /// x range covering every shown run. Every plot uses it while auto-bounded

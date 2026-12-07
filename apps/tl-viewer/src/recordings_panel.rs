@@ -470,7 +470,7 @@ impl Viewer {
                 self.set_folder(dir, ui.ctx());
             }
             if ui.button("Refresh").clicked() {
-                self.refresh_files(ui.ctx());
+                self.list_folder(ui.ctx());
             }
             if self.listing {
                 ui.spinner();

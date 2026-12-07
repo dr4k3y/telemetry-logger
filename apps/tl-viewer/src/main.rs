@@ -199,7 +199,59 @@ impl Viewer {
         let (tx, rx) = channel();
         let summary_worker =
             SummaryWorker::start(tx.clone(), cc.egui_ctx.clone(), summaries::cache_path());
-        let mut v = Self {
+        let mut v = Self::base(
+            tx,
+            rx,
+            settings,
+            summary_worker,
+            update::Updater::start(&cc.egui_ctx),
+        );
+        v.utc_offset_s = labels::local_offset_s();
+        let folder = v
+            .settings
+            .folder
+            .take()
+            .unwrap_or_else(files::logger_output_dir);
+        v.set_folder(folder, &cc.egui_ctx);
+        for (i, p) in paths.into_iter().enumerate() {
+            v.open_file(&cc.egui_ctx, p, i > 0);
+        }
+        v
+    }
+
+    /// A viewer showing `opens`, with no folder listing and no update check
+    /// (for the benchmark). `channels` are the ticked channel names.
+    #[cfg(test)]
+    fn for_bench(opens: Vec<Open>, channels: Vec<String>) -> Self {
+        let (tx, rx) = channel();
+        let catalog = opens
+            .first()
+            .map(|o| o.rec.channels.clone())
+            .unwrap_or_default();
+        Self {
+            opens,
+            catalog,
+            channels,
+            ..Self::base(
+                tx,
+                rx,
+                ViewerState::default(),
+                SummaryWorker::idle(),
+                update::Updater::idle(),
+            )
+        }
+    }
+
+    /// A viewer with nothing open and nothing listed; the parts that differ
+    /// between the app and the benchmark are passed in.
+    fn base(
+        tx: Sender<Msg>,
+        rx: Receiver<Msg>,
+        settings: ViewerState,
+        summary_worker: SummaryWorker,
+        updater: update::Updater,
+    ) -> Self {
+        Self {
             files: Vec::new(),
             list_seq: 0,
             listing: false,
@@ -208,7 +260,7 @@ impl Viewer {
             summary_gen: 0,
             summary_worker,
             board: BoardCache::default(),
-            utc_offset_s: labels::local_offset_s(),
+            utc_offset_s: 0,
             settings,
             opens: Vec::new(),
             loading: Vec::new(),
@@ -232,63 +284,7 @@ impl Viewer {
             run_noun: "Run",
             settings_window: SettingsWindow::new(),
             overlay_editor: OverlayEditor::new(),
-            updater: update::Updater::start(&cc.egui_ctx),
-        };
-        let folder = v
-            .settings
-            .folder
-            .take()
-            .unwrap_or_else(files::logger_output_dir);
-        v.set_folder(folder, &cc.egui_ctx);
-        for (i, p) in paths.into_iter().enumerate() {
-            v.open_file(&cc.egui_ctx, p, i > 0);
-        }
-        v
-    }
-
-    /// A viewer showing `opens`, with no folder listing and no update check
-    /// (for the benchmark). `channels` are the ticked channel names.
-    #[cfg(test)]
-    fn for_bench(opens: Vec<Open>, channels: Vec<String>) -> Self {
-        let (tx, rx) = channel();
-        let catalog = opens
-            .first()
-            .map(|o| o.rec.channels.clone())
-            .unwrap_or_default();
-        Self {
-            files: Vec::new(),
-            list_seq: 0,
-            listing: false,
-            summaries: HashMap::new(),
-            summary_progress: (0, 0),
-            summary_gen: 0,
-            summary_worker: SummaryWorker::idle(),
-            board: BoardCache::default(),
-            utc_offset_s: 0,
-            settings: ViewerState::default(),
-            opens,
-            loading: Vec::new(),
-            queued: Vec::new(),
-            error: None,
-            filter: String::new(),
-            hover_x: None,
-            view_x: None,
-            reset_view: false,
-            corners: None,
-            selected_corner: None,
-            zoom_to: None,
-            playback: playback::Playback::default(),
-            plot_drag: None,
-            lines: plots::LineCache::default(),
-            tx,
-            rx,
-            catalog,
-            game: None,
-            channels,
-            run_noun: "Run",
-            settings_window: SettingsWindow::new(),
-            overlay_editor: OverlayEditor::new(),
-            updater: update::Updater::idle(),
+            updater,
         }
     }
 
@@ -301,11 +297,6 @@ impl Viewer {
             self.settings.game_filter = Some(g.to_string());
         }
         self.settings.folder = Some(root);
-        self.list_folder(ctx);
-    }
-
-    /// Re-read the recordings folder.
-    fn refresh_files(&mut self, ctx: &egui::Context) {
         self.list_folder(ctx);
     }
 
@@ -446,7 +437,7 @@ impl Viewer {
                     self.reset_view = true;
                     self.view_x = None;
                 }
-                self.refresh_files(ui.ctx());
+                self.list_folder(ui.ctx());
             }
         }
         self.overlay_editor_frame(ui.ctx());
