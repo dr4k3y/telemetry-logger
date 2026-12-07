@@ -1,6 +1,6 @@
 ---
 name: review-agent-task
-description: Review and merge the result of a task from docs/refactoring-plan.md, docs/corner-view-plan.md, docs/gui-performance-plan.md or docs/recordings-panel-plan.md that a subagent did in its own git worktree or branch. Use after an agent reports a task (T05, T11, T40, ...) as done, before merging it into devel.
+description: Review and merge the result of a task from docs/refactoring-plan.md, docs/corner-view-plan.md, docs/gui-performance-plan.md, docs/recordings-panel-plan.md or docs/simplify-plan.md that a subagent did in its own git worktree or branch. Use after an agent reports a task (T05, T11, T40, ...) as done, before merging it into devel.
 ---
 
 # Review an agent's refactoring task
@@ -17,7 +17,7 @@ merging. One task at a time, in ID order.
 
 ## 2. Check the scope against the task card
 
-Open the task card in the plan the task comes from: `docs/refactoring-plan.md`, `docs/corner-view-plan.md`, `docs/gui-performance-plan.md` or `docs/recordings-panel-plan.md`.
+Open the task card in the plan the task comes from: `docs/refactoring-plan.md`, `docs/corner-view-plan.md`, `docs/gui-performance-plan.md`, `docs/recordings-panel-plan.md` or `docs/simplify-plan.md`.
 
 - **Files:** every changed file must be on the card's list. A file outside the list needs a clear reason (e.g. a caller of a renamed function); otherwise revert that file.
 - **Steps:** every step is done, or listed as skipped in the report with a reason. Check that a skipped step really did not apply.
