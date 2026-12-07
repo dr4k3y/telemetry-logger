@@ -133,7 +133,7 @@ The viewer finds the corners of the track from the driven line. The numbering ca
 
 ## Overlay (time delta)
 
-Switched on in the viewer (Settings > Overlays > Show the time delta in the game). The logger then starts `tl-overlay.exe`, a separate program, so a problem in the overlay can never stop a recording; it exits with the logger. While you drive it shows how much time you lose (+, red) or gain (-, green) at the current spot against the reference, with an optional bar, the reference time and its source, the predicted time (reference + delta) and, after the finish line or a lap, the result (purple when it is your new best). It is hidden in menus and while paused.
+Switched on in the viewer (Settings > Overlays > Show the time delta in the game). The games button next to each widget in the list picks the games it is shown for (none ticked: every game). The logger then starts `tl-overlay.exe`, a separate program, so a problem in the overlay can never stop a recording; it exits with the logger. While you drive it shows how much time you lose (+, red) or gain (-, green) at the current spot against the reference, with an optional bar, the reference time and its source, the predicted time (reference + delta) and, after the finish line or a lap, the result (purple when it is your new best). It is hidden in menus and while paused.
 
 The reference is the fastest known run of the stage (ACR) or lap (LMU):
 

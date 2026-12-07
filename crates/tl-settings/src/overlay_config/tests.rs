@@ -697,3 +697,19 @@ fn saving_adds_then_replaces_a_widget_in_the_file() {
     assert_eq!(stored.opacity, 0.5);
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
+
+#[test]
+fn delta_games_filter_and_round_trip() {
+    let mut c = Config::default();
+    assert!(c.overlays.delta.shows_for("acr"), "empty list: every game");
+    // An old config without the key keeps working, and writes no key back.
+    let text = toml::to_string_pretty(&c).unwrap();
+    assert!(!text.contains("games ="), "{text}");
+
+    c.overlays.delta.games = vec!["lmu".into()];
+    assert!(c.overlays.delta.shows_for("lmu"));
+    assert!(!c.overlays.delta.shows_for("acr"));
+    let text = toml::to_string_pretty(&c).unwrap();
+    let back: Config = toml::from_str(&text).unwrap();
+    assert_eq!(back.overlays.delta.games, ["lmu"]);
+}

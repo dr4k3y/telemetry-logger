@@ -37,7 +37,7 @@ impl OverlaysTab {
                 ui.checkbox(&mut o.delta.enabled, "");
                 self.name_cell(ui, WidgetId::Delta, DELTA_NAME);
                 ui.label("built-in");
-                ui.label("all games");
+                ui_common::games_menu(ui, &mut o.delta.games, "");
                 ui.label("");
                 ui.end_row();
 
@@ -46,7 +46,7 @@ impl OverlaysTab {
                     ui.checkbox(&mut w.widget.enabled, "");
                     self.name_cell(ui, WidgetId::Custom(id), &w.widget.name);
                     ui.label("custom");
-                    ui.label(crate::ui_common::games_text(&w.widget.games));
+                    ui_common::games_menu(ui, &mut w.widget.games, "");
                     ui.horizontal(|ui| {
                         if self.confirm_delete == Some(id) {
                             match ui_common::confirm_inline(

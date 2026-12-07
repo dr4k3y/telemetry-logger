@@ -317,6 +317,42 @@ pub(crate) fn status_spinner(ui: &mut egui::Ui, text: impl Into<WidgetText>) -> 
     .response
 }
 
+/// Wording for "no game ticked", in [`games_menu`] and its first entry.
+/// ([`games_text`] says "all games" in lower case, for sentences.)
+pub(crate) const ALL_GAMES: &str = "All games";
+
+/// A menu button that picks the games a widget is shown for: "All games",
+/// then a check box per supported game. An empty list means every game.
+/// `prefix` goes in front of the button text (such as "Games: ").
+pub(crate) fn games_menu(ui: &mut egui::Ui, games: &mut Vec<String>, prefix: &str) {
+    let text = if games.is_empty() {
+        ALL_GAMES.to_string()
+    } else {
+        games_text(games)
+    };
+    // Stays open while ticking, so several games can be picked in one go.
+    let config = egui::containers::menu::MenuConfig::new()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    egui::containers::menu::MenuButton::new(format!("{prefix}{text}"))
+        .config(config)
+        .ui(ui, |ui| {
+            if ui.selectable_label(games.is_empty(), ALL_GAMES).clicked() {
+                games.clear();
+            }
+            for g in tl_games::GAMES {
+                let mut on = games.iter().any(|x| x == g.id);
+                if ui.checkbox(&mut on, g.name).changed() {
+                    if on {
+                        games.push(g.id.to_string());
+                    } else {
+                        games.retain(|x| x != g.id);
+                    }
+                }
+            }
+            ui.label(RichText::new("None ticked: every game").color(TEXT_MUTED));
+        });
+}
+
 /// "all games" for an empty list, else the game ids in capitals.
 pub(crate) fn games_text(games: &[String]) -> String {
     if games.is_empty() {

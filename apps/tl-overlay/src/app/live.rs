@@ -121,7 +121,7 @@ impl App {
             }
         };
         let ms = driving_ms(
-            self.delta.enabled,
+            self.delta.enabled && self.delta.shows_for(game),
             shown.iter().map(|(w, _)| w.redraw_hz).max(),
         )
         .unwrap_or(DRIVING_MS);

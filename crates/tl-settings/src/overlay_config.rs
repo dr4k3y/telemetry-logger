@@ -414,6 +414,9 @@ pub struct DeltaOverlay {
     #[serde(flatten)]
     pub placement: Placement,
     pub opacity: f32,
+    /// Game ids the delta is shown for. Empty: every game.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub games: Vec<String>,
 }
 
 impl Default for DeltaOverlay {
@@ -425,6 +428,7 @@ impl Default for DeltaOverlay {
             look: DeltaLook::default(),
             placement: Placement::default(),
             opacity: 0.85,
+            games: Vec::new(),
         }
     }
 }
@@ -436,6 +440,11 @@ impl Default for DeltaOverlay {
 pub use tl_widgets::delta::layout as delta_layout;
 
 impl DeltaOverlay {
+    /// Whether the delta is shown for this game id.
+    pub fn shows_for(&self, game: &str) -> bool {
+        self.games.is_empty() || self.games.iter().any(|g| g == game)
+    }
+
     /// Size of the overlay in design units ([`delta_layout`]).
     pub fn size_units(&self) -> (f32, f32) {
         self.look.size_units()

@@ -441,7 +441,7 @@ impl Session {
     fn settings_row(&mut self, ui: &mut egui::Ui) {
         ui.label("Name");
         ui.add(egui::TextEdit::singleline(&mut self.draft.name).desired_width(160.0));
-        games_menu(ui, &mut self.draft.games);
+        crate::ui_common::games_menu(ui, &mut self.draft.games, "Games: ");
         let size = &mut self.draft.size;
         ui.label("Size");
         ui.add(
@@ -694,35 +694,6 @@ fn hash_of(v: &impl std::hash::Hash) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     v.hash(&mut h);
     h.finish()
-}
-
-/// Wording for "no game ticked", in the menu button and its first entry.
-/// (`ui_common::games_text` says "all games" in lower case, for sentences.)
-const ALL_GAMES: &str = "All games";
-
-/// Which games the widget is shown for.
-fn games_menu(ui: &mut egui::Ui, games: &mut Vec<String>) {
-    let text = if games.is_empty() {
-        ALL_GAMES.to_string()
-    } else {
-        crate::ui_common::games_text(games)
-    };
-    ui.menu_button(format!("Games: {text}"), |ui| {
-        if ui.selectable_label(games.is_empty(), ALL_GAMES).clicked() {
-            games.clear();
-        }
-        for g in tl_games::GAMES {
-            let mut on = games.iter().any(|x| x == g.id);
-            if ui.checkbox(&mut on, g.name).changed() {
-                if on {
-                    games.push(g.id.to_string());
-                } else {
-                    games.retain(|x| x != g.id);
-                }
-            }
-        }
-        ui.weak("None ticked: every game");
-    });
 }
 
 #[cfg(test)]

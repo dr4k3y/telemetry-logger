@@ -368,8 +368,13 @@ impl App {
         if self.sample_mode() {
             return Some(DeltaValues::SAMPLE);
         }
-        (self.follower.is_active() && self.follower.driving())
+        (self.follower.is_active() && self.follower.driving() && self.delta_for_game())
             .then(|| *self.follower.tracker().view())
+    }
+
+    /// Whether the delta is on for the running game (or for no game yet).
+    fn delta_for_game(&self) -> bool {
+        self.delta.enabled && self.follower.game().is_none_or(|g| self.delta.shows_for(g))
     }
 
     /// One tick of drawing: read the values, then paint the windows.
@@ -479,7 +484,7 @@ impl App {
         let ms = tick_ms(
             self.sample_mode(),
             self.follower.driving(),
-            self.delta.enabled,
+            self.delta_for_game(),
             self.custom_hz(self.follower.game()),
             self.follower.is_active(),
         );
