@@ -3,6 +3,7 @@
 
 use std::fs::File;
 use std::io::BufWriter;
+use std::path::{Path, PathBuf};
 
 use tl_analysis::GameDecoder;
 use tl_format::{Header, PageInfo, Writer};
@@ -14,12 +15,9 @@ const TRACK: f64 = 1000.0;
 const SPEED: f64 = 50.0;
 const START: f64 = 400.0;
 
-#[test]
-fn opens_recording_and_splits_laps() {
-    let dir = std::env::temp_dir().join(format!("tl-lmu-test-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("rec.tlr");
-
+/// Writes the synthetic recording of the tests: 50 s at 50 m/s from 400 m
+/// past the line (an out lap, a full lap and a lap cut short).
+fn write_recording(path: &Path, car: &str, class: &str) {
     let header = Header {
         qpc_frequency: FREQ as u64,
         start_qpc: 0,
@@ -39,13 +37,13 @@ fn opens_recording_and_splits_laps() {
         meta: vec![
             ("game".into(), "lmu".into()),
             ("layout".into(), "lmu-sm-1".into()),
-            ("car".into(), "Test Car".into()),
+            ("car".into(), car.into()),
             ("track".into(), "Test Circuit".into()),
         ],
     };
-    let mut w = Writer::new(BufWriter::new(File::create(&path).unwrap()), &header, 1).unwrap();
+    let mut w = Writer::new(BufWriter::new(File::create(path).unwrap()), &header, 1).unwrap();
 
-    // 50 s at 50 m/s from 400 m past the line: telemetry 10 Hz, scoring 2 Hz.
+    // Telemetry 10 Hz, scoring 2 Hz.
     let (mut tts, mut tdata, mut sts, mut sdata) = (vec![], vec![], vec![], vec![]);
     for i in 0..=500 {
         let t = f64::from(i) * 0.1;
@@ -69,6 +67,7 @@ fn opens_recording_and_splits_laps() {
             let mut s = ScoringFrame::new_zeroed();
             s.info.lap_dist = TRACK;
             s.player.lap_dist = driven % TRACK;
+            s.player.vehicle_class[..class.len()].copy_from_slice(class.as_bytes());
             sts.push((t * FREQ as f64) as i64);
             sdata.extend_from_slice(s.as_bytes());
         }
@@ -76,6 +75,19 @@ fn opens_recording_and_splits_laps() {
     w.write_frames(0, &tts, &tdata).unwrap();
     w.write_frames(1, &sts, &sdata).unwrap();
     w.finish(&[]).unwrap();
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("tl-lmu-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn opens_recording_and_splits_laps() {
+    let dir = temp_dir("test");
+    let path = dir.join("rec.tlr");
+    write_recording(&path, "Test Car", "");
 
     let (rec, pre) = tl_lmu::analysis::DECODER
         .open(&path, &["speed_kmh".into(), "no_such_channel".into()])
@@ -131,5 +143,55 @@ fn rejects_other_games_and_layouts() {
         .unwrap();
     let err = tl_lmu::analysis::DECODER.open(&path, &[]).err().unwrap();
     assert!(format!("{err:#}").contains("unsupported recording"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn summary_matches_open_and_reads_class_from_scoring() {
+    let dir = temp_dir("summary");
+    let path = dir.join("rec.tlr");
+    write_recording(&path, "Test Car", "GT3");
+
+    let (rec, _) = tl_lmu::analysis::DECODER.open(&path, &[]).unwrap();
+    let summary = tl_lmu::analysis::DECODER.summarize(&path).unwrap();
+    assert_eq!(summary.run_count, rec.runs.len());
+    let expected: Vec<(usize, f32)> = rec
+        .runs
+        .iter()
+        .filter(|r| r.finished)
+        .map(|r| (r.index, r.stage_time))
+        .collect();
+    let got: Vec<(usize, f32)> = summary.finished.iter().map(|r| (r.index, r.time)).collect();
+    assert_eq!(got, expected);
+    assert_eq!(got.len(), 1);
+    assert_eq!(summary.class.as_deref(), Some("LMGT3"));
+    assert_eq!(summary.car, "Test Car");
+    assert_eq!(summary.track, "Test Circuit");
+    assert_eq!(summary.stage(), rec.stage());
+    assert_eq!(
+        tl_lmu::analysis::DECODER.car_classes(),
+        tl_lmu::classes::CLASSES
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn summary_class_falls_back_to_the_car_name() {
+    let dir = temp_dir("summary-car");
+    let path = dir.join("rec.tlr");
+    write_recording(&path, "X LMP2", "");
+    let summary = tl_lmu::analysis::DECODER.summarize(&path).unwrap();
+    assert_eq!(summary.class.as_deref(), Some("LMP2"));
+
+    write_recording(&path, "Plain Car", "");
+    let summary = tl_lmu::analysis::DECODER.summarize(&path).unwrap();
+    assert_eq!(summary.class, None);
+
+    // An unknown class text falls back to the car name too.
+    write_recording(&path, "X LMP3", "Weird");
+    let summary = tl_lmu::analysis::DECODER.summarize(&path).unwrap();
+    assert_eq!(summary.class.as_deref(), Some("LMP3"));
+
     std::fs::remove_dir_all(&dir).ok();
 }
