@@ -4,6 +4,8 @@
 
 use std::ops::Range;
 
+use tl_analysis::series::split_at;
+
 /// One graphics sample, reduced to what run detection needs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GfxSample {
@@ -72,17 +74,10 @@ fn is_restart(a: &GfxSample, b: &GfxSample) -> bool {
 }
 
 pub fn split_runs(s: &[GfxSample]) -> Vec<RunSpan> {
-    let mut starts = vec![0];
-    for i in 1..s.len() {
-        if is_restart(&s[i - 1], &s[i]) {
-            starts.push(i);
-        }
-    }
-    if s.is_empty() {
-        return Vec::new();
-    }
-    starts.push(s.len());
-    starts.windows(2).map(|w| describe(s, w[0]..w[1])).collect()
+    split_at(s.len(), |i| is_restart(&s[i - 1], &s[i]))
+        .into_iter()
+        .map(|gfx| describe(s, gfx))
+        .collect()
 }
 
 fn describe(s: &[GfxSample], gfx: Range<usize>) -> RunSpan {

@@ -1,5 +1,24 @@
-//! Helpers for time series: resampling, monotonic distance and min/max
-//! decimation for plotting long recordings.
+//! Helpers for time series: splitting into runs, resampling, monotonic
+//! distance and min/max decimation for plotting long recordings.
+
+use std::ops::Range;
+
+/// Split `0..len` into consecutive ranges. A new range starts at every index
+/// `i` in `1..len` for which `is_break(i)` is true.
+pub fn split_at(len: usize, mut is_break: impl FnMut(usize) -> bool) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for i in 1..len {
+        if is_break(i) {
+            out.push(start..i);
+            start = i;
+        }
+    }
+    if len > 0 {
+        out.push(start..len);
+    }
+    out
+}
 
 /// Linearly interpolate `(src_t, src_v)` at the times `dst_t` (both sorted).
 /// Across gaps longer than `max_gap` the nearest sample is used instead, so a
@@ -38,7 +57,13 @@ pub fn interpolate(src_t: &[f64], src_v: &[f32], dst_t: &[f64], max_gap: f64) ->
 /// Running maximum, so distance never goes backwards (reversing, noise) and
 /// can be used as a sorted x axis.
 pub fn running_max(v: impl IntoIterator<Item = f64>) -> Vec<f64> {
-    let mut m = f64::NEG_INFINITY;
+    running_max_from(f64::NEG_INFINITY, v)
+}
+
+/// [`running_max`] that starts at `start` instead of minus infinity. NaN
+/// values are skipped, so they never reach the output.
+pub fn running_max_from(start: f64, v: impl IntoIterator<Item = f64>) -> Vec<f64> {
+    let mut m = start;
     v.into_iter()
         .map(|x| {
             m = m.max(x);
@@ -200,6 +225,24 @@ mod tests {
     #[test]
     fn running_max_is_monotonic() {
         assert_eq!(running_max([1.0, 3.0, 2.0, 4.0]), vec![1.0, 3.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn running_max_from_skips_nan_and_starts_at_the_floor() {
+        let nan = f64::NAN;
+        assert_eq!(
+            running_max_from(0.0, [-5.0, nan, 2.0, nan, 1.0]),
+            vec![0.0, 0.0, 2.0, 2.0, 2.0]
+        );
+        assert_eq!(running_max([nan, 1.0]), vec![f64::NEG_INFINITY, 1.0]);
+    }
+
+    #[test]
+    fn splits_at_breaks() {
+        assert!(split_at(0, |_| true).is_empty());
+        assert_eq!(split_at(1, |_| true), vec![0..1]);
+        assert_eq!(split_at(5, |_| false), vec![0..5]);
+        assert_eq!(split_at(5, |i| i == 2 || i == 3), vec![0..2, 2..3, 3..5]);
     }
 
     #[test]

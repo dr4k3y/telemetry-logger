@@ -171,9 +171,7 @@ fn summarize(path: &Path) -> Result<RecordingSummary> {
         .enumerate()
         .map(|(i, s)| (i, s.stage_time, s.finished));
     // Prefer the class the logger wrote, when it is one of ours.
-    let class = header
-        .meta(tl_format::meta::CLASS)
-        .and_then(|c| cars::CLASSES.iter().copied().find(|k| *k == c))
+    let class = tl_analysis::header_class(&header, cars::CLASSES)
         .or_else(|| header.meta(tl_format::meta::CAR).and_then(cars::class_of));
     Ok(RecordingSummary::from_runs(
         &header,

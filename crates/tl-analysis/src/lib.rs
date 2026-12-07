@@ -21,3 +21,9 @@ pub use recording::{
     column, fastest_finished, find_recordings, frame_count, read_game, read_info, stage_key_of,
 };
 pub use trim::{TrimOutcome, TrimPlan, trim_file};
+
+/// The class the logger wrote into the header, when it is one of `classes`.
+pub fn header_class(header: &tl_format::Header, classes: &[&'static str]) -> Option<&'static str> {
+    let class = header.meta(tl_format::meta::CLASS)?;
+    classes.iter().copied().find(|k| *k == class)
+}

@@ -9,7 +9,7 @@
 
 use std::ops::Range;
 
-use tl_analysis::series::interpolate;
+use tl_analysis::series::{interpolate, running_max_from, split_at};
 
 /// What lap splitting needs from one telemetry frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -124,27 +124,66 @@ fn is_new_lap(lap: i32, lap_start_et: f64, et: f64, s: TelemSample) -> bool {
     s.lap != lap || s.lap_start_et != lap_start_et || s.et < et - ET_RESET_S
 }
 
-/// Whether a lap counts as complete: the next lap follows it directly, it
-/// was recorded from its start, started at the line and reached it again.
-#[allow(clippy::too_many_arguments)]
-fn is_complete(
+/// What `is_complete` needs to know about a lap: where it started, the first
+/// and last frames recorded, and the distance there.
+#[derive(Debug, Clone, Copy)]
+struct LapEnds {
     lap: i32,
     lap_start_et: f64,
     first_et: f64,
     last_et: f64,
     first_dist: Option<f64>,
     last_dist: Option<f64>,
-    next_lap: i32,
-    next_start: f64,
-    track_length: f64,
-) -> bool {
-    let follows = lap.checked_add(1) == Some(next_lap) && next_start > lap_start_et;
-    let ended = last_et <= next_start + LAP_JOIN_S;
-    let started = first_et - lap_start_et <= START_COVERED_S;
+}
+
+/// Whether a lap counts as complete: the next lap (number `next_lap`, started
+/// at `next_start`) follows it directly, it was recorded from its start,
+/// started at the line and reached it again.
+fn is_complete(l: &LapEnds, next_lap: i32, next_start: f64, track_length: f64) -> bool {
+    let follows = l.lap.checked_add(1) == Some(next_lap) && next_start > l.lap_start_et;
+    let ended = l.last_et <= next_start + LAP_JOIN_S;
+    let started = l.first_et - l.lap_start_et <= START_COVERED_S;
     let from_line = track_length <= 0.0
-        || (first_dist.is_some_and(|d| d < LINE_TOLERANCE * track_length)
-            && last_dist.is_some_and(|d| d > (1.0 - LINE_TOLERANCE) * track_length));
+        || (l
+            .first_dist
+            .is_some_and(|d| d < LINE_TOLERANCE * track_length)
+            && l.last_dist
+                .is_some_and(|d| d > (1.0 - LINE_TOLERANCE) * track_length));
     follows && ended && started && from_line
+}
+
+/// Distance from the line at every frame of a lap: `dist` less the whole laps
+/// before the start (`base`), never decreasing, starting at 0. Frames without
+/// a distance keep the value before them.
+fn lap_x_dist(dist: &[f64], base: f64) -> Vec<f64> {
+    running_max_from(
+        0.0,
+        dist.iter()
+            .map(|&d| if d.is_finite() { d - base } else { f64::NAN }),
+    )
+}
+
+/// The lap made of telemetry frames `frames`, not yet checked for completeness.
+fn lap(telem: &[TelemSample], dist: &[f64], track_length: f64, frames: Range<usize>) -> Lap {
+    let first = telem[frames.start];
+    let last = telem[frames.end - 1];
+    let x_time = telem[frames.clone()]
+        .iter()
+        .map(|s| s.et - first.lap_start_et)
+        .collect();
+    // Distance from the line: subtract the whole laps before the start.
+    let base = lap_base(dist[frames.start], track_length);
+    let x_dist = lap_x_dist(&dist[frames.clone()], base);
+    Lap {
+        frames,
+        lap: first.lap,
+        lap_start_et: first.lap_start_et,
+        clock_zero: first.t - (first.et - first.lap_start_et),
+        time: last.et - first.lap_start_et,
+        complete: false,
+        x_dist,
+        x_time,
+    }
 }
 
 /// Split telemetry into laps and compute their distance and time axes.
@@ -173,72 +212,33 @@ pub fn split_laps(telem: &[TelemSample], scoring: &[ScoringSample]) -> Vec<Lap> 
             .collect()
     };
 
-    let mut starts = vec![0];
-    for i in 1..telem.len() {
-        let (a, b) = (telem[i - 1], telem[i]);
-        if is_new_lap(a.lap, a.lap_start_et, a.et, b) {
-            starts.push(i);
-        }
-    }
-    starts.push(telem.len());
-
-    let mut laps: Vec<Lap> = starts
-        .windows(2)
-        // When leaving the track the game moves the car to the garage and
-        // starts a new lap that "starts" after the frame's own time: no lap.
-        .filter(|w| telem[w[1] - 1].et > telem[w[0]].lap_start_et)
-        .map(|w| {
-            let frames = w[0]..w[1];
-            let first = telem[frames.start];
-            let last = telem[frames.end - 1];
-            let x_time: Vec<f64> = telem[frames.clone()]
-                .iter()
-                .map(|s| s.et - first.lap_start_et)
-                .collect();
-            // Distance from the line: subtract the whole laps before the start.
-            let base = lap_base(dist[frames.start], track_length);
-            let mut max = 0.0f64;
-            let x_dist: Vec<f64> = dist[frames.clone()]
-                .iter()
-                .map(|&d| {
-                    if d.is_finite() {
-                        max = max.max(d - base);
-                    }
-                    max
-                })
-                .collect();
-            Lap {
-                frames,
-                lap: first.lap,
-                lap_start_et: first.lap_start_et,
-                clock_zero: first.t - (first.et - first.lap_start_et),
-                time: last.et - first.lap_start_et,
-                complete: false,
-                x_dist,
-                x_time,
-            }
-        })
-        .collect();
+    let mut laps: Vec<Lap> = split_at(telem.len(), |i| {
+        let a = telem[i - 1];
+        is_new_lap(a.lap, a.lap_start_et, a.et, telem[i])
+    })
+    .into_iter()
+    // When leaving the track the game moves the car to the garage and
+    // starts a new lap that "starts" after the frame's own time: no lap.
+    .filter(|r| telem[r.end - 1].et > telem[r.start].lap_start_et)
+    .map(|r| lap(telem, &dist, track_length, r))
+    .collect();
 
     // A lap is complete when the next lap follows it directly, it started at
     // the line and reached the line again.
     for i in 0..laps.len().saturating_sub(1) {
         let next_start = laps[i + 1].lap_start_et;
-        let lap = &laps[i];
-        if is_complete(
-            lap.lap,
-            lap.lap_start_et,
-            telem[lap.frames.start].et,
-            telem[lap.frames.end - 1].et,
-            lap.x_dist.first().copied(),
-            lap.x_dist.last().copied(),
-            laps[i + 1].lap,
-            next_start,
-            track_length,
-        ) {
-            let time = next_start - lap.lap_start_et;
+        let l = &laps[i];
+        let ends = LapEnds {
+            lap: l.lap,
+            lap_start_et: l.lap_start_et,
+            first_et: telem[l.frames.start].et,
+            last_et: telem[l.frames.end - 1].et,
+            first_dist: l.x_dist.first().copied(),
+            last_dist: l.x_dist.last().copied(),
+        };
+        if is_complete(&ends, laps[i + 1].lap, next_start, track_length) {
             laps[i].complete = true;
-            laps[i].time = time;
+            laps[i].time = next_start - ends.lap_start_et;
         }
     }
     laps
@@ -269,6 +269,19 @@ struct LiveLap {
     max_dist: f64,
 }
 
+impl LiveLap {
+    fn ends(&self) -> LapEnds {
+        LapEnds {
+            lap: self.lap,
+            lap_start_et: self.lap_start_et,
+            first_et: self.first_et,
+            last_et: self.last_et,
+            first_dist: self.first_dist,
+            last_dist: Some(self.max_dist),
+        }
+    }
+}
+
 /// [`split_laps`] one telemetry sample at a time, for live timing: the same
 /// lap boundaries, distance axis and rules for complete laps.
 #[derive(Debug, Default)]
@@ -291,17 +304,7 @@ impl LapTracker {
             .is_none_or(|l| is_new_lap(l.lap, l.lap_start_et, l.last_et, s));
         if new_lap {
             if let Some(l) = self.lap
-                && is_complete(
-                    l.lap,
-                    l.lap_start_et,
-                    l.first_et,
-                    l.last_et,
-                    l.first_dist,
-                    Some(l.max_dist),
-                    s.lap,
-                    s.lap_start_et,
-                    track_length,
-                )
+                && is_complete(&l.ends(), s.lap, s.lap_start_et, track_length)
             {
                 completed = Some(s.lap_start_et - l.lap_start_et);
             }
@@ -464,6 +467,39 @@ mod tests {
         });
         let laps = split_laps(&telem, &scoring);
         assert_eq!(laps.len(), 3);
+    }
+
+    /// The loop `split_laps` used before it shared `running_max_from`.
+    fn old_x_dist(dist: &[f64], base: f64) -> Vec<f64> {
+        let mut max = 0.0f64;
+        dist.iter()
+            .map(|&d| {
+                if d.is_finite() {
+                    max = max.max(d - base);
+                }
+                max
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lap_x_dist_matches_the_old_loop() {
+        let nan = f64::NAN;
+        let inf = f64::INFINITY;
+        let dist = [
+            nan, 5.0, -3.0, 10.0, nan, 7.0, inf, 12.0, -inf, 30.0, 1e6, nan,
+        ];
+        for base in [0.0, 4.0, -8.0, 1000.0, nan, inf, -inf] {
+            let (new, old) = (lap_x_dist(&dist, base), old_x_dist(&dist, base));
+            assert_eq!(new.len(), old.len());
+            for (n, o) in new.iter().zip(&old) {
+                assert!(
+                    n == o || (n.is_nan() && o.is_nan()),
+                    "base {base}: {n} vs {o}"
+                );
+            }
+        }
+        assert!(lap_x_dist(&[], 0.0).is_empty());
     }
 
     #[test]
