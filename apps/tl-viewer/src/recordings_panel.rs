@@ -5,7 +5,7 @@
 //! The lists are tables drawn row by row: only the visible rows are laid out,
 //! so a folder with hundreds of recordings costs no more than a few rows.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Color32, Rect, RichText, Sense, TextStyle, TextWrapMode, WidgetText};
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,7 @@ use tl_analysis::stage_key_of;
 
 use crate::Viewer;
 use crate::files::{self, FileEntry};
-use crate::labels::{file_name, format_clock, format_date, format_gap};
+use crate::labels::{file_name, format_clock, format_date, format_day, format_gap};
 use crate::leaderboard::{self, BoardChoice, CarFilter, Row, session_row};
 use crate::loading::RunPick;
 use crate::summaries::Summary;
@@ -93,6 +93,80 @@ struct Column<'a> {
     /// When the panel is narrow, the column with the highest number is
     /// hidden first. 0: never hidden.
     drop: u8,
+}
+
+impl<'a> Column<'a> {
+    /// A left-aligned column of fixed width.
+    const fn px(title: &'a str, width: f32, drop: u8) -> Self {
+        Self::new(title, Width::Px(width), drop)
+    }
+
+    /// A left-aligned column taking a share of the free width.
+    const fn share(title: &'a str, share: f32) -> Self {
+        Self::new(title, Width::Share(share), 0)
+    }
+
+    const fn new(title: &'a str, width: Width, drop: u8) -> Self {
+        Self {
+            title,
+            width,
+            right: false,
+            drop,
+        }
+    }
+
+    /// The same column, right-aligned.
+    const fn right(mut self) -> Self {
+        self.right = true;
+        self
+    }
+}
+
+/// The columns of the sessions list.
+fn session_columns<'a>(ui: &egui::Ui, filter: Option<&'a str>) -> [Column<'a>; 6] {
+    let classes: Vec<&str> = match filter {
+        Some(g) => tl_games::car_classes(g).to_vec(),
+        None => tl_games::GAMES
+            .iter()
+            .flat_map(|g| tl_games::car_classes(g.id))
+            .copied()
+            .collect(),
+    };
+    [
+        Column::px("", PLUS_WIDTH, 0),
+        Column::share(filter.map_or("Stage/Track", place_noun), 1.2),
+        Column::share("Car", 1.0),
+        fit_column(ui, "Class", classes.iter().copied().chain(["Class"]), 3),
+        fit_column(ui, "Date", ["0000-00-00 00:00"], 1),
+        fit_column(ui, "Best", ["00:00.000", "Best"], 2).right(),
+    ]
+}
+
+/// The columns of the leaderboard of `game`.
+fn board_columns<'a>(ui: &egui::Ui, game: &str) -> [Column<'a>; 7] {
+    let classes = tl_games::car_classes(game);
+    [
+        Column::px("", PLUS_WIDTH, 0),
+        fit_column(ui, "#", ["00", "#"], 4).right(),
+        Column::share("Car", 1.0),
+        fit_column(ui, "Class", classes.iter().copied().chain(["Class"]), 3),
+        fit_column(ui, "Time", ["00:00.000", "Time"], 0).right(),
+        fit_column(ui, "Gap", ["+00.000", "Gap"], 2).right(),
+        fit_column(ui, "Date", ["0000-00-00"], 1),
+    ]
+}
+
+/// A column as wide as the widest of `texts`.
+fn fit_column<'a, 't>(
+    ui: &egui::Ui,
+    title: &'a str,
+    texts: impl IntoIterator<Item = &'t str>,
+    drop: u8,
+) -> Column<'a> {
+    Column {
+        width: fit(ui, texts),
+        ..Column::px(title, 0.0, drop)
+    }
 }
 
 /// Left edge and width of each column across `total` points; `None` for a
@@ -257,6 +331,69 @@ fn table_row<const N: usize>(
     (rect, resp)
 }
 
+/// One row of a list: how it looks, its texts and what a click does.
+struct RowSpec<'a, const N: usize> {
+    look: Look,
+    cells: [&'a str; N],
+    /// Whether "+" may add the recording, or why not.
+    addable: Result<(), &'a str>,
+    path: &'a Path,
+    pick: Option<RunPick>,
+    tooltip: &'a dyn Fn(&mut egui::Ui),
+}
+
+/// The scrolling rows of a list under its header. `row_fn` is called for
+/// each visible row `i` and hands the row to its `show` argument. Returns
+/// the click on a row, its "+" button or its context menu.
+fn list_rows<const N: usize>(
+    ui: &mut egui::Ui,
+    id: &str,
+    cols: &[Column<'_>; N],
+    spans: &[Option<(f32, f32)>; N],
+    len: usize,
+    mut row_fn: impl FnMut(usize, &mut dyn FnMut(RowSpec<'_, N>)),
+) -> Option<Action> {
+    let mut action = None;
+    let height = ui.spacing().interact_size.y;
+    ui.scope(|ui| {
+        // Rows touch, so the stripes read as one table.
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical()
+            .id_salt(id)
+            .max_height(LIST_HEIGHT)
+            .auto_shrink([false, true])
+            .show_rows(ui, height, len, |ui, range| {
+                for i in range {
+                    row_fn(i, &mut |row: RowSpec<'_, N>| {
+                        let (rect, resp) = table_row(ui, cols, spans, height, row.look, row.cells);
+                        if plus_button(ui, rect, spans[0], row.addable) {
+                            action = Some(Action::Open {
+                                path: row.path.to_path_buf(),
+                                add: true,
+                                pick: row.pick,
+                            });
+                        }
+                        let resp = resp.on_hover_ui(row.tooltip);
+                        if resp.clicked() {
+                            action = Some(Action::Open {
+                                path: row.path.to_path_buf(),
+                                add: false,
+                                pick: row.pick,
+                            });
+                        }
+                        resp.context_menu(|ui| {
+                            if ui.button("Use as overlay reference").clicked() {
+                                action = Some(Action::Reference(row.path.to_path_buf()));
+                                ui.close();
+                            }
+                        });
+                    });
+                }
+            });
+    });
+    action
+}
+
 /// The "+" button in the first cell of `row`. Returns true when clicked.
 fn plus_button(
     ui: &mut egui::Ui,
@@ -417,119 +554,44 @@ impl Viewer {
             });
             return None;
         }
-        let classes: Vec<&str> = match filter {
-            Some(g) => tl_games::car_classes(g).to_vec(),
-            None => tl_games::GAMES
-                .iter()
-                .flat_map(|g| tl_games::car_classes(g.id))
-                .copied()
-                .collect(),
-        };
-        let cols = [
-            Column {
-                title: "",
-                width: Width::Px(PLUS_WIDTH),
-                right: false,
-                drop: 0,
-            },
-            Column {
-                title: filter.map_or("Stage/Track", place_noun),
-                width: Width::Share(1.2),
-                right: false,
-                drop: 0,
-            },
-            Column {
-                title: "Car",
-                width: Width::Share(1.0),
-                right: false,
-                drop: 0,
-            },
-            Column {
-                title: "Class",
-                width: fit(ui, classes.iter().copied().chain(["Class"])),
-                right: false,
-                drop: 3,
-            },
-            Column {
-                title: "Date",
-                width: fit(ui, ["0000-00-00 00:00"]),
-                right: false,
-                drop: 1,
-            },
-            Column {
-                title: "Best",
-                width: fit(ui, ["00:00.000", "Best"]),
-                right: true,
-                drop: 2,
-            },
-        ];
+        let cols = session_columns(ui, filter);
         let spans = spans(&cols, ui.available_width());
         header(ui, &cols, &spans);
         let open_stage = self.stage();
         let offset = self.utc_offset_s;
-        let mut action = None;
-        let height = ui.spacing().interact_size.y;
-        ui.scope(|ui| {
-            // Rows touch, so the stripes read as one table.
-            ui.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::vertical()
-                .id_salt("sessions")
-                .max_height(LIST_HEIGHT)
-                .auto_shrink([false, true])
-                .show_rows(ui, height, listed.len(), |ui, range| {
-                    for i in range {
-                        let f = listed[i];
-                        let summary = self.summaries.get(&f.path);
-                        let row = session_row(
-                            Some(&f.track),
-                            Some(&f.car),
-                            Some(f.start_unix_ms),
-                            summary,
-                            offset,
-                        );
-                        let current = self.opens.iter().any(|o| o.rec.path == f.path);
-                        let look = Look {
-                            striped: i % 2 == 1,
-                            current,
-                            weak: open_stage.is_some() && f.stage != open_stage,
-                        };
-                        let cells = ["", &row.stage, &row.car, &row.class, &row.date, &row.best];
-                        let (rect, resp) = table_row(ui, &cols, &spans, height, look, cells);
-                        let addable = if current {
-                            Err("Already open")
-                        } else {
-                            can_add(open_stage.as_deref(), f.stage.as_deref())
-                        };
-                        if plus_button(ui, rect, spans[0], addable) {
-                            action = Some(Action::Open {
-                                path: f.path.clone(),
-                                add: true,
-                                pick: None,
-                            });
-                        }
-                        let resp = resp.on_hover_ui(|ui| {
-                            ui.label(RichText::new(file_name(&f.path)).strong());
-                            ui.label(f.path.display().to_string());
-                            ui.label(format!("{}  |  {:.0} MB", row.date, f.size as f64 / 1e6));
-                            ui.label(runs_text(summary, run_noun(f.game.as_deref())));
-                        });
-                        if resp.clicked() {
-                            action = Some(Action::Open {
-                                path: f.path.clone(),
-                                add: false,
-                                pick: None,
-                            });
-                        }
-                        resp.context_menu(|ui| {
-                            if ui.button("Use as overlay reference").clicked() {
-                                action = Some(Action::Reference(f.path.clone()));
-                                ui.close();
-                            }
-                        });
-                    }
-                });
-        });
-        action
+        list_rows(ui, "sessions", &cols, &spans, listed.len(), |i, show| {
+            let f = listed[i];
+            let summary = self.summaries.get(&f.path);
+            let row = session_row(
+                Some(&f.track),
+                Some(&f.car),
+                Some(f.start_unix_ms),
+                summary,
+                offset,
+            );
+            let current = self.opens.iter().any(|o| o.rec.path == f.path);
+            show(RowSpec {
+                look: Look {
+                    striped: i % 2 == 1,
+                    current,
+                    weak: open_stage.is_some() && f.stage != open_stage,
+                },
+                cells: ["", &row.stage, &row.car, &row.class, &row.date, &row.best],
+                addable: if current {
+                    Err("Already open")
+                } else {
+                    can_add(open_stage.as_deref(), f.stage.as_deref())
+                },
+                path: &f.path,
+                pick: None,
+                tooltip: &|ui| {
+                    ui.label(RichText::new(file_name(&f.path)).strong());
+                    ui.label(f.path.display().to_string());
+                    ui.label(format!("{}  |  {:.0} MB", row.date, f.size as f64 / 1e6));
+                    ui.label(runs_text(summary, run_noun(f.game.as_deref())));
+                },
+            });
+        })
     }
 
     /// Game of the leaderboard: the one chosen, else the open one, else the
@@ -583,11 +645,7 @@ impl Viewer {
                     format_gap(row.gap)
                 },
                 // The day only: the time of day is in the tooltip.
-                date: format_date(row.start_unix_ms, offset)
-                    .split(' ')
-                    .next()
-                    .unwrap_or_default()
-                    .to_string(),
+                date: format_day(row.start_unix_ms, offset),
                 row,
             })
             .collect();
@@ -616,6 +674,73 @@ impl Viewer {
         self.refresh_board(game, &choice);
         let noun = place_noun(game);
         let before = choice.clone();
+        self.board_choice_grid(ui, game, noun, &mut choice);
+        if choice.track != before.track || choice.filter != before.filter {
+            // A car of the old stage would leave the new one empty.
+            if choice.track != before.track && matches!(choice.filter, CarFilter::Car(_)) {
+                choice.filter = CarFilter::All;
+            }
+            self.refresh_board(game, &choice);
+            self.settings
+                .boards
+                .insert(game.to_string(), choice.clone());
+        }
+        let Some(track) = choice.track.as_deref() else {
+            ui.weak(format!("Choose a {}", noun.to_lowercase()));
+            return None;
+        };
+        if self.board.lines.is_empty() {
+            let (done, total) = self.summary_progress;
+            ui.weak(if done < total {
+                "Reading run times…"
+            } else {
+                "No finished runs yet"
+            });
+            return None;
+        }
+        let cols = board_columns(ui, game);
+        let spans = spans(&cols, ui.available_width());
+        header(ui, &cols, &spans);
+        let open_stage = self.stage();
+        let row_stage = stage_key_of(game, track);
+        let addable = can_add(open_stage.as_deref(), row_stage.as_deref());
+        let noun = run_noun(Some(game));
+        let offset = self.utc_offset_s;
+        let lines = &self.board.lines;
+        list_rows(ui, "leaderboard", &cols, &spans, lines.len(), |i, show| {
+            let line = &lines[i];
+            let r = &line.row;
+            show(RowSpec {
+                look: Look {
+                    striped: i % 2 == 1,
+                    current: self.opens.iter().any(|o| o.rec.path == r.path),
+                    weak: false,
+                },
+                cells: [
+                    "",
+                    &line.place,
+                    &r.car,
+                    r.class.as_deref().unwrap_or("?"),
+                    &line.time,
+                    &line.gap,
+                    &line.date,
+                ],
+                addable,
+                path: &r.path,
+                pick: Some(r.run),
+                tooltip: &|ui| board_tooltip(ui, r, noun, offset),
+            });
+        })
+    }
+
+    /// The stage and car filter combo boxes; `choice` gets what was picked.
+    fn board_choice_grid(
+        &self,
+        ui: &mut egui::Ui,
+        game: &str,
+        noun: &str,
+        choice: &mut BoardChoice,
+    ) {
         egui::Grid::new("board_choice")
             .num_columns(2)
             .show(ui, |ui| {
@@ -662,135 +787,6 @@ impl Viewer {
                     });
                 ui.end_row();
             });
-        if choice.track != before.track || choice.filter != before.filter {
-            // A car of the old stage would leave the new one empty.
-            if choice.track != before.track && matches!(choice.filter, CarFilter::Car(_)) {
-                choice.filter = CarFilter::All;
-            }
-            self.refresh_board(game, &choice);
-            self.settings
-                .boards
-                .insert(game.to_string(), choice.clone());
-        }
-        let Some(track) = choice.track.as_deref() else {
-            ui.weak(format!("Choose a {}", noun.to_lowercase()));
-            return None;
-        };
-        if self.board.lines.is_empty() {
-            let (done, total) = self.summary_progress;
-            ui.weak(if done < total {
-                "Reading run times…"
-            } else {
-                "No finished runs yet"
-            });
-            return None;
-        }
-        let classes = tl_games::car_classes(game);
-        let cols = [
-            Column {
-                title: "",
-                width: Width::Px(PLUS_WIDTH),
-                right: false,
-                drop: 0,
-            },
-            Column {
-                title: "#",
-                width: fit(ui, ["00", "#"]),
-                right: true,
-                drop: 4,
-            },
-            Column {
-                title: "Car",
-                width: Width::Share(1.0),
-                right: false,
-                drop: 0,
-            },
-            Column {
-                title: "Class",
-                width: fit(ui, classes.iter().copied().chain(["Class"])),
-                right: false,
-                drop: 3,
-            },
-            Column {
-                title: "Time",
-                width: fit(ui, ["00:00.000", "Time"]),
-                right: true,
-                drop: 0,
-            },
-            Column {
-                title: "Gap",
-                width: fit(ui, ["+00.000", "Gap"]),
-                right: true,
-                drop: 2,
-            },
-            Column {
-                title: "Date",
-                width: fit(ui, ["0000-00-00"]),
-                right: false,
-                drop: 1,
-            },
-        ];
-        let spans = spans(&cols, ui.available_width());
-        header(ui, &cols, &spans);
-        let open_stage = self.stage();
-        let row_stage = stage_key_of(game, track);
-        let addable = can_add(open_stage.as_deref(), row_stage.as_deref());
-        let noun = run_noun(Some(game));
-        let offset = self.utc_offset_s;
-        let mut action = None;
-        let height = ui.spacing().interact_size.y;
-        let lines = &self.board.lines;
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::vertical()
-                .id_salt("leaderboard")
-                .max_height(LIST_HEIGHT)
-                .auto_shrink([false, true])
-                .show_rows(ui, height, lines.len(), |ui, range| {
-                    for i in range {
-                        let line = &lines[i];
-                        let r = &line.row;
-                        let look = Look {
-                            striped: i % 2 == 1,
-                            current: self.opens.iter().any(|o| o.rec.path == r.path),
-                            weak: false,
-                        };
-                        let class = r.class.as_deref().unwrap_or("?");
-                        let cells = [
-                            "",
-                            &line.place,
-                            &r.car,
-                            class,
-                            &line.time,
-                            &line.gap,
-                            &line.date,
-                        ];
-                        let (rect, resp) = table_row(ui, &cols, &spans, height, look, cells);
-                        if plus_button(ui, rect, spans[0], addable) {
-                            action = Some(Action::Open {
-                                path: r.path.clone(),
-                                add: true,
-                                pick: Some(r.run),
-                            });
-                        }
-                        let resp = resp.on_hover_ui(|ui| board_tooltip(ui, r, noun, offset));
-                        if resp.clicked() {
-                            action = Some(Action::Open {
-                                path: r.path.clone(),
-                                add: false,
-                                pick: Some(r.run),
-                            });
-                        }
-                        resp.context_menu(|ui| {
-                            if ui.button("Use as overlay reference").clicked() {
-                                action = Some(Action::Reference(r.path.clone()));
-                                ui.close();
-                            }
-                        });
-                    }
-                });
-        });
-        action
     }
 }
 

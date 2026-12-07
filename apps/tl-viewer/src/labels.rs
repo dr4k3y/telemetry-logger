@@ -89,6 +89,14 @@ pub(crate) fn format_date(unix_ms: i64, offset_s: i64) -> String {
     )
 }
 
+/// "YYYY-MM-DD" of a Unix time in milliseconds: [`format_date`] without the
+/// time of day.
+pub(crate) fn format_day(unix_ms: i64, offset_s: i64) -> String {
+    let mut day = format_date(unix_ms, offset_s);
+    day.truncate(day.find(' ').unwrap_or(day.len()));
+    day
+}
+
 /// UTC offset in seconds from the local clock `local` and the Unix time
 /// `now_unix_s`, rounded to 15 minutes.
 fn offset_from(local: &tl_win::time::LocalTime, now_unix_s: i64) -> i64 {
