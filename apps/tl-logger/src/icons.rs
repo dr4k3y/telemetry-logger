@@ -37,7 +37,7 @@ const fn color(look: Look) -> [u8; 3] {
         Look::Waiting => [0x8a, 0x8a, 0x8a],
         // `theme::WARN` in apps/tl-viewer/src/theme.rs.
         Look::Attached => [0xf0, 0xb4, 0x3c],
-        // `LOSS` in crates/tl-widgets/src/delta.rs.
+        // `LOSS` in crates/tl-widgets/src/palette.rs.
         Look::Recording => [0xe8, 0x4a, 0x5f],
         // About 60% of the recording red.
         Look::RecordingIdle => [0x8c, 0x2e, 0x3a],
