@@ -33,6 +33,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use eframe::egui::{self, Color32};
 use serde::{Deserialize, Serialize};
 use tl_analysis::{Channel, Recording, Run};
+use tl_widgets::palette;
 
 use crate::corners::CornerSet;
 use crate::files::FileEntry;
@@ -44,18 +45,20 @@ use crate::recordings_panel::{BoardCache, SideView};
 use crate::settings::{Outcome, SettingsWindow};
 use crate::summaries::{Summary, SummaryWorker};
 
-const RUN_COLORS: [Color32; 6] = [
-    Color32::from_rgb(0x4e, 0xa1, 0xff),
-    Color32::from_rgb(0xff, 0x8c, 0x1a),
-    Color32::from_rgb(0x3c, 0xc8, 0x6e),
-    Color32::from_rgb(0xe8, 0x4a, 0x5f),
-    Color32::from_rgb(0xb0, 0x7c, 0xf0),
-    Color32::from_rgb(0xd8, 0xc8, 0x3a),
-];
+/// Colours of the runs, from `tl_widgets::palette` (data colours).
+const RUN_COLORS: [Color32; 6] = {
+    let mut out = [Color32::BLACK; 6];
+    let mut i = 0;
+    while i < out.len() {
+        out[i] = widget_preview::colour32(palette::RUN_COLORS[i]);
+        i += 1;
+    }
+    out
+};
 /// Name colour of runs that did not reach the finish line.
-const UNFINISHED: Color32 = Color32::from_rgb(0xf0, 0x5a, 0x5a);
+const UNFINISHED: Color32 = widget_preview::colour32(palette::UNFINISHED);
 /// Name colour of the fastest finished run of all open recordings.
-const FASTEST: Color32 = Color32::from_rgb(0xc0, 0x6c, 0xff);
+const FASTEST: Color32 = widget_preview::colour32(palette::FASTEST);
 
 fn main() -> eframe::Result {
     use tl_settings::applog::{AppLog, log_panics};

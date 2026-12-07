@@ -17,8 +17,8 @@ pub const TEMPLATES: &[Template] = &[
 name = "Speed and gear"
 enabled = true
 games = []
-background = "#000000a0"
-radius = 6.0
+background = "#14161ae0"
+radius = 8.0
 redraw_hz = 20
 
 [size]
@@ -31,13 +31,13 @@ source = "common:gear"
 px = 84.0
 bold = true
 align = "center"
-color = "#ffffff"
+color = "#f0f0f0"
 
 [elements.rect]
-x = 0.0
-y = 0.0
-w = 110.0
-h = 110.0
+x = 8.0
+y = 8.0
+w = 100.0
+h = 94.0
 
 [elements.format]
 decimals = 0
@@ -51,12 +51,12 @@ source = "common:speed"
 px = 36.0
 bold = true
 align = "right"
-color = "#ffffff"
+color = "#f0f0f0"
 
 [elements.rect]
-x = 120.0
+x = 116.0
 y = 30.0
-w = 130.0
+w = 136.0
 h = 50.0
 
 [elements.format]
@@ -72,13 +72,13 @@ style = "number"
 name = "Pedals"
 enabled = true
 games = []
-background = "#000000a0"
-radius = 6.0
+background = "#14161ae0"
+radius = 8.0
 redraw_hz = 20
 
 [size]
-w = 200.0
-h = 180.0
+w = 216.0
+h = 192.0
 
 [[elements]]
 kind = "bar"
@@ -86,12 +86,12 @@ source = "common:throttle"
 min = 0.0
 max = 100.0
 orientation = "vertical"
-color = "#30d040"
-background = "#303030"
+color = "#3cc86e"
+background = "#2a2d33"
 
 [elements.rect]
-x = 0.0
-y = 0.0
+x = 8.0
+y = 8.0
 w = 40.0
 h = 120.0
 
@@ -101,12 +101,12 @@ source = "common:brake"
 min = 0.0
 max = 100.0
 orientation = "vertical"
-color = "#ff3030"
-background = "#303030"
+color = "#e84a5f"
+background = "#2a2d33"
 
 [elements.rect]
-x = 50.0
-y = 0.0
+x = 58.0
+y = 8.0
 w = 40.0
 h = 120.0
 
@@ -118,19 +118,19 @@ max = 100.0
 grid = true
 
 [elements.rect]
-x = 0.0
-y = 130.0
+x = 8.0
+y = 136.0
 w = 200.0
 h = 48.0
 
 [[elements.sources]]
 source = "common:throttle"
-color = "#30d040"
+color = "#3cc86e"
 width = 1.5
 
 [[elements.sources]]
 source = "common:brake"
-color = "#ff3030"
+color = "#e84a5f"
 width = 1.5
 "##,
     },
@@ -140,13 +140,13 @@ width = 1.5
 name = "RPM shift lights"
 enabled = true
 games = []
-background = "#000000a0"
-radius = 6.0
+background = "#14161ae0"
+radius = 8.0
 redraw_hz = 20
 
 [size]
-w = 300.0
-h = 90.0
+w = 316.0
+h = 102.0
 
 [[computed]]
 name = "rpm_pct"
@@ -160,12 +160,12 @@ count = 12
 first_pct = 80.0
 last_pct = 95.0
 flash_pct = 98.0
-colors = ["#30d040", "#ffd020", "#ff3030"]
-off = "#303030"
+colors = ["#3cc86e", "#d8c83a", "#e84a5f"]
+off = "#2a2d33"
 
 [elements.rect]
-x = 0.0
-y = 0.0
+x = 8.0
+y = 8.0
 w = 300.0
 h = 28.0
 
@@ -175,11 +175,11 @@ source = "common:rpm"
 px = 36.0
 bold = true
 align = "center"
-color = "#ffffff"
+color = "#f0f0f0"
 
 [elements.rect]
-x = 0.0
-y = 36.0
+x = 8.0
+y = 44.0
 w = 300.0
 h = 50.0
 
@@ -196,13 +196,13 @@ style = "number"
 name = "Pedal overlap"
 enabled = true
 games = []
-background = "#000000a0"
-radius = 6.0
+background = "#14161ae0"
+radius = 8.0
 redraw_hz = 20
 
 [size]
-w = 220.0
-h = 70.0
+w = 236.0
+h = 86.0
 
 [[computed]]
 name = "overlap"
@@ -214,11 +214,11 @@ source = "computed:overlap"
 px = 36.0
 bold = true
 align = "center"
-color = "#ffffff"
+color = "#f0f0f0"
 
 [elements.rect]
-x = 0.0
-y = 0.0
+x = 8.0
+y = 8.0
 w = 220.0
 h = 50.0
 
@@ -230,21 +230,21 @@ style = "number"
 
 [[elements.thresholds]]
 at = 5.0
-color = "#ff3030"
+color = "#e84a5f"
 
 [[elements]]
 kind = "label"
 text = "PEDAL OVERLAP"
-px = 12.0
+px = 14.0
 bold = false
-color = "#a0a0a0"
+color = "#9a9ea6"
 align = "center"
 
 [elements.rect]
-x = 0.0
-y = 50.0
+x = 8.0
+y = 58.0
 w = 220.0
-h = 18.0
+h = 20.0
 "##,
     },
     Template {
@@ -253,13 +253,13 @@ h = 18.0
 name = "Steering wheel"
 enabled = true
 games = []
-background = "#000000a0"
-radius = 6.0
+background = "#14161ae0"
+radius = 8.0
 redraw_hz = 30
 
 [size]
-w = 200.0
-h = 110.0
+w = 216.0
+h = 116.0
 
 [[elements]]
 kind = "bar"
@@ -267,12 +267,12 @@ source = "common:brake"
 min = 0.0
 max = 100.0
 orientation = "vertical"
-color = "#ff3030"
-background = "#303030"
+color = "#e84a5f"
+background = "#2a2d33"
 
 [elements.rect]
-x = 10.0
-y = 5.0
+x = 8.0
+y = 8.0
 w = 14.0
 h = 100.0
 
@@ -281,13 +281,13 @@ kind = "steering_wheel"
 source = "common:steering"
 lock_source = "common:steering_lock"
 lock_deg = 540.0
-color = "#ffffff"
-marker = "#ff6020"
+color = "#f0f0f0"
+marker = "#ff8c1a"
 rim_width = 4.0
 
 [elements.rect]
-x = 50.0
-y = 5.0
+x = 58.0
+y = 8.0
 w = 100.0
 h = 100.0
 
@@ -297,12 +297,12 @@ source = "common:throttle"
 min = 0.0
 max = 100.0
 orientation = "vertical"
-color = "#30d040"
-background = "#303030"
+color = "#3cc86e"
+background = "#2a2d33"
 
 [elements.rect]
-x = 176.0
-y = 5.0
+x = 194.0
+y = 8.0
 w = 14.0
 h = 100.0
 "##,
@@ -318,6 +318,7 @@ pub fn template_widget(t: &Template) -> Result<Widget, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ElementKind, Rgb, palette};
 
     #[test]
     fn every_template_is_valid() {
@@ -336,6 +337,92 @@ mod tests {
             let text = toml::to_string_pretty(&w).unwrap();
             let back: Widget = toml::from_str(&text).unwrap();
             assert_eq!(w, back, "{}\n{text}", t.name);
+        }
+    }
+
+    /// Colours a template may use: the palette (data colours).
+    fn palette_colours() -> Vec<Rgb> {
+        let mut all = palette::RUN_COLORS.to_vec();
+        all.extend([
+            palette::GAIN,
+            palette::LOSS,
+            palette::BEST,
+            palette::UNFINISHED,
+            palette::BACKGROUND,
+            palette::TEXT,
+            palette::DIM,
+            palette::BAR_BACK,
+        ]);
+        all
+    }
+
+    fn element_colours(kind: &ElementKind) -> Vec<Rgb> {
+        match kind {
+            ElementKind::Label { color, .. } => vec![*color],
+            ElementKind::Value {
+                color, thresholds, ..
+            } => std::iter::once(*color)
+                .chain(thresholds.iter().map(|t| t.color))
+                .collect(),
+            ElementKind::Bar {
+                color,
+                background,
+                thresholds,
+                ..
+            } => [*color, *background]
+                .into_iter()
+                .chain(thresholds.iter().map(|t| t.color))
+                .collect(),
+            ElementKind::Graph { sources, .. } => sources.iter().map(|s| s.color).collect(),
+            ElementKind::ShiftLights { colors, off, .. } => {
+                colors.iter().copied().chain([*off]).collect()
+            }
+            ElementKind::SteeringWheel { color, marker, .. } => vec![*color, *marker],
+        }
+    }
+
+    #[test]
+    fn templates_share_background_and_radius() {
+        for t in TEMPLATES {
+            let w = template_widget(t).unwrap();
+            assert_eq!(
+                w.background,
+                palette::BACKGROUND.with_alpha(0xe0),
+                "{}",
+                t.name
+            );
+            assert_eq!(w.radius, 8.0, "{}", t.name);
+        }
+    }
+
+    #[test]
+    fn templates_keep_the_padding_and_the_text_scale() {
+        const PAD: f32 = 8.0;
+        const TEXT_SIZES: [f32; 4] = [14.0, 20.0, 36.0, 84.0];
+        for t in TEMPLATES {
+            let w = template_widget(t).unwrap();
+            for e in &w.elements {
+                let r = e.rect;
+                assert!(r.x >= PAD && r.y >= PAD, "{}: {r:?}", t.name);
+                assert!(r.x + r.w + PAD <= w.size.w, "{}: {r:?}", t.name);
+                assert!(r.y + r.h + PAD <= w.size.h, "{}: {r:?}", t.name);
+                if let ElementKind::Label { px, .. } | ElementKind::Value { px, .. } = &e.kind {
+                    assert!(TEXT_SIZES.contains(px), "{}: {px}", t.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn template_colours_come_from_the_palette() {
+        let allowed = palette_colours();
+        for t in TEMPLATES {
+            let w = template_widget(t).unwrap();
+            for e in &w.elements {
+                for c in element_colours(&e.kind) {
+                    assert!(allowed.contains(&c), "{}: {c:?}", t.name);
+                }
+            }
         }
     }
 }

@@ -182,9 +182,9 @@ pub(crate) fn corner_label(c: &Corner) -> String {
 }
 
 /// Colour of a corner time that is slower than the reference.
-const LOSS: egui::Color32 = egui::Color32::from_rgb(0xe8, 0x4a, 0x5f);
+const LOSS: egui::Color32 = crate::widget_preview::colour32(tl_widgets::palette::LOSS);
 /// Colour of a corner time that is faster than the reference.
-const GAIN: egui::Color32 = egui::Color32::from_rgb(0x3c, 0xc8, 0x6e);
+const GAIN: egui::Color32 = crate::widget_preview::colour32(tl_widgets::palette::GAIN);
 
 /// Time through each corner on each run: `result[corner][run]`, in the order
 /// of `corners` and `runs`. `None` where the run does not reach the corner.
@@ -335,6 +335,12 @@ pub(crate) fn corner_marks(corners: &[Corner], reference: &Run, axis: XAxis) -> 
 mod tests {
     use super::*;
     use crate::tests::util::run;
+
+    #[test]
+    fn corner_colours_keep_their_values() {
+        assert_eq!(LOSS, egui::Color32::from_rgb(0xe8, 0x4a, 0x5f));
+        assert_eq!(GAIN, egui::Color32::from_rgb(0x3c, 0xc8, 0x6e));
+    }
 
     #[test]
     fn corner_ranges_follow_the_axis() {

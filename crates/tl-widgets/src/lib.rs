@@ -16,6 +16,7 @@ mod draw;
 pub mod eval;
 mod expr;
 mod format;
+pub mod palette;
 mod sample;
 mod source;
 mod templates;

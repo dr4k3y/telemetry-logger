@@ -11,6 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::palette::{BACKGROUND, BAR_BACK, BEST, DIM, GAIN, LOSS, TEXT};
 use crate::{Align, DisplayList, DrawOp, EDIT_OUTLINE, PxRect, Rgb, format_delta, format_time};
 
 /// Layout of the delta widget in design units (pixels at 100 % scale on a
@@ -26,13 +27,7 @@ pub mod layout {
 
 use layout::{BAR_GAP, BAR_H, INFO_H, MAIN_H, PAD};
 
-// Colours of the widget.
-const BACKGROUND: Rgb = Rgb(0x14, 0x16, 0x1a);
-const TEXT: Rgb = Rgb(0xf0, 0xf0, 0xf0);
-const DIM: Rgb = Rgb(0x9a, 0x9e, 0xa6);
-const GAIN: Rgb = Rgb(0x3c, 0xc8, 0x6e);
-const LOSS: Rgb = Rgb(0xe8, 0x4a, 0x5f);
-const BEST: Rgb = Rgb(0xc0, 0x6c, 0xff);
+// Colour of the widget outline while editing.
 const EDIT: Rgb = EDIT_OUTLINE;
 
 /// Deltas smaller than this are shown white (neither gaining nor losing).
@@ -239,9 +234,6 @@ pub fn frame(values: &DeltaValues, look: &DeltaLook, unit: f32, edit: bool) -> D
         edit,
     }
 }
-
-/// Colour of the bar's empty part.
-const BAR_BACK: Rgb = Rgb(0x2a, 0x2d, 0x33);
 
 /// The drawing of `f` (of the frame's size) into `out`, replacing what it
 /// held and reusing its allocation. The caller then finishes the canvas with

@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Pos2, Rect, Stroke, Vec2};
-use tl_widgets::{Align, DisplayList, DrawOp, PxRect, Rgba};
+use tl_widgets::{Align, DisplayList, DrawOp, PxRect, Rgb, Rgba};
 
 /// Font family names of the Segoe UI fonts (regular and bold).
 const SEGOE: &str = "segoe";
@@ -151,6 +151,12 @@ fn text_anchor(rect: Rect, align: Align) -> (Pos2, Align2) {
     }
 }
 
+/// Converts a palette colour to egui's colour type (opaque). It is `const`
+/// so the viewer's colour constants can be built from `tl_widgets::palette`.
+pub(crate) const fn colour32(c: Rgb) -> Color32 {
+    Color32::from_rgb(c.0, c.1, c.2)
+}
+
 /// Converts a widget colour to egui's colour type (alpha is not premultiplied).
 fn colour(c: Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(c.0, c.1, c.2, c.3)
@@ -159,6 +165,23 @@ fn colour(c: Rgba) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The data colours are built from the palette; their values must stay
+    /// what they were before the palette existed.
+    #[test]
+    fn viewer_colours_keep_their_values() {
+        let old = [
+            Color32::from_rgb(0x4e, 0xa1, 0xff),
+            Color32::from_rgb(0xff, 0x8c, 0x1a),
+            Color32::from_rgb(0x3c, 0xc8, 0x6e),
+            Color32::from_rgb(0xe8, 0x4a, 0x5f),
+            Color32::from_rgb(0xb0, 0x7c, 0xf0),
+            Color32::from_rgb(0xd8, 0xc8, 0x3a),
+        ];
+        assert_eq!(crate::RUN_COLORS, old);
+        assert_eq!(crate::UNFINISHED, Color32::from_rgb(0xf0, 0x5a, 0x5a));
+        assert_eq!(crate::FASTEST, Color32::from_rgb(0xc0, 0x6c, 0xff));
+    }
 
     #[test]
     fn colour_keeps_channels_and_alpha() {
