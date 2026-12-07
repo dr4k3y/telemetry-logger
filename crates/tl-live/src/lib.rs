@@ -22,3 +22,6 @@ pub use reference::{RefLap, best_finished_run};
 pub use source::{Completed, LiveSource, LiveState, RunProgress};
 pub use tl_widgets::delta::{DeltaValues, RefSource};
 pub use values::{LiveValues, TimingSnapshot, WidgetValues};
+
+#[cfg(test)]
+mod test_util;

@@ -10,5 +10,8 @@ publish.workspace = true
 tl-analysis.workspace = true
 tl-widgets.workspace = true
 
+[dev-dependencies]
+tl-widgets = { workspace = true, features = ["test-util"] }
+
 [lints]
 workspace = true

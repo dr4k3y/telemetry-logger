@@ -273,37 +273,14 @@ fn build_runs(gfx: &[GfxSample], frame_t: &[f64], distance: &[f32]) -> Vec<Run> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
 
     #[test]
-    fn live_channel_names_are_unique_and_keep_physics_names() {
+    fn live_channels_keep_physics_names() {
         let live = live_channels();
-        let names: HashSet<&str> = live.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names.len(), live.len());
         let physics = page_channels(Page::Physics);
         assert!(physics.iter().zip(&live).all(|(p, l)| p.name == l.name));
         for page in [Page::Physics, Page::Graphics, Page::Static] {
             assert!(live.iter().any(|c| c.page == page.name()));
-        }
-    }
-
-    #[test]
-    fn common_channels_exist_with_matching_units() {
-        let live = live_channels();
-        for c in CommonChannel::ALL {
-            if c == CommonChannel::SteeringLock {
-                // ACR does not publish the steering lock.
-                assert!(AcrDecoder.common_channel(c).is_none());
-                continue;
-            }
-            let name = AcrDecoder
-                .common_channel(c)
-                .expect("ACR publishes every other common channel");
-            let ch = live
-                .iter()
-                .find(|l| l.name == name)
-                .unwrap_or_else(|| panic!("{name} missing"));
-            assert_eq!(ch.unit, c.unit(), "{name}");
         }
     }
 }

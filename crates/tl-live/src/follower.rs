@@ -162,66 +162,14 @@ impl LiveFollower {
 
 #[cfg(test)]
 mod tests {
-    use std::io;
-    use std::sync::{Arc, Mutex};
-
     use super::*;
-    use crate::source::{Completed, LiveState, RunProgress};
-
-    /// What the fake game reports; the test changes it between polls.
-    #[derive(Default)]
-    struct Script {
-        running: bool,
-        alive: bool,
-        state: LiveState,
-        track: Option<String>,
-    }
-
-    type Shared = Arc<Mutex<Script>>;
-
-    struct Fake {
-        script: Shared,
-        attached: bool,
-    }
-
-    impl LiveSource for Fake {
-        fn game_id(&self) -> &'static str {
-            "acr"
-        }
-
-        fn attach(&mut self) -> io::Result<bool> {
-            self.attached = self.script.lock().unwrap().running;
-            Ok(self.attached)
-        }
-
-        fn detach(&mut self) {
-            self.attached = false;
-        }
-
-        fn is_attached(&self) -> bool {
-            self.attached
-        }
-
-        fn alive(&mut self) -> bool {
-            self.script.lock().unwrap().alive
-        }
-
-        fn poll(&mut self, _now: f64) -> LiveState {
-            self.script.lock().unwrap().state
-        }
-
-        fn track(&mut self) -> Option<String> {
-            self.script.lock().unwrap().track.clone()
-        }
-    }
+    use crate::source::{Completed, RunProgress};
+    use crate::test_util::{Fake, Shared};
 
     /// A follower with one fake game, not running yet.
     fn setup() -> (LiveFollower, Shared) {
         let script = Shared::default();
-        let source = Fake {
-            script: script.clone(),
-            attached: false,
-        };
+        let source = Fake::scripted(script.clone());
         let follower = LiveFollower::new(vec![Box::new(source)], 2.0);
         (follower, script)
     }

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use tl_analysis::CommonChannel;
 
 use super::*;
+use crate::test_util::com;
 use crate::widget::{Format, FormatStyle, Size};
 
 /// Values set by hand.
@@ -33,13 +34,13 @@ impl Values for TestValues {
 }
 
 fn speed() -> Source {
-    Source::Common(CommonChannel::Speed)
+    com(CommonChannel::Speed)
 }
 fn rpm() -> Source {
-    Source::Common(CommonChannel::Rpm)
+    com(CommonChannel::Rpm)
 }
 fn max_rpm() -> Source {
-    Source::Common(CommonChannel::MaxRpm)
+    com(CommonChannel::MaxRpm)
 }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> PxRect {

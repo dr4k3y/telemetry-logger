@@ -205,43 +205,7 @@ fn phase_of(name: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::widget::{Computed, Element, ElementKind, GraphLine};
-    use crate::{Rgb, URect};
-
-    fn com(c: CommonChannel) -> Source {
-        Source::Common(c)
-    }
-
-    fn graph(source: Source, seconds: f32) -> Element {
-        Element {
-            rect: URect::default(),
-            kind: ElementKind::Graph {
-                sources: vec![GraphLine {
-                    source,
-                    color: Rgb::WHITE,
-                    width: 1.0,
-                }],
-                seconds,
-                min: 0.0,
-                max: 100.0,
-                grid: false,
-            },
-        }
-    }
-
-    fn widget(computed: &[(&str, &str)], elements: Vec<Element>) -> Widget {
-        Widget {
-            computed: computed
-                .iter()
-                .map(|(n, f)| Computed {
-                    name: n.to_string(),
-                    formula: f.to_string(),
-                })
-                .collect(),
-            elements,
-            ..Widget::default()
-        }
-    }
+    use crate::test_util::{com, graph, widget};
 
     #[test]
     fn values_stay_in_their_ranges() {

@@ -19,6 +19,8 @@ mod format;
 mod sample;
 mod source;
 mod templates;
+#[cfg(any(test, feature = "test-util"))]
+pub mod test_util;
 mod widget;
 
 pub use build::{EDIT_OUTLINE, GRID, build, build_into};

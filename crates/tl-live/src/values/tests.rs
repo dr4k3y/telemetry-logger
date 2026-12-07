@@ -1,78 +1,9 @@
-use std::collections::HashMap;
-
 use tl_analysis::ValueKind;
-use tl_widgets::{Align, Computed, Element, ElementKind, GraphLine, Rgb};
+use tl_widgets::Element;
+use tl_widgets::test_util::{self, com, graph, value};
 
 use super::*;
-use crate::source::LiveState;
-
-/// Pages "a" (throttle, brake) and "b" (speed, rpm), all f32.
-struct Fake {
-    pages: HashMap<&'static str, Vec<u8>>,
-    reads: HashMap<String, usize>,
-    failing: Vec<&'static str>,
-}
-
-impl Fake {
-    fn new() -> Self {
-        let mut f = Fake {
-            pages: HashMap::new(),
-            reads: HashMap::new(),
-            failing: Vec::new(),
-        };
-        f.set("a", 0, 0.0);
-        f.set("a", 4, 0.0);
-        f.set("b", 0, 0.0);
-        f.set("b", 4, 0.0);
-        f
-    }
-
-    fn set(&mut self, page: &'static str, offset: usize, v: f32) {
-        let p = self.pages.entry(page).or_default();
-        p.resize(8, 0);
-        p[offset..offset + 4].copy_from_slice(&v.to_le_bytes());
-    }
-
-    fn reads(&self, page: &str) -> usize {
-        self.reads.get(page).copied().unwrap_or(0)
-    }
-}
-
-impl LiveSource for Fake {
-    fn game_id(&self) -> &'static str {
-        "acr"
-    }
-    fn attach(&mut self) -> std::io::Result<bool> {
-        Ok(true)
-    }
-    fn detach(&mut self) {}
-    fn is_attached(&self) -> bool {
-        true
-    }
-    fn alive(&mut self) -> bool {
-        true
-    }
-    fn poll(&mut self, _now: f64) -> LiveState {
-        LiveState::default()
-    }
-    fn track(&mut self) -> Option<String> {
-        None
-    }
-    fn read_page(&mut self, page: &str, buf: &mut Vec<u8>) -> bool {
-        *self.reads.entry(page.to_string()).or_default() += 1;
-        if self.failing.contains(&page) {
-            return false;
-        }
-        match self.pages.get(page) {
-            Some(p) => {
-                buf.clear();
-                buf.extend_from_slice(p);
-                true
-            }
-            None => false,
-        }
-    }
-}
+use crate::test_util::Fake;
 
 fn channel(page: &'static str, name: &str, offset: usize) -> Channel {
     Channel {
@@ -106,55 +37,11 @@ fn common(c: CommonChannel) -> Option<&'static str> {
     }
 }
 
-fn value(source: Source) -> Element {
-    Element {
-        rect: Default::default(),
-        kind: ElementKind::Value {
-            source,
-            format: Default::default(),
-            px: 16.0,
-            bold: false,
-            align: Align::default(),
-            color: Rgb::WHITE,
-            thresholds: Vec::new(),
-        },
-    }
-}
-
-fn graph(source: Source, seconds: f32) -> Element {
-    Element {
-        rect: Default::default(),
-        kind: ElementKind::Graph {
-            sources: vec![GraphLine {
-                source,
-                color: Rgb::WHITE,
-                width: 1.0,
-            }],
-            seconds,
-            min: 0.0,
-            max: 100.0,
-            grid: false,
-        },
-    }
-}
-
 fn widget(id: u32, computed: &[(&str, &str)], elements: Vec<Element>) -> Widget {
     Widget {
         id,
-        computed: computed
-            .iter()
-            .map(|(n, f)| Computed {
-                name: n.to_string(),
-                formula: f.to_string(),
-            })
-            .collect(),
-        elements,
-        ..Widget::default()
+        ..test_util::widget(computed, elements)
     }
-}
-
-fn com(c: CommonChannel) -> Source {
-    Source::Common(c)
 }
 
 fn comp(n: &str) -> Source {
