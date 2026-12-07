@@ -7,10 +7,12 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use tl_analysis::series::{interpolate, running_max};
 use tl_analysis::{
-    Channel, ChannelSource, Columns, CommonChannel, GameDecoder, Recording, Run, TrimPlan,
-    open_checked, page_id, scan_pages,
+    Channel, ChannelSource, Columns, CommonChannel, GameDecoder, Recording, RecordingSummary, Run,
+    TrimPlan, open_checked, page_id, scan_pages,
 };
+use tl_format::{Frames, Header};
 
+use crate::cars;
 use crate::runs::{GfxSample, parse_clock_units, split_runs};
 use crate::{GAME_ID, Graphics, LAYOUT, Page, page_channels, utf16_units};
 
@@ -72,6 +74,14 @@ impl GameDecoder for AcrDecoder {
         open(path, preload)
     }
 
+    fn summarize(&self, path: &Path) -> Result<RecordingSummary> {
+        summarize(path)
+    }
+
+    fn car_classes(&self) -> &'static [&'static str] {
+        cars::CLASSES
+    }
+
     fn trims_runs(&self) -> bool {
         true
     }
@@ -117,6 +127,57 @@ fn map_position(x: f32, z: f32) -> [f32; 2] {
     [z, x]
 }
 
+/// A channel of the graphics page by name.
+fn gfx_channel(name: &str) -> Result<Channel> {
+    page_channels(Page::Graphics)
+        .into_iter()
+        .find(|c| c.name == name)
+        .with_context(|| format!("graphics channel {name} missing"))
+}
+
+/// Appends the samples `split_runs` needs (time, clock, distance) of one
+/// graphics frames chunk. Shared by `open` and `summarize`, so both split
+/// the same runs.
+fn push_gfx_samples(out: &mut Vec<GfxSample>, header: &Header, frames: &Frames, dist_ch: &Channel) {
+    let clock = core::mem::offset_of!(Graphics, current_time);
+    let clock_len = size_of::<[u16; 15]>();
+    for (ts, f) in frames.iter() {
+        out.push(GfxSample {
+            t: header.seconds(ts),
+            clock: parse_clock_units(utf16_units(&f[clock..clock + clock_len])),
+            dist: dist_ch.value(f),
+        });
+    }
+}
+
+/// Run times of a recording without opening it fully. Only the graphics
+/// page is decompressed, the physics page is never read.
+fn summarize(path: &Path) -> Result<RecordingSummary> {
+    let mut r = open_checked(path, GAME_ID, LAYOUT)?;
+    let header = r.header().clone();
+    // The physics page must exist, as `open` requires it.
+    page_id(&header, Page::Physics.name(), Page::Physics.size())?;
+    let gfx_id = page_id(&header, Page::Graphics.name(), Page::Graphics.size())?;
+    let dist_ch = gfx_channel("distance_traveled")?;
+
+    let mut gfx = Vec::new();
+    scan_pages(&mut r, &[], &[], gfx_id, &[], |_, header, frames| {
+        push_gfx_samples(&mut gfx, header, frames, &dist_ch);
+    })?;
+
+    // Same spans and numbering as `build_runs` makes for `open`.
+    let runs = split_runs(&gfx)
+        .into_iter()
+        .enumerate()
+        .map(|(i, s)| (i, s.stage_time, s.finished));
+    let class = header.meta(tl_format::meta::CAR).and_then(cars::class_of);
+    Ok(RecordingSummary::from_runs(
+        &header,
+        runs,
+        class.map(str::to_string),
+    ))
+}
+
 fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
     let mut r = open_checked(path, GAME_ID, LAYOUT)?;
     let header = r.header().clone();
@@ -127,21 +188,11 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
     let mut gfx = Vec::new();
     let mut positions = Vec::new();
 
-    let gfx_channels = page_channels(Page::Graphics);
-    let gfx_ch = |name: &str| {
-        gfx_channels
-            .iter()
-            .find(|c| c.name == name)
-            .cloned()
-            .with_context(|| format!("graphics channel {name} missing"))
-    };
     let (dist_ch, x_ch, z_ch) = (
-        gfx_ch("distance_traveled")?,
-        gfx_ch("car_coordinates x")?,
-        gfx_ch("car_coordinates z")?,
+        gfx_channel("distance_traveled")?,
+        gfx_channel("car_coordinates x")?,
+        gfx_channel("car_coordinates z")?,
     );
-    let clock = core::mem::offset_of!(Graphics, current_time);
-    let clock_len = size_of::<[u16; 15]>();
 
     let scanned = scan_pages(
         &mut r,
@@ -153,12 +204,8 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
             if page != gfx_id {
                 return;
             }
-            for (ts, f) in frames.iter() {
-                gfx.push(GfxSample {
-                    t: header.seconds(ts),
-                    clock: parse_clock_units(utf16_units(&f[clock..clock + clock_len])),
-                    dist: dist_ch.value(f),
-                });
+            push_gfx_samples(&mut gfx, header, frames, &dist_ch);
+            for (_, f) in frames.iter() {
                 positions.push(map_position(x_ch.value(f), z_ch.value(f)));
             }
         },

@@ -18,12 +18,10 @@ fn set_clock(g: &mut Graphics, s: f32) {
     }
 }
 
-#[test]
-fn opens_recording_and_splits_runs() {
-    let dir = std::env::temp_dir().join(format!("tl-analysis-test-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("rec.tlr");
-
+/// Writes a recording with two runs of 10 s for car `car`. With
+/// `stop_clock_at`, the clock of the first run stops after that many
+/// seconds of driving, so the run counts as finished.
+fn write_recording(path: &std::path::Path, car: &str, stop_clock_at: Option<f64>) {
     let header = Header {
         qpc_frequency: FREQ as u64,
         start_qpc: 0,
@@ -40,11 +38,11 @@ fn opens_recording_and_splits_runs() {
         meta: vec![
             ("game".into(), "acr".into()),
             ("layout".into(), "acc-1.8".into()),
-            ("car".into(), "Test Car".into()),
+            ("car".into(), car.into()),
             ("track".into(), "Test Stage".into()),
         ],
     };
-    let mut w = Writer::new(BufWriter::new(File::create(&path).unwrap()), &header, 1).unwrap();
+    let mut w = Writer::new(BufWriter::new(File::create(path).unwrap()), &header, 1).unwrap();
 
     // Two runs of 10 s: 1 s countdown, then 20 m/s. Physics 100 Hz, graphics 10 Hz.
     // Run 2 starts at t = 12 s after a 2 s pause.
@@ -62,7 +60,11 @@ fn opens_recording_and_splits_runs() {
             if i % 10 == 0 {
                 let mut g = Graphics::new_zeroed();
                 g.packet_id = i / 10;
-                set_clock(&mut g, driving as f32);
+                let shown = match (run, stop_clock_at) {
+                    (0, Some(stop)) => driving.min(stop),
+                    _ => driving,
+                };
+                set_clock(&mut g, shown as f32);
                 g.distance_traveled = 200.0 + (driving * 20.0) as f32;
                 g.car_coordinates[0] = [driving as f32, 0.0, -(driving as f32)];
                 gts.push((t * FREQ as f64) as i64);
@@ -73,6 +75,14 @@ fn opens_recording_and_splits_runs() {
     w.write_frames(0, &pts, &pdata).unwrap();
     w.write_frames(1, &gts, &gdata).unwrap();
     w.finish(&[]).unwrap();
+}
+
+#[test]
+fn opens_recording_and_splits_runs() {
+    let dir = std::env::temp_dir().join(format!("tl-analysis-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rec.tlr");
+    write_recording(&path, "Test Car", None);
 
     let (rec, pre) = tl_acr::analysis::DECODER
         .open(
@@ -129,10 +139,47 @@ fn opens_recording_and_splits_runs() {
     assert_eq!(loaded[0][1500], 2.0);
     assert_eq!(loaded[1], pre[0]);
 
-    // The default summary equals the summary of the opened recording.
-    let summary = tl_acr::analysis::DECODER.summarize(&path).unwrap();
-    assert_eq!(summary, tl_analysis::RecordingSummary::of(&rec, None));
-    assert_eq!(summary.run_count, 2);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn summarize_agrees_with_open() {
+    let dir = std::env::temp_dir().join(format!("tl-acr-test-summary-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Unknown car: no class. Known car: its class.
+    for (car, class) in [
+        ("Test Car", None),
+        ("Skoda Fabia RS Rally2", Some("Rally2")),
+    ] {
+        let path = dir.join("rec.tlr");
+        write_recording(&path, car, Some(6.0));
+        let (rec, _) = tl_acr::analysis::DECODER.open(&path, &[]).unwrap();
+        let summary = tl_acr::analysis::DECODER.summarize(&path).unwrap();
+
+        assert_eq!(summary.run_count, rec.runs.len());
+        assert_eq!(summary.run_count, 2);
+        let from_open: Vec<(usize, f32)> = rec
+            .runs
+            .iter()
+            .filter(|r| r.finished)
+            .map(|r| (r.index, r.stage_time))
+            .collect();
+        let from_summary: Vec<(usize, f32)> =
+            summary.finished.iter().map(|r| (r.index, r.time)).collect();
+        assert_eq!(from_summary, from_open);
+        assert_eq!(from_open.len(), 1, "the first run is finished");
+        assert!((from_open[0].1 - 6.0).abs() < 0.02);
+        // The whole summary is what `of` makes from the opened recording.
+        let expected = tl_analysis::RecordingSummary::of(&rec, class.map(str::to_string));
+        assert_eq!(summary, expected);
+        assert_eq!(summary.class.as_deref(), class);
+        assert_eq!(summary.car, car);
+    }
+    assert_eq!(
+        tl_acr::analysis::DECODER.car_classes(),
+        tl_acr::cars::CLASSES
+    );
 
     std::fs::remove_dir_all(&dir).ok();
 }
