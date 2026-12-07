@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use tl_capture::output::check_writable;
 use tl_settings::Config;
 use tl_settings::config::ZSTD_LEVEL_RANGE;
@@ -13,18 +13,19 @@ use tl_settings::overlay_exe;
 use tl_win::ui::NamedEvent;
 
 use crate::overlays_tab::{self, Action, OverlaysTab};
+use crate::theme::{self, icons};
 use crate::trim::{self, Trimmer};
-use crate::ui_common::{Message, row};
+use crate::ui_common::{
+    self, ButtonSize, Message, confirm_inline, icon_text_button, row, section, segmented,
+};
 
 /// Width of the label column, the same in every section.
 pub(crate) const LABEL_WIDTH: f32 = 170.0;
 
-/// A two-column grid for label and control rows, the same in every section.
+/// Kept for the Overlays tab files until they call `ui_common::form_grid`.
+#[allow(dead_code, reason = "the Overlays tab moves to ui_common::form_grid")]
 pub(crate) fn form_grid(id: impl egui::AsIdSalt) -> egui::Grid {
-    egui::Grid::new(id)
-        .num_columns(2)
-        .spacing([12.0, 6.0])
-        .min_col_width(LABEL_WIDTH)
+    ui_common::form_grid(id, LABEL_WIDTH)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,22 +206,18 @@ impl SettingsWindow {
         if let Some(message) = &self.message {
             message.show(ui);
         }
-        ui.small(format!("Settings file: {}", self.path.display()));
+        ui.label(
+            RichText::new(format!("Settings file: {}", self.path.display()))
+                .small()
+                .color(theme::TEXT_MUTED),
+        );
         outcome
     }
 
     fn tab_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.selectable_value(
-                &mut self.tab,
-                Tab::General,
-                RichText::new("General").strong(),
-            );
-            ui.selectable_value(
-                &mut self.tab,
-                Tab::Overlays,
-                RichText::new("Overlays").strong(),
-            );
+        segmented(ui, &mut self.tab, |s| {
+            s.option(Tab::General, "General");
+            s.option(Tab::Overlays, "Overlays");
         });
     }
 
@@ -254,7 +251,10 @@ impl SettingsWindow {
         ui.horizontal(|ui| {
             let mut outcome = None;
             // The window stays open after saving so the confirmation is visible.
-            if ui.button(RichText::new("Save").strong()).clicked() {
+            if ui
+                .add(icon_text_button(icons::SAVE, "Save").primary())
+                .clicked()
+            {
                 outcome = Some(self.save());
             }
             if ui.button("Close").clicked() {
@@ -336,16 +336,14 @@ impl SettingsWindow {
 
     fn general(&mut self, ui: &mut egui::Ui) {
         self.output_section(ui);
-        ui.separator();
         self.capture_section(ui);
-        ui.separator();
         self.games_section(ui);
         self.advanced_section(ui);
     }
 
     /// Folder, file name and low disk warning.
     fn output_section(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Recordings");
+        section(ui, "Recordings");
         self.output_grid(ui);
         if self.confirm_trim {
             self.trim_confirmation(ui);
@@ -365,11 +363,13 @@ impl SettingsWindow {
     /// The folder, file name and low disk rows, with the Trim button.
     fn output_grid(&mut self, ui: &mut egui::Ui) {
         let d = &mut self.draft;
-        form_grid("settings_output").show(ui, |ui| {
+        ui_common::form_grid("settings_output", LABEL_WIDTH).show(ui, |ui| {
             row(ui, "Folder", |ui| {
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.dir_text).desired_width(300.0));
-                    if ui.button("Browse...").clicked()
+                    if ui
+                        .add(icon_text_button(icons::FOLDER, "Browse..."))
+                        .clicked()
                         && let Some(dir) = rfd::FileDialog::new()
                             .set_title("Folder for telemetry recordings")
                             .set_directory(&self.dir_text)
@@ -422,17 +422,15 @@ impl SettingsWindow {
     /// The warning and the Trim and Cancel buttons.
     fn trim_confirmation(&mut self, ui: &mut egui::Ui) {
         let dir = self.recordings_dir();
-        ui.colored_label(
-            Color32::LIGHT_YELLOW,
-            format!(
+        let warning = RichText::new(format!(
                 "Removes unfinished ACR runs from every recording in {}the {} subfolders of {}, and deletes recordings without a finished run or complete lap. This cannot be undone.",
                 if self.draft.output.per_game_subfolders { "" } else { "that folder and " },
                 game_folder_names(),
                 dir.display()
-            ),
-        );
-        ui.horizontal(|ui| {
-            if ui.button(RichText::new("Trim").strong()).clicked() {
+            ))
+        .color(theme::WARN);
+        match confirm_inline(ui, warning, "Trim", "Cancel", ButtonSize::Normal) {
+            Some(true) => {
                 self.confirm_trim = false;
                 let level = self.draft.capture.zstd_level;
                 self.trimmer = Some(Trimmer::start(
@@ -442,17 +440,16 @@ impl SettingsWindow {
                     level,
                 ));
             }
-            if ui.button("Cancel").clicked() {
-                self.confirm_trim = false;
-            }
-        });
+            Some(false) => self.confirm_trim = false,
+            None => {}
+        }
     }
 
     /// Automatic recording and the stop timers.
     fn capture_section(&mut self, ui: &mut egui::Ui) {
         let d = &mut self.draft;
-        ui.heading("Recording");
-        form_grid("settings_capture").show(ui, |ui| {
+        section(ui, "Recording");
+        ui_common::form_grid("settings_capture", LABEL_WIDTH).show(ui, |ui| {
             row(ui, "", |ui| {
                 ui.checkbox(
                     &mut d.capture.auto_record,
@@ -479,8 +476,8 @@ impl SettingsWindow {
     /// Which games are recorded, and their recording rate.
     fn games_section(&mut self, ui: &mut egui::Ui) {
         let d = &mut self.draft;
-        ui.heading("Games");
-        form_grid("settings_games").show(ui, |ui| {
+        section(ui, "Games");
+        ui_common::form_grid("settings_games", LABEL_WIDTH).show(ui, |ui| {
             for g in tl_games::GAMES {
                 let section = d.games.entry(g.id.to_string()).or_default();
                 row(ui, "", |ui| {
@@ -509,8 +506,8 @@ impl SettingsWindow {
     /// Compression level and the per-game polling, under a collapsed header.
     fn advanced_section(&mut self, ui: &mut egui::Ui) {
         let d = &mut self.draft;
-        egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
-            form_grid("settings_advanced").show(ui, |ui| {
+        ui_common::collapsing("Advanced").show(ui, |ui| {
+            ui_common::form_grid("settings_advanced", LABEL_WIDTH).show(ui, |ui| {
                 row(ui, "Compression level", |ui| {
                     ui.horizontal(|ui| {
                         ui.add(
@@ -530,7 +527,7 @@ impl SettingsWindow {
                 ui.label(RichText::new(format!("{} polling", g.name)).strong());
                 ui.small("Trades CPU use against missed physics steps; see the docs folder.");
                 let section = d.games.entry(g.id.to_string()).or_default();
-                form_grid(("settings_polling", g.id)).show(ui, |ui| {
+                ui_common::form_grid(("settings_polling", g.id), LABEL_WIDTH).show(ui, |ui| {
                     row(ui, "Polling period", |ui| {
                         poll_value(ui, &mut section.poll_period_us, default.period)
                     });
