@@ -2611,7 +2611,7 @@ dependencies = [
 
 [[package]]
 name = "tl-acr"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "tl-analysis",
@@ -2624,7 +2624,7 @@ dependencies = [
 
 [[package]]
 name = "tl-analysis"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "tl-format",
@@ -2632,7 +2632,7 @@ dependencies = [
 
 [[package]]
 name = "tl-capture"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "dirs",
  "tl-format",
@@ -2641,7 +2641,7 @@ dependencies = [
 
 [[package]]
 name = "tl-dev"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2659,7 +2659,7 @@ dependencies = [
 
 [[package]]
 name = "tl-format"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "crc32fast",
  "thiserror 2.0.21",
@@ -2668,7 +2668,7 @@ dependencies = [
 
 [[package]]
 name = "tl-games"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "tl-acr",
@@ -2680,7 +2680,7 @@ dependencies = [
 
 [[package]]
 name = "tl-live"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "tl-analysis",
  "tl-widgets",
@@ -2688,7 +2688,7 @@ dependencies = [
 
 [[package]]
 name = "tl-lmu"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "tl-analysis",
@@ -2701,7 +2701,7 @@ dependencies = [
 
 [[package]]
 name = "tl-logger"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2716,7 +2716,7 @@ dependencies = [
 
 [[package]]
 name = "tl-overlay"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2732,7 +2732,7 @@ dependencies = [
 
 [[package]]
 name = "tl-settings"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "dirs",
@@ -2746,7 +2746,7 @@ dependencies = [
 
 [[package]]
 name = "tl-viewer"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "eframe",
@@ -2770,7 +2770,7 @@ dependencies = [
 
 [[package]]
 name = "tl-widgets"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "serde",
  "tl-analysis",
@@ -2779,7 +2779,7 @@ dependencies = [
 
 [[package]]
 name = "tl-win"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "windows-sys 0.59.0",
 ]
