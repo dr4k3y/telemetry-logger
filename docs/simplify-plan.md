@@ -165,3 +165,7 @@ Frame bench after wave 1 (mean / p95 ms): hover_distance 6.41/7.50, play_time_fu
 | T113 | f248466 | `src/tests/{mod,util,bench}.rs`; four `triangle_points` tests → two. No net line saving (shared helpers carry doc comments) |
 
 Frame bench after wave 3 (mean / p95 ms): hover_distance 6.24/6.70, play_time_full 5.94/6.49, play_time_zoom 2.39/3.03, sessions_500 5.24/5.80, leaderboard_500 5.20/6.03. Tests: 541 passed, 0 failed.
+| T114 | 1bd0860 | 19 test modules moved; follower, leaderboard, recordings_panel and corners stay inline (under 150 lines). Move verified line by line |
+| T115 | see git log | Done in the main session: `architecture.md` (delta types, `split_at`/`header_class`, a Tests section) |
+
+Lines of Rust (crates and apps), before (86f9dce) → after: production 31 311 → 31 253 (−58), tests 13 627 → 13 485 (−142). Far below the estimate (~600 / ~500): most tasks split long functions and removed duplicates but added named helpers and doc comments, and the reviewer reverted two changes that made code longer. The gain is mostly readability: no `too_many_arguments` allows left in the viewer and LMU laps, ~10 long functions split, one set of delta types, and production files no longer carry long test modules (e.g. `overlay_config.rs` 1203 → 503 lines). Tests: 545 → 541 (merged, none lost).

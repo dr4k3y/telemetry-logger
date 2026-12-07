@@ -54,7 +54,7 @@ The parts:
 | Part | Where | Game-neutral |
 |---|---|---|
 | Live timing, reference runs, delta against the fastest known run (`DeltaTracker`), channel values for widgets (`LiveValues`) | `crates/tl-live` | yes, tested without Windows |
-| Widget model (`widget.rs`), formulas (`expr/`: `ast.rs`, `lex.rs`, `parse.rs`; `compile.rs`), shared computed-channel evaluation and graph histories (`eval.rs`), delta widget as a display list (`delta.rs`: `DeltaLook`, `DeltaValues`), display list builder (`build.rs`), formatting (`format.rs`), sample values (`sample.rs`), templates (`templates.rs`) | `crates/tl-widgets` | yes, pure: no Windows code |
+| Widget model (`widget.rs`), formulas (`expr/`: `ast.rs`, `lex.rs`, `parse.rs`; `compile.rs`), shared computed-channel evaluation and graph histories (`eval.rs`), delta widget as a display list (`delta.rs`: `DeltaLook`, `DeltaValues`, `RefSource`; `DeltaTracker` returns `DeltaValues`), display list builder (`build.rs`), formatting (`format.rs`), sample values (`sample.rs`), templates (`templates.rs`) | `crates/tl-widgets` | yes, pure: no Windows code |
 | Click-through topmost window, GDI canvas, monitors, edit mode (dragging) | `crates/tl-win/src/overlay/` (`mod.rs`, `window.rs`, `canvas.rs`, `monitors.rs`) | yes |
 | Settings (`[overlays.delta]`, `[[overlays.widgets]]`; widget list methods on `OverlaysSection`: `add_widget`, `duplicate_widget`, `delete_widget`, `merge_widget`, ...) | `crates/tl-settings/src/overlay_config.rs` | yes |
 | Placement maths (design units to pixels, monitor fractions to positions) | `crates/tl-settings/src/overlay_config/placement.rs` | yes |
@@ -89,7 +89,7 @@ Every source of widget values implements `tl_widgets::Values`: `LiveValues` and 
 
 ### Settings
 
-- `[overlays.delta]` holds the time delta.
+- `[overlays.delta]` holds the time delta. `DeltaOverlay` flattens `tl_widgets::delta::DeltaLook`, so its keys stay at the top level; `ReferenceMode` is `tl_widgets::delta::RefSource`.
 - `[[overlays.steering_locks]]` holds the lock-to-lock steering rotation per car (`game`, `car`, `degrees`), used when the game does not publish it.
 - `[[overlays.widgets]]` holds one custom widget: the widget model from `tl-widgets` (flattened), its placement and its opacity. `CustomWidgetConfig` in `crates/tl-settings/src/overlay_config.rs` is that type.
 - `WidgetId` names an overlay: `Delta` or `Custom(id)`. `save_widget_placement` saves the placement of one widget and leaves the others alone.
@@ -148,10 +148,19 @@ To add an ACR car, run `tl-dev info <file>` on one of its recordings to see the 
 
 ## Adding a game
 
-1. Create `crates/tl-<game>` with its layout, a `GameSource` and a `GameDecoder` (and a `LiveSource` for the overlay, optional); depend on shared crates only. In `GameDecoder::open`, use `tl_analysis::open_checked` (open and check the game and layout) and `tl_analysis::scan_pages` (read the chunks in file order, preload the channel page, collect events, and hand the frames of the extra pages you name to a callback), as ACR and LMU do. Override `summarize` (reading only the pages it needs) and `car_classes` if the game has classes.
+1. Create `crates/tl-<game>` with its layout, a `GameSource` and a `GameDecoder` (and a `LiveSource` for the overlay, optional); depend on shared crates only. In `GameDecoder::open`, use `tl_analysis::open_checked` (open and check the game and layout) and `tl_analysis::scan_pages` (read the chunks in file order, preload the channel page, collect events, and hand the frames of the extra pages you name to a callback), as ACR and LMU do. Split runs with `tl_analysis::series::split_at`. Override `summarize` (reading only the pages it needs; `tl_analysis::header_class` reads the class the logger wrote) and `car_classes` if the game has classes.
 2. Add one entry to `GAMES` in `crates/tl-games/src/lib.rs` (`live` returns `None` without a live source).
 3. Add the crate to `GAME_CRATES` in `crates/tl-games/tests/architecture.rs`.
 
 Le Mans Ultimate was added this way; the only shared change was `GameDecoder::run_noun` (with a default, so ACR stayed unchanged).
 
 Nothing in `tl-capture`, `tl-analysis`, `tl-live`, `tl-widgets`, `tl-acr`, the logger, the viewer or the overlay needs to change. If the new game needs something the shared crates cannot express, extend the shared interface in a game-neutral way (with a default that keeps existing games unchanged, like `GameSource::wait_live`).
+
+## Tests
+
+- Unit test modules longer than about 150 lines live in `<module>/tests.rs` next to their module.
+- Shared test helpers sit behind a `test-util` feature, enabled from the dev-dependencies of the crates that use them:
+  - `tl_format::test_util`: `Header::test(pages, meta)` and `temp_dir(name)`.
+  - `tl_widgets::test_util`: widget and source builders.
+- `tl-live` has one fake `LiveSource` (`src/test_util.rs`). `tl-games/tests/common_channels.rs` checks the live and common channels of every game.
+- Viewer test helpers (headless frames, summaries, file entries, a seeded viewer) are in `apps/tl-viewer/src/tests/util.rs`. The frame bench is `apps/tl-viewer/src/tests/bench.rs`: `cargo test -p tl-viewer --release --locked -- --ignored --nocapture frame_bench`.
