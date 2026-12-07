@@ -28,7 +28,7 @@ shared crates:   tl-capture   tl-analysis   tl-live   tl-widgets   tl-format   t
 | Interface | Crate | Used by | Game-specific parts |
 |---|---|---|---|
 | `tl_capture::GameSource` | game | logger (one pipeline per game) | detecting the game, reading pages, game phase, session metadata, how to wait for new data (`wait_live`: polling by default, an event wait for games that signal data) |
-| `tl_analysis::GameDecoder` | game | viewer, overlay (reference runs, widget channels) | which page has the channels, channel names/units/conversions, timeline, map position (`[east, north]`), splitting into runs (rally stage attempts, circuit laps), finish detection, default channels, which parts of a recording hold finished runs (`trim_plan`, optional: trimming recordings), the channels a widget may use (`live_channels`, optional) and the game name of each common channel (`common_channel`, optional) |
+| `tl_analysis::GameDecoder` | game | viewer (recordings panel, reference runs), overlay (widget channels) | which page has the channels, channel names/units/conversions, timeline, map position (`[east, north]`), splitting into runs (rally stage attempts, circuit laps), finish detection, default channels, which parts of a recording hold finished runs (`trim_plan`, optional: trimming recordings), the channels a widget may use (`live_channels`, optional), the game name of each common channel (`common_channel`, optional), the run summary of a recording (`summarize`, optional: the default opens the whole file, a game should read only the pages it needs), the car classes in display order (`car_classes`, optional, empty by default) and the version of run splitting and finish rules (`runs_version`: bump it when they change, so cached summaries are made again) |
 | `tl_live::LiveSource` (optional) | game | overlay | reading a few values live: game phase, session, run time and distance on the same axis as the decoder's `Run::x_dist`, completed runs, the car name (`LiveSource::car`, used to look up the steering lock), and the raw bytes of one page for widgets (`read_page`, optional). ACR and LMU split runs with streaming versions of their decoders' run splitting (`RunTracker`, `LapTracker`), tested to give the same runs |
 | entry in `tl_games::GAMES` | registry | all apps | id, name, source and live source constructors, default polling |
 
@@ -100,7 +100,45 @@ Old files with only `[overlays.delta]` load unchanged.
 
 The Overlays tab (`apps/tl-viewer/src/overlays_tab/`) lists the widgets (enable, edit, duplicate, export, delete), has "New widget..." (empty or from a template) and "Import...", and holds "Position and look" for the selected widget. The overlay editor (`apps/tl-viewer/src/overlay_editor/`) is a separate window, opened with "Edit...". It edits one widget at a time and saves it to the settings file, then tells the overlay to reload. Its element properties are one function per element kind (`properties.rs`), and its recorded-value preview is in `preview/` (a loader thread and the drawing).
 
-The recordings list (`apps/tl-viewer/src/files.rs`) always includes the output root, as well as the game subfolders. Trimming includes the root only when `per_game_subfolders` is off, because the logger saves there in that case.
+The file listing (`apps/tl-viewer/src/files.rs`) always includes the output root, as well as the game subfolders. It feeds the recordings panel. Trimming includes the root only when `per_game_subfolders` is off, because the logger saves there in that case.
+
+## Viewer recordings panel
+
+The recordings panel (`apps/tl-viewer/src/recordings_panel.rs`) is the left side of the viewer. It has two views:
+
+- **Last sessions:** recordings, newest first, without file names. A row shows the stage or track, car, class, date and best time. The tooltip shows the file name, the path and the number of finished runs. A click opens the file with all runs ticked. "+" adds it to the comparison, for the same stage only.
+- **Leaderboard:** choose a stage (ACR) or track (LMU), and optionally one car or one class. One row per car: its best finished run (ACR) or complete lap (LMU) over all recordings. A click opens the file with only that run or lap ticked.
+
+When the panel is narrow, the low-priority columns are hidden. The tooltip still shows everything. The models behind the lists (track lists, leaderboard rows, session rows) are pure functions in `apps/tl-viewer/src/leaderboard.rs`.
+
+### Summary worker
+
+`apps/tl-viewer/src/summaries.rs` reads the run summaries on one thread (`SummaryWorker`). The thread runs at default priority and is never raised, so the game wins any contention.
+
+- The thread blocks while there is no work.
+- Each folder listing is a job with a sequence number. A newer listing cancels the older job before its next file.
+- Cached summaries are sent at once. Missing ones are read newest file first, with `tl_games::summarize_recording`.
+- The worker waits while a recording is opening (`loading.rs` pauses it).
+
+### Summary cache
+
+The cache is `%LOCALAPPDATA%\telemetry_logger\viewer-summaries.json` (`tl_settings::data_dir()`). A cached summary is fresh while its file path, size, modification time and the game's `runs_version` all match. Any change makes the summary be read again. A cache file with another format version is ignored.
+
+The cache is saved every 10 results and at the end of each job. Cached entries of a listed folder whose files are gone are removed. Other folders stay.
+
+### Car class
+
+New recordings write a `class` header entry (`tl_format::meta::CLASS`) when the class is known: ACR from the car name, LMU from the player's scoring frames. Older files lack it. When the header value is not one of the game's `car_classes()`, the summary works the class out instead: ACR from the car name, LMU from the scoring frames.
+
+The ACR class table is `crates/tl-acr/src/cars.rs`:
+
+- `CLASSES`: the classes in display order.
+- `RULES`: words that must all be in the car name. The first matching rule wins, so put specific rules first.
+- `CLASS_WORDS`: class words that may appear in a car name on their own.
+
+To add an ACR car, run `tl-dev info <file>` on one of its recordings to see the real `car` value. Then add a `RULES` entry with lowercase ASCII words that identify it, and add the car to [docs/acr-cars.md](acr-cars.md). The LMU classes are normalised in `crates/tl-lmu/src/classes.rs`. The LMU car list is [docs/lmu-cars.md](lmu-cars.md).
+
+## Adding a game
 
 ### Adding a widget or an element kind
 
@@ -110,7 +148,7 @@ The recordings list (`apps/tl-viewer/src/files.rs`) always includes the output r
 
 ## Adding a game
 
-1. Create `crates/tl-<game>` with its layout, a `GameSource` and a `GameDecoder` (and a `LiveSource` for the overlay, optional); depend on shared crates only. In `GameDecoder::open`, use `tl_analysis::open_checked` (open and check the game and layout) and `tl_analysis::scan_pages` (read the chunks in file order, preload the channel page, collect events, and hand the frames of the extra pages you name to a callback), as ACR and LMU do.
+1. Create `crates/tl-<game>` with its layout, a `GameSource` and a `GameDecoder` (and a `LiveSource` for the overlay, optional); depend on shared crates only. In `GameDecoder::open`, use `tl_analysis::open_checked` (open and check the game and layout) and `tl_analysis::scan_pages` (read the chunks in file order, preload the channel page, collect events, and hand the frames of the extra pages you name to a callback), as ACR and LMU do. Override `summarize` (reading only the pages it needs) and `car_classes` if the game has classes.
 2. Add one entry to `GAMES` in `crates/tl-games/src/lib.rs` (`live` returns `None` without a live source).
 3. Add the crate to `GAME_CRATES` in `crates/tl-games/tests/architecture.rs`.
 
