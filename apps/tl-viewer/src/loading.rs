@@ -11,6 +11,7 @@ use crate::files::FileEntry;
 use crate::labels::file_name;
 use crate::map::{Tracks, run_tracks};
 use crate::plots::run_ranges;
+use crate::summaries::Summary;
 
 pub(crate) enum Msg {
     Opened(PathBuf, Box<Result<(Recording, Columns), String>>),
@@ -20,6 +21,21 @@ pub(crate) enum Msg {
     Listed {
         seq: u64,
         files: Vec<FileEntry>,
+    },
+    /// Cached summaries for listing `seq`; `done` of `total` files are known.
+    Summaries {
+        seq: u64,
+        items: Vec<(PathBuf, Summary)>,
+        done: usize,
+        total: usize,
+    },
+    /// One summary just read for listing `seq`.
+    Summary {
+        seq: u64,
+        path: PathBuf,
+        result: Box<Summary>,
+        done: usize,
+        total: usize,
     },
 }
 
@@ -181,6 +197,7 @@ impl Viewer {
             return;
         }
         self.loading.push((path.clone(), add, pick));
+        self.summary_worker.set_paused(true);
         self.error = None;
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -313,10 +330,34 @@ impl Viewer {
                     if is_latest(seq, self.list_seq) {
                         self.files = files;
                         self.listing = false;
+                        self.start_summaries(seq);
+                    }
+                }
+                Msg::Summaries {
+                    seq,
+                    items,
+                    done,
+                    total,
+                } => {
+                    if is_latest(seq, self.list_seq) {
+                        self.add_summaries(items, done, total);
+                    }
+                }
+                Msg::Summary {
+                    seq,
+                    path,
+                    result,
+                    done,
+                    total,
+                } => {
+                    if is_latest(seq, self.list_seq) {
+                        self.add_summaries([(path, *result)], done, total);
                     }
                 }
             }
         }
+        // Reading summaries waits while a recording opens.
+        self.summary_worker.set_paused(!self.loading.is_empty());
         // Lines are made from the open recordings and their decoded values,
         // which may have changed.
         if lines_changed {

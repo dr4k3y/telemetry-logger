@@ -14,6 +14,13 @@ pub const VIEWER_EXE: &str = "tl-viewer.exe";
 /// File name of the overlay program, next to the logger.
 pub const OVERLAY_EXE: &str = "tl-overlay.exe";
 
+/// `%LOCALAPPDATA%\telemetry_logger`: the folder for logs and caches.
+pub fn data_dir() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("telemetry_logger")
+}
+
 /// `name` next to the running program, if that file exists.
 pub fn sibling_exe(name: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.with_file_name(name);

@@ -19,10 +19,7 @@ pub struct AppLog {
 impl AppLog {
     /// `%LOCALAPPDATA%\telemetry_logger\logger.log`.
     pub fn default_path() -> PathBuf {
-        dirs::data_local_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join("telemetry_logger")
-            .join("logger.log")
+        crate::data_dir().join("logger.log")
     }
 
     /// `<name>.log` next to the logger's log (e.g. `overlay.log`).
