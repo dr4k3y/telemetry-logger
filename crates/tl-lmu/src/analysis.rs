@@ -7,14 +7,16 @@ use std::sync::Arc;
 use anyhow::Result;
 use core::mem::{offset_of, size_of};
 use tl_analysis::{
-    Channel, ChannelSource, Columns, CommonChannel, GameDecoder, Recording, Run, open_checked,
-    page_id, scan_pages,
+    Channel, ChannelSource, Columns, CommonChannel, GameDecoder, Recording, RecordingSummary, Run,
+    Scanned, open_checked, page_id, scan_pages,
 };
+use tl_format::{Header, Reader};
 
 use crate::channels::telemetry_channels;
+use crate::classes::{self, class_from_car, normalise_class};
 use crate::laps::{ScoringSample, TelemSample, split_laps};
 use crate::layout::{Scoring, ScoringFrame, Telemetry, Vec3, VehicleScoring};
-use crate::{GAME_ID, LAYOUT, SCORING_PAGE, TELEMETRY_PAGE};
+use crate::{GAME_ID, LAYOUT, SCORING_PAGE, TELEMETRY_PAGE, cstr};
 
 /// Channels shown the first time an LMU recording is opened.
 const DEFAULT_CHANNELS: &[&str] = &[
@@ -46,6 +48,16 @@ impl GameDecoder for LmuDecoder {
 
     fn open(&self, path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
         open(path, preload)
+    }
+
+    /// Reads the telemetry and scoring pages for lap splitting only: no
+    /// positions and no channel columns.
+    fn summarize(&self, path: &Path) -> Result<RecordingSummary> {
+        summarize(path)
+    }
+
+    fn car_classes(&self) -> &'static [&'static str] {
+        classes::CLASSES
     }
 
     fn live_channels(&self) -> Vec<Channel> {
@@ -80,36 +92,61 @@ fn map_position(x: f64, z: f64) -> [f32; 2] {
 }
 
 fn read_f64(frame: &[u8], offset: usize) -> f64 {
-    f64::from_le_bytes(frame[offset..offset + 8].try_into().expect("8 bytes"))
+    frame
+        .get(offset..offset + 8)
+        .and_then(|b| b.try_into().ok())
+        .map_or(0.0, f64::from_le_bytes)
 }
 
 fn read_i32(frame: &[u8], offset: usize) -> i32 {
-    i32::from_le_bytes(frame[offset..offset + 4].try_into().expect("4 bytes"))
+    frame
+        .get(offset..offset + 4)
+        .and_then(|b| b.try_into().ok())
+        .map_or(0, i32::from_le_bytes)
 }
 
-fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
-    let mut r = open_checked(path, GAME_ID, LAYOUT)?;
-    let header = r.header().clone();
-    let telem_id = page_id(&header, TELEMETRY_PAGE, size_of::<Telemetry>())?;
-    let scoring_id = page_id(&header, SCORING_PAGE, size_of::<ScoringFrame>())?;
+/// The player's class text of one scoring frame (empty when missing).
+fn read_class(frame: &[u8]) -> String {
+    let start = size_of::<Scoring>() + offset_of!(VehicleScoring, vehicle_class);
+    let len = size_of::<[u8; 32]>();
+    frame.get(start..start + len).map(cstr).unwrap_or_default()
+}
 
-    let channels = telemetry_channels();
+/// What lap splitting needs from a recording, plus the class text.
+struct Samples {
+    telem: Vec<TelemSample>,
+    scoring: Vec<ScoringSample>,
+    /// First non-empty `vehicle_class` of the scoring frames.
+    class_text: Option<String>,
+    scanned: Scanned,
+}
 
-    let (et_o, lap_o, start_o, pos_o) = (
+/// Reads the telemetry and scoring pages. `on_telem` sees every telemetry
+/// frame as well, for what only `open` needs (positions).
+fn collect_samples(
+    r: &mut Reader<std::io::BufReader<std::fs::File>>,
+    header: &Header,
+    channels: &[Channel],
+    preload: &[String],
+    mut on_telem: impl FnMut(&[u8]),
+) -> Result<Samples> {
+    let telem_id = page_id(header, TELEMETRY_PAGE, size_of::<Telemetry>())?;
+    let scoring_id = page_id(header, SCORING_PAGE, size_of::<ScoringFrame>())?;
+
+    let (et_o, lap_o, start_o) = (
         offset_of!(Telemetry, elapsed_time),
         offset_of!(Telemetry, lap_number),
         offset_of!(Telemetry, lap_start_et),
-        offset_of!(Telemetry, pos),
     );
     let player_dist_o = size_of::<Scoring>() + offset_of!(VehicleScoring, lap_dist);
     let track_len_o = offset_of!(Scoring, lap_dist);
 
     let mut telem = Vec::new();
-    let mut positions = Vec::new();
     let mut scoring = Vec::new();
+    let mut class_text = None;
     let scanned = scan_pages(
-        &mut r,
-        &channels,
+        r,
+        channels,
         preload,
         telem_id,
         &[scoring_id],
@@ -122,10 +159,7 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
                         lap: read_i32(f, lap_o),
                         lap_start_et: read_f64(f, start_o),
                     });
-                    positions.push(map_position(
-                        read_f64(f, pos_o),
-                        read_f64(f, pos_o + offset_of!(Vec3, z)),
-                    ));
+                    on_telem(f);
                 }
             } else if page == scoring_id {
                 for (ts, f) in frames.iter() {
@@ -134,10 +168,41 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
                         lap_dist: read_f64(f, player_dist_o),
                         track_length: read_f64(f, track_len_o),
                     });
+                    if class_text.is_none() {
+                        class_text = Some(read_class(f)).filter(|c| !c.is_empty());
+                    }
                 }
             }
         },
     )?;
+    Ok(Samples {
+        telem,
+        scoring,
+        class_text,
+        scanned,
+    })
+}
+
+fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
+    let mut r = open_checked(path, GAME_ID, LAYOUT)?;
+    let header = r.header().clone();
+    let telem_id = page_id(&header, TELEMETRY_PAGE, size_of::<Telemetry>())?;
+    let channels = telemetry_channels();
+    let pos_o = offset_of!(Telemetry, pos);
+
+    let mut positions = Vec::new();
+    let samples = collect_samples(&mut r, &header, &channels, preload, |f| {
+        positions.push(map_position(
+            read_f64(f, pos_o),
+            read_f64(f, pos_o + offset_of!(Vec3, z)),
+        ));
+    })?;
+    let Samples {
+        telem,
+        scoring,
+        scanned,
+        ..
+    } = samples;
 
     let frame_t = scanned.frame_t;
     let runs = split_laps(&telem, &scoring)
@@ -171,6 +236,28 @@ fn open(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
         source: ChannelSource::new(path.to_path_buf(), telem_id, scanned.chunks),
     };
     Ok((rec, scanned.preloaded))
+}
+
+/// Laps and class of a recording, without positions or channel columns.
+/// Lap indices, times and finished flags are those of `open`.
+fn summarize(path: &Path) -> Result<RecordingSummary> {
+    let mut r = open_checked(path, GAME_ID, LAYOUT)?;
+    let header = r.header().clone();
+    let samples = collect_samples(&mut r, &header, &[], &[], |_| {})?;
+    let laps = split_laps(&samples.telem, &samples.scoring);
+    let class = samples
+        .class_text
+        .as_deref()
+        .and_then(normalise_class)
+        .or_else(|| class_from_car(header.meta(tl_format::meta::CAR).unwrap_or("")))
+        .map(str::to_string);
+    Ok(RecordingSummary::from_runs(
+        &header,
+        laps.iter()
+            .enumerate()
+            .map(|(index, lap)| (index, lap.time as f32, lap.complete)),
+        class,
+    ))
 }
 
 #[cfg(test)]
