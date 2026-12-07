@@ -158,3 +158,5 @@ Report: files changed, items skipped (and why), tests removed (names), test summ
 | T108 | 234f689 | Reviewer kept the gear `match` (`gear_label` version was longer); `parse_script` not shared (formats differ) |
 
 Frame bench after wave 1 (mean / p95 ms): hover_distance 6.41/7.50, play_time_full 5.51/6.40, play_time_zoom 2.38/2.93, sessions_500 5.24/5.72, leaderboard_500 5.10/5.73. Before (T106 baseline): 6.76/7.33, 6.02/6.58, 2.64/3.19, 6.00/7.10, 5.67/6.59. No scenario slower.
+| T109 | 7c15603 | Capture path unchanged. Overlay side: one extra physics id read per poll (as LMU), graphics id read only while driving, build id looked up once on attach |
+| T110 | 8cd9645 | `RefSource` moved to tl-widgets (tl-live has no serde; shared crates may not use tl-settings), `ReferenceMode` is an alias. Flatten kept TOML byte-identical. Removed `the_view_gives_the_same_values` (conversion gone) |
