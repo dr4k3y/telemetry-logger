@@ -122,8 +122,8 @@ pub fn run(args: Args) -> Result<()> {
             config.capture.auto_record,
             None,
         ),
-        open_viewer: MenuItem::new("Open viewer and settings", viewer_exe().is_some(), None),
-        open_log: MenuItem::new("Open log", true, None),
+        open_viewer: MenuItem::new("Open viewer and settings...", viewer_exe().is_some(), None),
+        open_log: MenuItem::new("Open log...", true, None),
         exit: MenuItem::new("Exit", true, None),
     };
     let menu = Menu::new();

@@ -29,13 +29,20 @@ impl Look {
     ];
 }
 
+// The colours match the app palette by value. tl-logger does not depend on
+// tl-widgets or tl-viewer, so they are copied here.
 const fn color(look: Look) -> [u8; 3] {
     match look {
+        // Grey, as before.
         Look::Waiting => [0x8a, 0x8a, 0x8a],
-        Look::Attached => [0xe6, 0xb8, 0x00],
-        Look::Recording => [0xe0, 0x22, 0x22],
-        Look::RecordingIdle => [0x8c, 0x4a, 0x4a],
-        Look::Paused => [0x3a, 0x6e, 0xd8],
+        // `theme::WARN` in apps/tl-viewer/src/theme.rs.
+        Look::Attached => [0xf0, 0xb4, 0x3c],
+        // `LOSS` in crates/tl-widgets/src/delta.rs.
+        Look::Recording => [0xe8, 0x4a, 0x5f],
+        // About 60% of the recording red.
+        Look::RecordingIdle => [0x8c, 0x2e, 0x3a],
+        // `theme::ACCENT` in apps/tl-viewer/src/theme.rs.
+        Look::Paused => [0x3e, 0xb8, 0xcc],
     }
 }
 
