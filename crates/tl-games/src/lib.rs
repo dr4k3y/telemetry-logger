@@ -9,8 +9,8 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-pub use tl_analysis::TrimOutcome;
 use tl_analysis::{Columns, GameDecoder, Recording};
+pub use tl_analysis::{RecordingSummary, RunTime, TrimOutcome};
 #[cfg(windows)]
 use tl_capture::{GameSource, Polling};
 #[cfg(windows)]
@@ -171,6 +171,22 @@ pub fn find_recordings(dir: &Path, include_root: bool) -> Vec<(PathBuf, std::fs:
 /// `preload` in the same pass.
 pub fn open_recording(path: &Path, preload: &[String]) -> Result<(Recording, Columns)> {
     game_of(path)?.decoder.open(path, preload)
+}
+
+/// Summary of a recording of any supported game (see
+/// [`GameDecoder::summarize`]).
+pub fn summarize_recording(path: &Path) -> Result<RecordingSummary> {
+    game_of(path)?.decoder.summarize(path)
+}
+
+/// Car classes of a game in display order (empty for an unknown game).
+pub fn car_classes(game: &str) -> &'static [&'static str] {
+    get(game).map_or(&[], |g| g.decoder.car_classes())
+}
+
+/// Version of a game's run splitting rules (1 for an unknown game).
+pub fn runs_version(game: &str) -> u32 {
+    get(game).map_or(1, |g| g.decoder.runs_version())
 }
 
 /// Trim a recording of any supported game (see [`tl_analysis::trim_file`]).

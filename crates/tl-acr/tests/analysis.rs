@@ -100,6 +100,10 @@ fn opens_recording_and_splits_runs() {
     let info = tl_analysis::read_info(&path).unwrap();
     assert_eq!((info.game.as_str(), info.stage), ("acr", rec.stage()));
     assert_eq!(tl_analysis::read_info(&dir.join("missing.tlr")), None);
+    assert_eq!(
+        (info.car.as_str(), info.track.as_str(), info.start_unix_ms),
+        ("Test Car", "Test Stage", 0)
+    );
     assert_eq!(rec.frame_t.len(), 2000);
     assert_eq!(rec.pos_t.len(), 200);
     assert_eq!(pre[0].len(), 2000);
@@ -124,6 +128,11 @@ fn opens_recording_and_splits_runs() {
     assert_eq!(loaded[0][10], 1.0);
     assert_eq!(loaded[0][1500], 2.0);
     assert_eq!(loaded[1], pre[0]);
+
+    // The default summary equals the summary of the opened recording.
+    let summary = tl_acr::analysis::DECODER.summarize(&path).unwrap();
+    assert_eq!(summary, tl_analysis::RecordingSummary::of(&rec, None));
+    assert_eq!(summary.run_count, 2);
 
     std::fs::remove_dir_all(&dir).ok();
 }
