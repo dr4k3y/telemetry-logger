@@ -307,7 +307,7 @@ mod tests {
             ..Config::default()
         };
         c.overlays.delta.enabled = true;
-        c.overlays.delta.show_bar = false;
+        c.overlays.delta.look.show_bar = false;
         defaults(&mut c);
         assert_eq!(c.overlays.delta, DeltaOverlay::default());
         assert_eq!(c.overlays.widgets.len(), 2);

@@ -9,6 +9,8 @@
 //! laid out come in as [`DeltaValues`] and [`DeltaLook`]; the apps build them
 //! from `tl-live` and `tl-settings`.
 
+use serde::{Deserialize, Serialize};
+
 use crate::{Align, DisplayList, DrawOp, EDIT_OUTLINE, PxRect, Rgb, format_delta, format_time};
 
 /// Layout of the delta widget in design units (pixels at 100 % scale on a
@@ -36,9 +38,35 @@ const EDIT: Rgb = EDIT_OUTLINE;
 /// Deltas smaller than this are shown white (neither gaining nor losing).
 const NEUTRAL_S: f64 = 0.005;
 
+/// What the delta is measured against. Whatever is chosen, a faster run of
+/// the current session takes over as the reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RefSource {
+    /// The best run of the current session.
+    #[default]
+    Session,
+    /// The fastest run of a chosen recording (if it is of the same stage).
+    File,
+    /// The fastest run of the stage among the recordings in the folder.
+    Folder,
+}
+
+impl RefSource {
+    /// The short name shown next to the reference time.
+    pub fn label(self) -> &'static str {
+        match self {
+            RefSource::Session => "session",
+            RefSource::File => "file",
+            RefSource::Folder => "folder",
+        }
+    }
+}
+
 /// Which parts of the widget are shown (the display settings of the delta
 /// overlay, without its placement).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DeltaLook {
     pub show_bar: bool,
     /// The bar runs from -`bar_range_s` to +`bar_range_s`.

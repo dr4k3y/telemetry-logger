@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use tl_widgets::delta::DeltaLook;
 use tl_widgets::{ElementKind, Widget};
 
 use crate::Config;
@@ -345,19 +346,9 @@ impl CustomWidgetConfig {
     }
 }
 
-/// What the delta is measured against. Whatever is chosen, a faster run of
-/// the current session takes over as the reference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ReferenceMode {
-    /// The best run of the current session.
-    #[default]
-    Session,
-    /// The fastest run of a chosen recording (if it is of the same stage).
-    File,
-    /// The fastest run of the stage among the recordings in the folder.
-    Folder,
-}
+/// What the delta is measured against (the same type as the source shown
+/// with the reference time in the widget).
+pub use tl_widgets::delta::RefSource as ReferenceMode;
 
 /// Where the overlay is and how big.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -416,15 +407,9 @@ pub struct DeltaOverlay {
     /// Recording for [`ReferenceMode::File`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_file: Option<PathBuf>,
-    /// Bar from -`bar_range_s` to +`bar_range_s`.
-    pub show_bar: bool,
-    pub bar_range_s: f64,
-    /// Reference time and where it comes from.
-    pub show_reference: bool,
-    /// Reference time plus the current delta.
-    pub show_predicted: bool,
-    /// Result after the finish line, until the next run is under way.
-    pub show_final: bool,
+    /// What the widget shows. Keys stay at the top level of `[overlays.delta]`.
+    #[serde(flatten)]
+    pub look: DeltaLook,
     /// Keys stay at the top level of `[overlays.delta]`.
     #[serde(flatten)]
     pub placement: Placement,
@@ -437,11 +422,7 @@ impl Default for DeltaOverlay {
             enabled: false,
             reference: ReferenceMode::Session,
             reference_file: None,
-            show_bar: true,
-            bar_range_s: 2.0,
-            show_reference: true,
-            show_predicted: true,
-            show_final: true,
+            look: DeltaLook::default(),
             placement: Placement::default(),
             opacity: 0.85,
         }
@@ -455,21 +436,9 @@ impl Default for DeltaOverlay {
 pub use tl_widgets::delta::layout as delta_layout;
 
 impl DeltaOverlay {
-    /// What the widget shows, without the placement: what
-    /// [`tl_widgets::delta`] draws from.
-    pub fn look(&self) -> tl_widgets::delta::DeltaLook {
-        tl_widgets::delta::DeltaLook {
-            show_bar: self.show_bar,
-            bar_range_s: self.bar_range_s,
-            show_reference: self.show_reference,
-            show_predicted: self.show_predicted,
-            show_final: self.show_final,
-        }
-    }
-
     /// Size of the overlay in design units ([`delta_layout`]).
     pub fn size_units(&self) -> (f32, f32) {
-        self.look().size_units()
+        self.look.size_units()
     }
 
     /// Pixels per design unit on a monitor with `dpi`.
@@ -486,7 +455,10 @@ impl DeltaOverlay {
     pub fn clamped(&self) -> Self {
         let d = Self::default();
         Self {
-            bar_range_s: clamp_or(self.bar_range_s, BAR_RANGE_S, d.bar_range_s),
+            look: DeltaLook {
+                bar_range_s: clamp_or(self.look.bar_range_s, BAR_RANGE_S, d.look.bar_range_s),
+                ..self.look
+            },
             placement: self.placement.clamped(),
             opacity: clamp_or(self.opacity, OPACITY_RANGE, d.opacity),
             ..self.clone()
@@ -539,14 +511,17 @@ mod tests {
                 ..Placement::default()
             },
             opacity: f32::NAN,
-            bar_range_s: 0.0,
+            look: DeltaLook {
+                bar_range_s: 0.0,
+                ..DeltaLook::default()
+            },
             ..DeltaOverlay::default()
         }
         .clamped();
         assert_eq!(d.placement.scale, 3.0);
         assert_eq!(d.opacity, 0.85);
         assert_eq!(d.placement.x, 0.0);
-        assert_eq!(d.bar_range_s, 0.2);
+        assert_eq!(d.look.bar_range_s, 0.2);
     }
 
     #[test]

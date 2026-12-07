@@ -48,21 +48,21 @@ impl OverlaysTab {
         ui.add_space(6.0);
         ui.label(RichText::new("Show").strong());
         form_grid("overlay_show").show(ui, |ui| {
-            ui.checkbox(&mut d.show_bar, "Delta bar");
+            ui.checkbox(&mut d.look.show_bar, "Delta bar");
             ui.add_enabled(
-                d.show_bar,
-                egui::DragValue::new(&mut d.bar_range_s)
+                d.look.show_bar,
+                egui::DragValue::new(&mut d.look.bar_range_s)
                     .range(BAR_RANGE_S)
                     .speed(0.05)
                     .prefix("± ")
                     .suffix(" s full scale"),
             );
             ui.end_row();
-            ui.checkbox(&mut d.show_reference, "Reference time and source");
+            ui.checkbox(&mut d.look.show_reference, "Reference time and source");
             ui.end_row();
-            ui.checkbox(&mut d.show_predicted, "Predicted time");
+            ui.checkbox(&mut d.look.show_predicted, "Predicted time");
             ui.end_row();
-            ui.checkbox(&mut d.show_final, "Result at the finish");
+            ui.checkbox(&mut d.look.show_final, "Result at the finish");
             ui.end_row();
         });
     }

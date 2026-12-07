@@ -205,7 +205,7 @@ impl OverlaysTab {
             let list = match slot.id {
                 WidgetId::Delta => {
                     let unit = o.delta.unit_px(geo.dpi);
-                    delta_list = delta_thumbnail(&o.delta.look(), unit);
+                    delta_list = delta_thumbnail(&o.delta.look, unit);
                     &delta_list
                 }
                 WidgetId::Custom(n) => {
@@ -414,10 +414,10 @@ mod tests {
     fn delta_thumbnail_has_its_real_size() {
         let o = DeltaOverlay::default();
         for dpi in [96, 144, 192] {
-            let list = delta_thumbnail(&o.look(), o.unit_px(dpi));
+            let list = delta_thumbnail(&o.look, o.unit_px(dpi));
             assert_eq!((list.width, list.height), o.size_px(dpi), "dpi {dpi}");
         }
-        let list = delta_thumbnail(&o.look(), 1.0);
+        let list = delta_thumbnail(&o.look, 1.0);
         assert!(
             list.ops
                 .iter()

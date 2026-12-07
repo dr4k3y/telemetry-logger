@@ -3,8 +3,6 @@
 //! [`paint_list`] paints into the canvas of its own window. A new overlay is a
 //! new module here plus its section in `tl_settings::overlay_config`.
 
-pub mod delta;
-
 use tl_widgets::{DisplayList, DrawOp, PxRect};
 use tl_win::overlay::{Align, Canvas, Rect, Rgb, TextStyle};
 

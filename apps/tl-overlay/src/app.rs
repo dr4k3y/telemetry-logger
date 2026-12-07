@@ -19,13 +19,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use tl_analysis::Channel;
 use tl_capture::OutputConfig;
-use tl_live::{DeltaView, LiveFollower, LiveSource, LiveValues, RefSource};
+use tl_live::{LiveFollower, LiveSource, LiveValues};
 use tl_settings::applog::AppLog;
 use tl_settings::overlay_config::{
     DeltaOverlay, Placement, SteeringLock, WidgetId, fractions, place, save_widget_placement,
     unit_px,
 };
-use tl_widgets::delta as delta_widget;
+use tl_widgets::delta::{self as delta_widget, DeltaValues};
 use tl_widgets::{Values, build_into};
 use tl_win::ProcessWatch;
 use tl_win::overlay::{Monitor, WindowEvent, monitors};
@@ -33,7 +33,6 @@ use tl_win::ui::{LoopEvent, NamedEvent, ThreadTimer, Waker, run_message_loop};
 
 use crate::reference::Loader;
 use crate::slots::Slot;
-use crate::widgets::delta;
 
 mod live;
 mod widgets_state;
@@ -362,12 +361,12 @@ impl App {
     }
 
     /// What the delta shows now, if anything.
-    fn delta_view(&self) -> Option<DeltaView> {
+    fn delta_values(&self) -> Option<DeltaValues> {
         if !self.delta.enabled {
             return None;
         }
         if self.sample_mode() {
-            return Some(sample_view());
+            return Some(DeltaValues::SAMPLE);
         }
         (self.follower.is_active() && self.follower.driving())
             .then(|| *self.follower.tracker().view())
@@ -391,7 +390,7 @@ impl App {
         let driving = self.follower.is_active() && self.follower.driving();
 
         let phase = (now / PHASE_S).floor() as i64 % 2 == 0;
-        let delta_view = self.delta_view();
+        let delta_values = self.delta_values();
         let edit_opacity = if self.edit { 0.9 } else { 0.0 };
         // Cleared only when no slot failed, so one failing slot is not logged every tick.
         let mut draw_failed = false;
@@ -399,7 +398,7 @@ impl App {
             // Build `slot.next`; then where and how to show it.
             let (placement, opacity, radius) = match slot.id {
                 WidgetId::Delta => {
-                    let Some(view) = &delta_view else {
+                    let Some(values) = &delta_values else {
                         slot.hide();
                         continue;
                     };
@@ -407,13 +406,13 @@ impl App {
                     let unit = self.delta.unit_px(m.dpi);
                     // New values too soon after the last drawing, at the same
                     // size and place, would not be drawn: do not build them.
-                    let look = self.delta.look();
+                    let look = self.delta.look;
                     let size = delta_widget::size_px(&look, unit);
                     let p = self.delta.placement;
                     if slot.too_soon(size, place(area(&m), size, p.x, p.y), now) {
                         continue;
                     }
-                    let frame = delta_widget::frame(&delta::values(view), &look, unit, self.edit);
+                    let frame = delta_widget::frame(values, &look, unit, self.edit);
                     delta_widget::display_list_into(&frame, &mut slot.next);
                     (
                         self.delta.placement,
@@ -550,17 +549,6 @@ fn monitor_at(all: &[Monitor], index: usize) -> Monitor {
 
 fn area(m: &Monitor) -> tl_settings::overlay_config::Area {
     (m.rect.left, m.rect.top, m.rect.width(), m.rect.height())
-}
-
-/// Values shown while placing the overlay or testing it.
-fn sample_view() -> DeltaView {
-    DeltaView {
-        delta: Some(-0.42),
-        predicted: Some(199.99),
-        reference: Some((200.41, RefSource::Session)),
-        final_delta: None,
-        new_best: false,
-    }
 }
 
 #[cfg(test)]

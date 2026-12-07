@@ -1,5 +1,7 @@
 //! Live time delta against the fastest known run.
 
+use tl_widgets::delta::{DeltaValues, RefSource};
+
 use crate::reference::RefLap;
 use crate::source::{Completed, RunProgress};
 
@@ -16,27 +18,6 @@ const FINAL_HOLD_S: f64 = 5.0;
 /// Room for a long stage at one sample per metre (no growth while driving).
 const TRACE_CAPACITY: usize = 32 * 1024;
 
-/// Where the reference comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RefSource {
-    /// The best run of the current session.
-    Session,
-    /// The chosen recording.
-    File,
-    /// The fastest recording of the stage in the recordings folder.
-    Folder,
-}
-
-impl RefSource {
-    pub fn label(self) -> &'static str {
-        match self {
-            RefSource::Session => "session",
-            RefSource::File => "file",
-            RefSource::Folder => "folder",
-        }
-    }
-}
-
 /// A reference from a recording, valid for one stage.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SavedRef {
@@ -44,22 +25,6 @@ pub struct SavedRef {
     pub stage: String,
     pub lap: RefLap,
     pub source: RefSource,
-}
-
-/// What the overlay shows.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct DeltaView {
-    /// Time lost (+) or gained (-) against the reference at the current spot.
-    pub delta: Option<f64>,
-    /// Reference time plus the current delta.
-    pub predicted: Option<f64>,
-    /// Time of the reference and where it comes from.
-    pub reference: Option<(f64, RefSource)>,
-    /// Result of the last completed run against the reference it was driven
-    /// against (shown until the next run is under way).
-    pub final_delta: Option<f64>,
-    /// The last completed run became the new reference.
-    pub new_best: bool,
 }
 
 /// Keeps the best run of the session and the saved reference, and computes
@@ -78,7 +43,7 @@ pub struct DeltaTracker {
     /// A run was completed and no update came since: a new run now follows
     /// it directly (next lap), so its result stays on screen for a while.
     just_completed: bool,
-    view: DeltaView,
+    view: DeltaValues,
 }
 
 impl DeltaTracker {
@@ -101,7 +66,7 @@ impl DeltaTracker {
         self.trace_id = None;
         self.trace.clear();
         self.completed_id = None;
-        self.view = DeltaView::default();
+        self.view = DeltaValues::default();
         self.refresh_reference();
     }
 
@@ -132,22 +97,22 @@ impl DeltaTracker {
     }
 
     fn refresh_reference(&mut self) {
-        self.view.reference = self.reference().map(|(l, s)| (l.total(), s));
+        self.view.reference = self.reference().map(|(l, s)| (l.total(), s.label()));
     }
 
     /// Forget what is shown (not the references): called when the overlay
     /// appears again after a menu, pause or restart, so nothing of the
     /// previous run is shown until the current one moves.
     pub fn clear_view(&mut self) {
-        self.view = DeltaView {
+        self.view = DeltaValues {
             reference: self.view.reference,
-            ..DeltaView::default()
+            ..DeltaValues::default()
         };
         self.just_completed = false;
     }
 
     /// The current run moved on.
-    pub fn update(&mut self, p: &RunProgress) -> &DeltaView {
+    pub fn update(&mut self, p: &RunProgress) -> &DeltaValues {
         let follows_completion = std::mem::take(&mut self.just_completed);
         if self.trace_id != Some(p.id) {
             self.trace_id = Some(p.id);
@@ -189,7 +154,7 @@ impl DeltaTracker {
 
     /// A run was completed: show its result and keep it if it is the
     /// session's best.
-    pub fn complete(&mut self, c: &Completed) -> &DeltaView {
+    pub fn complete(&mut self, c: &Completed) -> &DeltaValues {
         if self.completed_id == Some(c.id) {
             return &self.view;
         }
@@ -223,7 +188,7 @@ impl DeltaTracker {
         &self.view
     }
 
-    pub fn view(&self) -> &DeltaView {
+    pub fn view(&self) -> &DeltaValues {
         &self.view
     }
 }
@@ -233,7 +198,7 @@ mod tests {
     use super::*;
 
     /// Drive run `id` over `length` m at `speed` m/s, polled at 30 Hz.
-    fn drive(t: &mut DeltaTracker, id: u64, speed: f64, length: f64) -> Vec<DeltaView> {
+    fn drive(t: &mut DeltaTracker, id: u64, speed: f64, length: f64) -> Vec<DeltaValues> {
         let mut views = Vec::new();
         let mut time = 0.0;
         loop {
@@ -276,7 +241,7 @@ mod tests {
         assert!(first[..first.len() - 1].iter().all(|v| v.delta.is_none()));
         let done = first.last().unwrap();
         assert!(done.new_best && done.final_delta.is_none());
-        assert_eq!(done.reference, Some((100.0, RefSource::Session)));
+        assert_eq!(done.reference, Some((100.0, "session")));
 
         // Slower: loses 0.025 s per metre, the reference stays.
         let second = drive(&mut t, 2, 8.0, 1000.0);
@@ -287,7 +252,7 @@ mod tests {
         let done = second.last().unwrap();
         assert!((done.final_delta.unwrap() - 25.0).abs() < 1e-9);
         assert!(!done.new_best);
-        assert_eq!(done.reference, Some((100.0, RefSource::Session)));
+        assert_eq!(done.reference, Some((100.0, "session")));
 
         // Faster: becomes the reference.
         let third = drive(&mut t, 3, 12.5, 1000.0);
@@ -295,7 +260,7 @@ mod tests {
         let done = third.last().unwrap();
         assert!((done.final_delta.unwrap() + 20.0).abs() < 1e-9);
         assert!(done.new_best);
-        assert_eq!(done.reference, Some((80.0, RefSource::Session)));
+        assert_eq!(done.reference, Some((80.0, "session")));
     }
 
     #[test]
@@ -305,19 +270,19 @@ mod tests {
         t.session(1, Some("acr: B".into()));
         assert!(t.reference().is_none(), "other stage");
         t.session(2, Some("acr: A".into()));
-        assert_eq!(t.view().reference, Some((100.0, RefSource::File)));
+        assert_eq!(t.view().reference, Some((100.0, "file")));
 
         // Slower than the file: the file stays the reference.
         let v = drive(&mut t, 1, 9.0, 1000.0);
         assert!(v[v.len() / 2].delta.unwrap() > 0.0);
-        assert_eq!(t.view().reference, Some((100.0, RefSource::File)));
+        assert_eq!(t.view().reference, Some((100.0, "file")));
         // Faster than the file: the session's run takes over.
         let v = drive(&mut t, 2, 11.0, 1000.0);
         assert!(v.last().unwrap().new_best);
         assert_eq!(t.reference().unwrap().1, RefSource::Session);
         // A faster saved reference wins again.
         t.set_saved(Some(saved("acr: A", 20.0, 1000.0, RefSource::Folder)));
-        assert_eq!(t.view().reference, Some((50.0, RefSource::Folder)));
+        assert_eq!(t.view().reference, Some((50.0, "folder")));
     }
 
     #[test]
