@@ -9,6 +9,7 @@
 
 pub mod analysis;
 pub mod channels;
+pub mod classes;
 pub mod laps;
 pub mod layout;
 #[cfg(windows)]
