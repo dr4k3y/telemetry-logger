@@ -200,3 +200,11 @@ pub(crate) fn session_row(f: &FileEntry, s: Option<&Result<RecordingSummary, Str
    - LMU Monza shows the Aston Martin as LMGT3;
    - clicking a row opens the file with only that run ticked; "+" adds a run to the comparison;
    - summarising uses at most one core and returns to idle.
+
+## Results
+
+All tasks T90 to T100 are done.
+
+- T97: `tracks` and `session_row` take plain values instead of `FileEntry`.
+- T98: the panel hides low-priority columns when it is narrow. The tooltip shows everything. `FileEntry.label` is removed.
+- T99: the tests cover the summarize header preference. `session_meta` needs live shared memory, so it is not tested directly.
