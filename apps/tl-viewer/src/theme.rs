@@ -72,6 +72,7 @@ const WINDOW_RADIUS: u8 = 8;
 /// so it gets the theme too.
 pub fn apply(ctx: &egui::Context) {
     ctx.set_theme(ThemePreference::Dark);
+    icons::install(ctx);
     ctx.style_mut_of(Theme::Dark, |style| {
         style.visuals = visuals();
         style.text_styles = [
@@ -103,6 +104,67 @@ pub fn apply(ctx: &egui::Context) {
         // up with its title.
         spacing.indent = XL;
     });
+}
+
+/// Phosphor icons ("regular" variant) under the names the app uses.
+///
+/// Each icon is a one-glyph string, so it can sit in any label:
+/// `format!("{} Open", icons::OPEN)`.
+#[allow(
+    dead_code,
+    reason = "the icon set is declared in one place; later tasks use the rest"
+)]
+pub mod icons {
+    use eframe::egui::{self, FontFamily};
+    use egui_phosphor::regular as ph;
+
+    /// Name of the icon font in the font definitions.
+    pub(super) const FONT_NAME: &str = "phosphor";
+
+    pub const OPEN: &str = ph::FOLDER_OPEN;
+    pub const COMPARE: &str = ph::ARROWS_LEFT_RIGHT;
+    pub const SETTINGS: &str = ph::GEAR;
+    pub const FOLDER: &str = ph::FOLDER;
+    pub const REFRESH: &str = ph::ARROWS_CLOCKWISE;
+    pub const PLAY: &str = ph::PLAY;
+    pub const PAUSE: &str = ph::PAUSE;
+    pub const PREV: &str = ph::CARET_LEFT;
+    pub const NEXT: &str = ph::CARET_RIGHT;
+    pub const ADD: &str = ph::PLUS;
+    pub const REMOVE: &str = ph::MINUS;
+    pub const DELETE: &str = ph::TRASH;
+    pub const EDIT: &str = ph::PENCIL_SIMPLE;
+    pub const DUPLICATE: &str = ph::COPY;
+    pub const EXPORT: &str = ph::UPLOAD_SIMPLE;
+    pub const IMPORT: &str = ph::DOWNLOAD_SIMPLE;
+    pub const UNDO: &str = ph::ARROW_COUNTER_CLOCKWISE;
+    pub const REDO: &str = ph::ARROW_CLOCKWISE;
+    pub const SAVE: &str = ph::FLOPPY_DISK;
+    pub const WARNING: &str = ph::WARNING;
+    pub const UPDATE: &str = ph::ARROW_CIRCLE_UP;
+    pub const UP: &str = ph::CARET_UP;
+    pub const DOWN: &str = ph::CARET_DOWN;
+
+    /// Adds the icon font as the last fallback of the proportional family.
+    /// The icons sit in the private use area, so no text font is shadowed,
+    /// and it does not matter whether Segoe UI was added before or after.
+    pub(super) fn install(ctx: &egui::Context) {
+        let data = egui::FontData::from_static(egui_phosphor::Variant::Regular.font_bytes()).tweak(
+            egui::FontTweak {
+                // Keeps the icons level with the text next to them.
+                y_offset_factor: 0.1,
+                ..Default::default()
+            },
+        );
+        ctx.add_font(egui::FontInsert::new(
+            FONT_NAME,
+            data,
+            vec![egui::InsertFontFamily {
+                family: FontFamily::Proportional,
+                priority: egui::FontPriority::Lowest,
+            }],
+        ));
+    }
 }
 
 /// Colours, strokes and corners of the dark theme.
@@ -211,6 +273,37 @@ mod tests {
         };
         let (a, b) = (lum(a), lum(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// The icon font is in the proportional family and `icons::PLAY` has
+    /// width, with or without Segoe UI installed first.
+    #[test]
+    fn icons_work_in_the_proportional_family() {
+        for segoe in [false, true] {
+            let ctx = egui::Context::default();
+            if segoe {
+                crate::widget_preview::install_segoe_fonts(&ctx);
+            }
+            apply(&ctx);
+            let mut width = 0.0;
+            let mut listed = false;
+            let input = crate::tests::util::raw_input(vec2(800.0, 600.0), 0.0, Vec::new());
+            crate::tests::util::run_frame(&ctx, input, |ui| {
+                let font = FontId::new(14.0, FontFamily::Proportional);
+                width = ui.fonts_mut(|f| {
+                    f.layout_no_wrap(icons::PLAY.to_owned(), font, Color32::WHITE)
+                        .size()
+                        .x
+                });
+                listed = ui.fonts(|f| {
+                    f.definitions().families[&FontFamily::Proportional]
+                        .iter()
+                        .any(|name| name == icons::FONT_NAME)
+                });
+            });
+            assert!(listed, "phosphor missing (segoe: {segoe})");
+            assert!(width > 1.0, "PLAY has no width (segoe: {segoe})");
+        }
     }
 
     #[test]
