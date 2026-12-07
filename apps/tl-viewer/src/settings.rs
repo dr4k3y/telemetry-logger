@@ -22,12 +22,6 @@ use crate::ui_common::{
 /// Width of the label column, the same in every section.
 pub(crate) const LABEL_WIDTH: f32 = 170.0;
 
-/// Kept for the Overlays tab files until they call `ui_common::form_grid`.
-#[allow(dead_code, reason = "the Overlays tab moves to ui_common::form_grid")]
-pub(crate) fn form_grid(id: impl egui::AsIdSalt) -> egui::Grid {
-    ui_common::form_grid(id, LABEL_WIDTH)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     General,
