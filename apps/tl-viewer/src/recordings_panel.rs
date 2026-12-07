@@ -410,6 +410,8 @@ fn plus_button(
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
         egui::Layout::centered_and_justified(egui::Direction::TopDown),
     ));
+    // The themed button padding would make the button wider than its column.
+    child.spacing_mut().button_padding = egui::vec2(2.0, 0.0);
     let tooltip = match enabled {
         Ok(()) => "Compare: add to the open recordings",
         Err(why) => why,

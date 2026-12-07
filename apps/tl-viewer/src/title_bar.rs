@@ -32,7 +32,7 @@ pub(crate) fn show(ui: &mut egui::Ui, id_salt: &str, title: &str) {
         .show(ui, |ui| {
             let rect = ui.max_rect();
             // Below the buttons: they are added later, so they get the pointer.
-            let bar = ui.interact(rect, ui.scope_id().with("drag"), Sense::click_and_drag());
+            let bar = ui.interact(rect, drag_id(id_salt), Sense::click_and_drag());
             if bar.double_clicked() {
                 ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
             } else if bar.drag_started_by(egui::PointerButton::Primary) {
@@ -64,9 +64,29 @@ pub(crate) fn show(ui: &mut egui::Ui, id_salt: &str, title: &str) {
         });
 }
 
-/// Resizing at the edges of `window` (the whole window) and its outline.
-/// Call it after the panels, so its cursor wins. Does nothing while the
-/// window is maximised.
+/// Id of the drag area of the title bar `id_salt`.
+fn drag_id(id_salt: &str) -> egui::Id {
+    egui::Id::unique((id_salt, "title_bar_drag"))
+}
+
+/// The rect of the whole window and a ui for its content, inset by the
+/// resize band (none while maximised). The band is painted like the title
+/// bar, so it reads as the window frame, and no widget reaches into it: a
+/// press there always resizes, and a button never loses its click to it.
+pub(crate) fn content_ui(ui: &mut egui::Ui) -> (Rect, egui::Ui) {
+    let window = ui.max_rect();
+    let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+    let inset = if maximized { 0.0 } else { EDGE };
+    ui.painter()
+        .rect_filled(window, 0.0, ui.visuals().window_fill);
+    let content = ui.new_child(egui::UiBuilder::new().max_rect(window.shrink(inset)));
+    (window, content)
+}
+
+/// Resizing at the edges of `window` (the whole window, from
+/// [`content_ui`]) and its outline. Call it after the panels, with the
+/// window's own ui, so its cursor wins. Does nothing while the window is
+/// maximised.
 pub(crate) fn edges(ui: &egui::Ui, window: Rect) {
     let ctx = ui.ctx();
     if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {

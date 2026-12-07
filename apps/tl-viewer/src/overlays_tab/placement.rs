@@ -12,7 +12,7 @@ use crate::ui_common::form_grid;
 impl OverlaysTab {
     /// Widget, monitor, position, size and opacity of the selected widget.
     pub(super) fn placement(&mut self, ui: &mut egui::Ui, o: &mut OverlaysSection) {
-        form_grid("overlay_look", 170.0).show(ui, |ui| {
+        form_grid("overlay_look", crate::settings::LABEL_WIDTH).show(ui, |ui| {
             ui.label("Widget");
             let mut selected = self.selected;
             egui::ComboBox::from_id_salt("overlay_widget")

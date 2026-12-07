@@ -51,7 +51,7 @@ impl OverlaysTab {
     /// What the overlay shows: the bar, the times and the result.
     pub(super) fn show_options(ui: &mut egui::Ui, d: &mut DeltaOverlay) {
         section(ui, "Show");
-        form_grid("overlay_show", 170.0).show(ui, |ui| {
+        form_grid("overlay_show", crate::settings::LABEL_WIDTH).show(ui, |ui| {
             ui.checkbox(&mut d.look.show_bar, "Delta bar");
             ui.add_enabled(
                 d.look.show_bar,

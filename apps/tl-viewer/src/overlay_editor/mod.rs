@@ -88,7 +88,7 @@ impl OverlayEditor {
     pub fn show(&mut self, ctx: &egui::Context) -> Option<u32> {
         let s = self.session.as_mut()?;
         let builder = ViewportBuilder::default()
-            .with_title(s.title())
+            .with_title(s.title_with(s.unsaved))
             // Our own title bar in the theme (`title_bar`), as the Settings
             // window has.
             .with_decorations(false)
@@ -189,10 +189,19 @@ impl Session {
         }
     }
 
+    /// The title, marked when the draft differs from the saved widget.
+    #[cfg(test)]
     fn title(&self) -> String {
+        self.title_with(self.dirty())
+    }
+
+    /// The title, marked when `changed`. Per frame the cached `unsaved` is
+    /// passed, so an idle frame does not compare the draft with the saved
+    /// widget.
+    fn title_with(&self, changed: bool) -> String {
         let name = self.draft.name.trim();
         let name = if name.is_empty() { "(unnamed)" } else { name };
-        let star = if self.dirty() { " *" } else { "" };
+        let star = if changed { " *" } else { "" };
         format!("Overlay editor \u{2014} {name}{star}")
     }
 
@@ -265,8 +274,11 @@ impl Session {
             self.picker.set_game(&game);
         }
 
-        let window = ui.max_rect();
-        crate::title_bar::show(ui, "oe_title", &self.title());
+        // The panels go in a ui inset by the resize band of the window.
+        let (window, mut content) = crate::title_bar::content_ui(ui);
+        let frame_ui: &mut egui::Ui = ui;
+        let ui = &mut content;
+        crate::title_bar::show(ui, "oe_title", &self.title_with(self.unsaved));
         let mut want_save = false;
         egui::Panel::top("oe_top").show(ui, |ui| {
             want_save = self.top_bar(ui);
@@ -309,7 +321,7 @@ impl Session {
         if self.confirm_close {
             saved = self.confirm(&ctx).or(saved);
         }
-        crate::title_bar::edges(ui, window);
+        crate::title_bar::edges(frame_ui, window);
         self.record(&ctx);
         if self.checking {
             self.unsaved = self.dirty();

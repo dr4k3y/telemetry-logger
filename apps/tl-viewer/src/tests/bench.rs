@@ -327,7 +327,7 @@ fn run_scenario(scenario: Scenario, size: &Size) -> (Stats, Viewer) {
     viewer.settings.side_view = scenario.side;
     list_recordings(&mut viewer, scenario.recordings);
 
-    let ctx = egui::Context::default();
+    let ctx = crate::tests::util::themed_context();
     let mut t = 0.0;
     let mut times = Vec::with_capacity(size.measured);
     for i in 0..size.warm_up + size.measured {
@@ -393,7 +393,7 @@ fn plots_are_dragged_to_a_new_place_during_playback() {
     viewer.settings.axis = XAxis::Time;
     viewer.playback.playing = true;
     viewer.playback.x = Some(0.0);
-    let ctx = egui::Context::default();
+    let ctx = crate::tests::util::themed_context();
     let mut t = 0.0;
     let mut step = |viewer: &mut Viewer, events: Vec<Event>| {
         frame_with(&ctx, viewer, t, events);
