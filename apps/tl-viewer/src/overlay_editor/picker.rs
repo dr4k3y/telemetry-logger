@@ -9,6 +9,7 @@ use tl_widgets::{Source, TimingValue};
 
 use crate::labels::channel_label;
 use crate::panels::{alone, group_channels};
+use crate::theme::TEXT_MUTED;
 
 /// Height of the list in a picker popup.
 const LIST_HEIGHT: f32 = 380.0;
@@ -227,9 +228,10 @@ impl Picker {
     }
 }
 
+/// A group title in the list: strong and muted.
 fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(4.0);
-    ui.label(RichText::new(title).strong());
+    ui.label(RichText::new(title).strong().color(TEXT_MUTED));
 }
 
 #[cfg(test)]

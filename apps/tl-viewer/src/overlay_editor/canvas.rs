@@ -5,6 +5,8 @@ use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeK
 use tl_widgets::{DisplayList, EDIT_OUTLINE, URect, Values, Widget, build_into};
 
 use super::geometry::{GRID_STEP, Handle, Point, handle_at, hit_test, move_rect, resize_rect};
+use crate::theme::{CANVAS_BG, CANVAS_GRID};
+use crate::ui_common::segmented;
 use crate::widget_preview::paint_list;
 
 /// Empty room around the widget, in points.
@@ -79,9 +81,11 @@ impl Canvas {
     pub fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label("Zoom");
-            ui.selectable_value(&mut self.zoom, Zoom::Fit, "Fit");
-            ui.selectable_value(&mut self.zoom, Zoom::Fixed(1.0), "100 %");
-            ui.selectable_value(&mut self.zoom, Zoom::Fixed(2.0), "200 %");
+            segmented(ui, &mut self.zoom, |s| {
+                s.option(Zoom::Fit, "Fit");
+                s.option(Zoom::Fixed(1.0), "100 %");
+                s.option(Zoom::Fixed(2.0), "200 %");
+            });
             if let Zoom::Fixed(z) = self.zoom
                 && z != 1.0
                 && z != 2.0
@@ -130,7 +134,7 @@ impl Canvas {
                 }
                 let view = View { origin, scale };
                 self.interact(ui, &resp, view, w, selected);
-                painter.rect_filled(r, 0.0, Color32::from_gray(24));
+                painter.rect_filled(r, 0.0, CANVAS_BG);
                 let widget_rect = view.rect(URect {
                     x: 0.0,
                     y: 0.0,
@@ -284,7 +288,7 @@ fn grid(painter: &egui::Painter, view: View, widget_rect: Rect, w: &Widget) {
         .into_iter()
         .find(|s| s * view.scale >= MIN_GRID_GAP);
     let Some(step) = step else { return };
-    let stroke = Stroke::new(1.0, Color32::from_white_alpha(14));
+    let stroke = Stroke::new(1.0, CANVAS_GRID);
     let painter = painter.with_clip_rect(widget_rect.intersect(painter.clip_rect()));
     let mut x = step;
     while x < w.size.w {

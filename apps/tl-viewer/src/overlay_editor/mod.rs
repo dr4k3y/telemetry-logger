@@ -16,7 +16,7 @@ mod recording_values;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Key, Modifiers, RichText, ViewportBuilder, ViewportCommand, ViewportId};
+use eframe::egui::{self, Key, Modifiers, ViewportBuilder, ViewportCommand, ViewportId};
 use tl_settings::overlay_config::{
     WIDGET_HZ_RANGE, WIDGET_RADIUS_RANGE, WIDGET_SIZE_RANGE, save_widget,
 };
@@ -29,7 +29,10 @@ use self::history::History;
 use self::model::{NewKind, duplicate, new_element, new_widget, normalise, save_problem, summary};
 use self::picker::Picker;
 use self::preview::Preview;
-use crate::ui_common::{ERROR, Message};
+use crate::theme::{ERROR, icons};
+use crate::ui_common::{
+    ButtonSize, Message, danger_button, icon_button, icon_text_button, primary_button, section,
+};
 
 /// Initial size of the editor window, in points.
 const WINDOW_SIZE: [f32; 2] = [1200.0, 750.0];
@@ -470,14 +473,20 @@ impl Session {
     fn button_row(&mut self, ui: &mut egui::Ui) -> bool {
         let mut save = false;
         if ui
-            .add_enabled(self.history.can_undo(), egui::Button::new("Undo"))
+            .add_enabled(
+                self.history.can_undo(),
+                icon_text_button(icons::UNDO, "Undo"),
+            )
             .on_hover_text("Ctrl+Z")
             .clicked()
         {
             self.undo();
         }
         if ui
-            .add_enabled(self.history.can_redo(), egui::Button::new("Redo"))
+            .add_enabled(
+                self.history.can_redo(),
+                icon_text_button(icons::REDO, "Redo"),
+            )
             .on_hover_text("Ctrl+Y")
             .clicked()
         {
@@ -487,7 +496,7 @@ impl Session {
         let blocked = save_problem(&self.draft, &self.errors);
         let button = ui.add_enabled(
             blocked.is_none(),
-            egui::Button::new(RichText::new("Save").strong()),
+            icon_text_button(icons::SAVE, "Save").primary(),
         );
         if let Some(p) = &blocked {
             button.on_disabled_hover_text(p);
@@ -515,10 +524,10 @@ impl Session {
 
     /// Add palette, element list and computed channels.
     fn left(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Add");
+        section(ui, "Add");
         ui.horizontal_wrapped(|ui| {
             for k in NewKind::ALL {
-                if ui.button(k.label()).clicked() {
+                if ui.add(icon_text_button(icons::ADD, k.label())).clicked() {
                     let e = new_element(k, &self.draft);
                     self.draft.elements.push(e);
                     self.selected = Some(self.draft.elements.len() - 1);
@@ -527,7 +536,6 @@ impl Session {
                 }
             }
         });
-        ui.add_space(6.0);
         self.element_list(ui);
         ui.add_space(6.0);
         ui.separator();
@@ -542,7 +550,7 @@ impl Session {
 
     /// Elements in drawing order (the last is on top).
     fn element_list(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Elements");
+        section(ui, "Elements");
         if self.draft.elements.is_empty() {
             ui.weak("Add an element above.");
         }
@@ -560,8 +568,10 @@ impl Session {
         let last = self.draft.elements.len() - 1;
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(i > 0, egui::Button::new("Up"))
-                .on_hover_text("Draw earlier (further back)")
+                .add_enabled(
+                    i > 0,
+                    icon_button(icons::UP, "Draw earlier (further back)").size(ButtonSize::Row),
+                )
                 .clicked()
             {
                 self.draft.elements.swap(i, i - 1);
@@ -569,22 +579,33 @@ impl Session {
                 self.discrete = true;
             }
             if ui
-                .add_enabled(i < last, egui::Button::new("Down"))
-                .on_hover_text("Draw later (further front)")
+                .add_enabled(
+                    i < last,
+                    icon_button(icons::DOWN, "Draw later (further front)").size(ButtonSize::Row),
+                )
                 .clicked()
             {
                 self.draft.elements.swap(i, i + 1);
                 self.selected = Some(i + 1);
                 self.discrete = true;
             }
-            if ui.button("Duplicate").clicked()
+            if ui
+                .add(icon_button(icons::DUPLICATE, "Duplicate").size(ButtonSize::Row))
+                .clicked()
                 && let Some(copy) = duplicate(&self.draft, i)
             {
                 self.draft.elements.insert(i + 1, copy);
                 self.selected = Some(i + 1);
                 self.discrete = true;
             }
-            if ui.button("Delete").on_hover_text("Delete key").clicked() {
+            if ui
+                .add(
+                    icon_button(icons::DELETE, "Delete (Delete key)")
+                        .danger()
+                        .size(ButtonSize::Row),
+                )
+                .clicked()
+            {
                 self.remove_element(i);
             }
         });
@@ -631,13 +652,13 @@ impl Session {
                     m.show(ui);
                 }
                 ui.horizontal(|ui| {
-                    if ui.button(RichText::new("Save").strong()).clicked() {
+                    if ui.add(primary_button("Save")).clicked() {
                         saved = self.save();
                         if saved.is_some() {
                             self.close = true;
                         }
                     }
-                    if ui.button("Discard").clicked() {
+                    if ui.add(danger_button("Discard")).clicked() {
                         self.close = true;
                     }
                     if ui.button("Cancel").clicked() {
@@ -657,15 +678,19 @@ fn hash_of(v: &impl std::hash::Hash) -> u64 {
     h.finish()
 }
 
+/// Wording for "no game ticked", in the menu button and its first entry.
+/// (`ui_common::games_text` says "all games" in lower case, for sentences.)
+const ALL_GAMES: &str = "All games";
+
 /// Which games the widget is shown for.
 fn games_menu(ui: &mut egui::Ui, games: &mut Vec<String>) {
     let text = if games.is_empty() {
-        "All games".to_string()
+        ALL_GAMES.to_string()
     } else {
         crate::ui_common::games_text(games)
     };
     ui.menu_button(format!("Games: {text}"), |ui| {
-        if ui.selectable_label(games.is_empty(), "All games").clicked() {
+        if ui.selectable_label(games.is_empty(), ALL_GAMES).clicked() {
             games.clear();
         }
         for g in tl_games::GAMES {

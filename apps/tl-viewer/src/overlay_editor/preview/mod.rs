@@ -277,7 +277,7 @@ impl Preview {
                 ui.label(format!("Loading {name}..."));
             }
             if let Some(e) = &self.error {
-                ui.colored_label(crate::ui_common::ERROR, e);
+                ui.colored_label(crate::theme::ERROR, e);
             }
         });
         if !self.showing_recording() {
@@ -291,8 +291,13 @@ impl Preview {
         let mut speed = self.speed;
         ui.horizontal(|ui| {
             let playing = self.playing;
+            let (icon, text) = if playing {
+                (crate::theme::icons::PAUSE, "Pause")
+            } else {
+                (crate::theme::icons::PLAY, "Play")
+            };
             if ui
-                .button(if playing { "Pause" } else { "Play" })
+                .add(crate::ui_common::icon_text_button(icon, text))
                 .on_hover_text("Plays the recording in real time")
                 .clicked()
             {
@@ -327,7 +332,7 @@ impl Preview {
                     .iter()
                     .map(|s| format!("{}: {}", formula_text(s), no_data_reason(s, rec.game.id)))
                     .collect();
-                ui.label(RichText::new(text).color(egui::Color32::YELLOW))
+                ui.label(RichText::new(text).color(crate::theme::WARN))
                     .on_hover_text(hover.join("\n"));
             }
             if !rec.pending.is_empty() {

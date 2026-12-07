@@ -1,6 +1,6 @@
 //! The right panel: every setting of the selected element.
 
-use eframe::egui::{self, Color32};
+use eframe::egui;
 use tl_analysis::CommonChannel;
 use tl_widgets::{
     Align, ElementKind, Format, FormatStyle, GraphLine, Orientation, Rgb, Size, Source, Threshold,
@@ -9,23 +9,27 @@ use tl_widgets::{
 
 use super::model::kind_name;
 use super::picker::Picker;
-use crate::ui_common::row;
+use crate::theme::{WARN, icons};
+use crate::ui_common::{
+    ButtonSize, form_grid, icon_button, icon_text_button, row, section, segmented,
+};
 
-const WARN: Color32 = Color32::from_rgb(0xff, 0xc8, 0x50);
+/// Width of the label column in the properties grids.
+const LABEL_WIDTH: f32 = 90.0;
 
 /// Properties of element `selected` of `w`.
 pub fn show(ui: &mut egui::Ui, w: &mut Widget, selected: Option<usize>, picker: &mut Picker) {
     let Some(i) = selected.filter(|&i| i < w.elements.len()) else {
-        ui.heading("Properties");
+        section(ui, "Properties");
         ui.weak("Select an element on the canvas or in the element list.");
         return;
     };
     let computed: Vec<String> = w.computed.iter().map(|c| c.name.clone()).collect();
     let area = w.size;
     let e = &mut w.elements[i];
-    ui.heading(kind_name(&e.kind));
+    section(ui, kind_name(&e.kind));
     ui.add_space(4.0);
-    grid(("oe_rect", i)).show(ui, |ui| rect_rows(ui, &mut e.rect, area));
+    form_grid(("oe_rect", i), LABEL_WIDTH).show(ui, |ui| rect_rows(ui, &mut e.rect, area));
     ui.separator();
     let mut f = Fields {
         picker,
@@ -55,7 +59,7 @@ fn label_props(ui: &mut egui::Ui, i: usize, kind: &mut ElementKind) {
     else {
         return;
     };
-    grid(("oe_label", i)).show(ui, |ui| {
+    form_grid(("oe_label", i), LABEL_WIDTH).show(ui, |ui| {
         row(ui, "Text", |ui| ui.text_edit_singleline(text));
         text_rows(ui, px, bold, align, color);
     });
@@ -76,7 +80,7 @@ fn value_props(ui: &mut egui::Ui, f: &mut Fields, kind: &mut ElementKind) {
         return;
     };
     let i = f.element;
-    grid(("oe_value", i)).show(ui, |ui| {
+    form_grid(("oe_value", i), LABEL_WIDTH).show(ui, |ui| {
         f.source_row(ui, "Source", 0, source);
         format_rows(ui, format, i);
         text_rows(ui, px, bold, align, color);
@@ -99,14 +103,14 @@ fn bar_props(ui: &mut egui::Ui, f: &mut Fields, kind: &mut ElementKind) {
         return;
     };
     let i = f.element;
-    grid(("oe_bar", i)).show(ui, |ui| {
+    form_grid(("oe_bar", i), LABEL_WIDTH).show(ui, |ui| {
         f.source_row(ui, "Source", 0, source);
         row(ui, "Range", |ui| range(ui, min, max));
         row(ui, "Direction", |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(orientation, Orientation::Horizontal, "Horizontal");
-                ui.selectable_value(orientation, Orientation::Vertical, "Vertical");
-            });
+            segmented(ui, orientation, |s| {
+                s.option(Orientation::Horizontal, "Horizontal");
+                s.option(Orientation::Vertical, "Vertical");
+            })
         });
         row(ui, "Fill colour", |ui| rgb(ui, color));
         row(ui, "Background", |ui| rgb(ui, background));
@@ -126,7 +130,7 @@ fn graph_props(ui: &mut egui::Ui, f: &mut Fields, kind: &mut ElementKind) {
     else {
         return;
     };
-    grid(("oe_graph", f.element)).show(ui, |ui| {
+    form_grid(("oe_graph", f.element), LABEL_WIDTH).show(ui, |ui| {
         row(ui, "Time span", |ui| {
             ui.add(
                 egui::DragValue::new(seconds)
@@ -157,7 +161,7 @@ fn lights_props(ui: &mut egui::Ui, f: &mut Fields, kind: &mut ElementKind) {
         return;
     };
     let i = f.element;
-    grid(("oe_lights", i)).show(ui, |ui| {
+    form_grid(("oe_lights", i), LABEL_WIDTH).show(ui, |ui| {
         f.source_row(ui, "Source", 0, source);
         row(ui, "", |ui| {
             let mut divide = max_source.is_some();
@@ -207,7 +211,7 @@ fn wheel_props(ui: &mut egui::Ui, f: &mut Fields, kind: &mut ElementKind) {
     else {
         return;
     };
-    grid(("oe_wheel", f.element)).show(ui, |ui| {
+    form_grid(("oe_wheel", f.element), LABEL_WIDTH).show(ui, |ui| {
         f.source_row(ui, "Steering", 0, source);
         row(ui, "", |ui| {
             let mut from_source = lock_source.is_some();
@@ -239,14 +243,6 @@ fn wheel_props(ui: &mut egui::Ui, f: &mut Fields, kind: &mut ElementKind) {
             ui.add(egui::DragValue::new(rim_width).range(1.0..=20.0).speed(0.1))
         });
     });
-}
-
-/// A two-column grid for label and control rows.
-fn grid(id: impl std::hash::Hash + std::fmt::Debug) -> egui::Grid {
-    egui::Grid::new(id)
-        .num_columns(2)
-        .spacing([10.0, 6.0])
-        .min_col_width(90.0)
 }
 
 /// Edits a colour.
@@ -315,10 +311,10 @@ fn text_rows(ui: &mut egui::Ui, px: &mut f32, bold: &mut bool, align: &mut Align
         });
     });
     row(ui, "Align", |ui| {
-        ui.horizontal(|ui| {
-            ui.selectable_value(align, Align::Left, "Left");
-            ui.selectable_value(align, Align::Center, "Centre");
-            ui.selectable_value(align, Align::Right, "Right");
+        segmented(ui, align, |s| {
+            s.option(Align::Left, "Left");
+            s.option(Align::Center, "Centre");
+            s.option(Align::Right, "Right");
         });
     });
     row(ui, "Colour", |ui| rgb(ui, color));
@@ -365,7 +361,10 @@ fn thresholds_list(ui: &mut egui::Ui, list: &mut Vec<Threshold>, i: usize) {
     ui.separator();
     ui.horizontal(|ui| {
         ui.strong("Colour by value");
-        if ui.small_button("Add").clicked() {
+        if ui
+            .add(icon_text_button(icons::ADD, "Add").size(ButtonSize::Row))
+            .clicked()
+        {
             let at = list.last().map_or(0.0, |t| t.at + 10.0);
             list.push(Threshold {
                 at,
@@ -384,7 +383,10 @@ fn thresholds_list(ui: &mut egui::Ui, list: &mut Vec<Threshold>, i: usize) {
             for (k, t) in list.iter_mut().enumerate() {
                 ui.add(egui::DragValue::new(&mut t.at).speed(0.1).prefix("from "));
                 rgb(ui, &mut t.color);
-                if ui.small_button("Remove").clicked() {
+                if ui
+                    .add(icon_button(icons::REMOVE, "Remove").size(ButtonSize::Row))
+                    .clicked()
+                {
                     remove = Some(k);
                 }
                 ui.end_row();
@@ -400,7 +402,10 @@ fn colour_list(ui: &mut egui::Ui, colors: &mut Vec<Rgb>, i: usize) {
     ui.separator();
     ui.horizontal(|ui| {
         ui.strong("Colours, left to right");
-        if ui.small_button("Add").clicked() {
+        if ui
+            .add(icon_text_button(icons::ADD, "Add").size(ButtonSize::Row))
+            .clicked()
+        {
             colors.push(colors.last().copied().unwrap_or(Rgb::WHITE));
         }
     });
@@ -409,7 +414,10 @@ fn colour_list(ui: &mut egui::Ui, colors: &mut Vec<Rgb>, i: usize) {
         for (k, c) in colors.iter_mut().enumerate() {
             ui.push_id(("oe_colour", i, k), |ui| {
                 rgb(ui, c);
-                if ui.small_button("x").on_hover_text("Remove").clicked() {
+                if ui
+                    .add(icon_button(icons::REMOVE, "Remove").size(ButtonSize::Row))
+                    .clicked()
+                {
                     remove = Some(k);
                 }
             });
@@ -442,7 +450,10 @@ impl Fields<'_> {
         ui.separator();
         ui.horizontal(|ui| {
             ui.strong("Lines");
-            if ui.small_button("Add").clicked() {
+            if ui
+                .add(icon_text_button(icons::ADD, "Add").size(ButtonSize::Row))
+                .clicked()
+            {
                 lines.push(GraphLine {
                     source: Source::Common(CommonChannel::Speed),
                     color: Rgb::WHITE,
@@ -466,7 +477,10 @@ impl Fields<'_> {
                         .speed(0.05)
                         .suffix(" px"),
                 );
-                if ui.small_button("x").on_hover_text("Remove").clicked() {
+                if ui
+                    .add(icon_button(icons::REMOVE, "Remove").size(ButtonSize::Row))
+                    .clicked()
+                {
                     remove = Some(k);
                 }
             });

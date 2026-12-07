@@ -10,7 +10,8 @@ use tl_widgets::{
 };
 
 use super::picker::{Picker, formula_text};
-use crate::ui_common::ERROR;
+use crate::theme::{ERROR, icons};
+use crate::ui_common::{ButtonSize, icon_button, icon_text_button, section};
 
 /// Why `name` cannot name a computed channel of `w` other than channel
 /// `index`, if it cannot.
@@ -201,19 +202,17 @@ impl ComputedPanel {
         values: &dyn Values,
         picker: &mut Picker,
     ) {
-        ui.horizontal(|ui| {
-            ui.heading("Computed channels");
-            if ui
-                .button("Add")
-                .on_hover_text("A channel calculated from others with a formula")
-                .clicked()
-            {
-                w.computed.push(Computed {
-                    name: unique_name(w),
-                    formula: "0".into(),
-                });
-            }
-        });
+        section(ui, "Computed channels");
+        if ui
+            .add(icon_text_button(icons::ADD, "Add"))
+            .on_hover_text("A channel calculated from others with a formula")
+            .clicked()
+        {
+            w.computed.push(Computed {
+                name: unique_name(w),
+                formula: "0".into(),
+            });
+        }
         if w.computed.is_empty() {
             ui.weak("Formulas such as throttle - brake or speed / 3.6.");
         }
@@ -283,7 +282,14 @@ impl ComputedPanel {
                     &formula_text(&s),
                 );
             }
-            if ui.small_button("Delete").clicked() {
+            if ui
+                .add(
+                    icon_button(icons::DELETE, "Delete this channel")
+                        .danger()
+                        .size(ButtonSize::Row),
+                )
+                .clicked()
+            {
                 delete = true;
             }
         });
