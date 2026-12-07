@@ -167,3 +167,31 @@ All six tasks follow one pattern:
   - **Overlay editor:** add every element kind; Ctrl+Z/Y, arrows and Delete; computed channels with an error; preview from a recording; the unsaved-changes dialog.
 - Overlay: create each template, start "Save and show test overlay", and compare it in game or on the desktop. Check that an existing saved widget looks the same as before.
 - Tray: every state icon (waiting, attached, recording, paused, warning badge) and every menu item.
+
+## Results
+
+All tasks T116 to T127 are done. Each line gives the commit subject.
+
+- T116 (`T116: Theme module and palette`): `theme.rs` with the dark theme, chrome colours, spacing scale and text sizes. Segoe UI goes first in the proportional family. `main.rs` calls `theme::apply`.
+- T117 (`T117: Icon font`): egui-phosphor 0.15.0, "regular" variant. `theme::icons` names, added as the last proportional fallback.
+- T118 (`T118: Shared components in ui_common.rs`): `section`, `collapsing`, `form_grid` and `row`, `segmented`, `AppButton` and its constructors, `confirm_inline`, `empty_state`, `status_spinner`, `Message`.
+- T119 (`T119: Main window and panels`): icon buttons, X axis as a `segmented` control, a status chip, an accent update button. The corner arrows are icons.
+- T120 (`T120: Recordings panel`): table colours from `theme`, `segmented` game filter and view switch, "+" as an icon. Column dropping is unchanged.
+- T121 (`T121: Plot chrome`): grip, drop line and floating label from `theme`, decode error with an icon. No layout change.
+- T122 (`T122: Settings window`): `segmented` tabs, `section` headers, "Advanced" as `collapsing`, Trim confirmed with `confirm_inline` and `danger_button`, Save as `primary_button`.
+- T123 (`T123: Overlays tab`): `form_grid`, icon buttons per row, Delete as danger, "Position and look" as a `section`, "Done positioning" uses `EDIT_OUTLINE`.
+- T124 (`T124: Overlay editor`): icons in the top bar and on the row buttons, Save primary and Discard danger in the unsaved-changes dialog, canvas colours from `theme::CANVAS_*`.
+- T125 (`T125: In-game overlay look`): `crates/tl-widgets/src/palette.rs` holds the data colours. The five templates share one background, radius 8, padding and text scale.
+- T126 (`T126: Tray`): tray state colours copied by value from the palette and theme, with comments naming the source. Menu labels in sentence case, "..." on items that open a window.
+- T127 (`T127: Docs`): `architecture.md` (viewer look, colour rule, icon font), `overlay-widgets.md` (template look), the tray label in `README.md`, and this section.
+
+Notes:
+
+- T117: `cargo deny check` fails on the licence check for every crate, because `deny.toml` has no `[licenses]` section. This was already the case before the plan. CI checks advisories only.
+- T118: `segmented` takes a closure (`|s| s.option(v, label)`) instead of a slice, so each option can carry a tooltip. `confirm_inline` leaves the pending state to the caller. `Message::Warn` was dropped as unused.
+- T119: the painted corner triangles and their two tests were removed, because the icons replace them.
+- T121: frame bench after the change: `hover_distance` 6.60 ms mean, `play_time_full` 6.19 ms, `play_time_zoom` 2.44 ms, `sessions_500` 5.71 ms, `leaderboard_500` 5.64 ms. There is no base comparison, because the machine was busy.
+- T123: the placement grid keeps a label width of 170 (review fix).
+- T125: GDI text uses `CLEARTYPE_QUALITY` on an opaque DIB, and alpha is applied afterwards in `finish()`. Template backgrounds blend over black in `slots.rs`, so they look slightly darker in game than in the viewer preview. No change was made.
+- T126: "Starting..." is kept as the initial status text (review fix).
+- Manual check: viewer screenshots of the main window, Settings (General and Overlays) and the overlay editor look consistent. The full feature checklist and the in-game overlay check are still to be done by the user.

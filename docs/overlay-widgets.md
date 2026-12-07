@@ -10,6 +10,8 @@ Each enabled widget has its own window, so you can place it anywhere on any moni
 2. Choose **Empty widget**, or one of the templates (Speed and gear, Pedals, RPM shift lights, Pedal overlap, Steering wheel).
 3. The overlay editor opens. Add elements, set their properties and click **Save**.
 
+The templates share one look: a graphite background (`#14161a` at alpha `e0`, about 88 % opaque), a corner radius of 8, and 8 design units of padding inside the edges. Their text sizes are 14, 20, 36 or 84 (the built-in templates use 14, 36 and 84). Their colours are the overlay's data colours, the same as the time delta.
+
 To edit a widget later, click **Edit...** on its row. **Duplicate** copies it and **Delete** removes it after a confirmation.
 
 **Export...** saves one widget as a `.toml` file. **Import...** loads such a file as a new widget with a new id, so an import never replaces an existing widget.

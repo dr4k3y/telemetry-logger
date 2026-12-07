@@ -54,7 +54,7 @@ The parts:
 | Part | Where | Game-neutral |
 |---|---|---|
 | Live timing, reference runs, delta against the fastest known run (`DeltaTracker`), channel values for widgets (`LiveValues`) | `crates/tl-live` | yes, tested without Windows |
-| Widget model (`widget.rs`), formulas (`expr/`: `ast.rs`, `lex.rs`, `parse.rs`; `compile.rs`), shared computed-channel evaluation and graph histories (`eval.rs`), delta widget as a display list (`delta.rs`: `DeltaLook`, `DeltaValues`, `RefSource`; `DeltaTracker` returns `DeltaValues`), display list builder (`build.rs`), formatting (`format.rs`), sample values (`sample.rs`), templates (`templates.rs`) | `crates/tl-widgets` | yes, pure: no Windows code |
+| Widget model (`widget.rs`), formulas (`expr/`: `ast.rs`, `lex.rs`, `parse.rs`; `compile.rs`), shared computed-channel evaluation and graph histories (`eval.rs`), delta widget as a display list (`delta.rs`: `DeltaLook`, `DeltaValues`, `RefSource`; `DeltaTracker` returns `DeltaValues`), display list builder (`build.rs`), formatting (`format.rs`), sample values (`sample.rs`), templates (`templates.rs`), data colours (`palette.rs`) | `crates/tl-widgets` | yes, pure: no Windows code |
 | Click-through topmost window, GDI canvas, monitors, edit mode (dragging) | `crates/tl-win/src/overlay/` (`mod.rs`, `window.rs`, `canvas.rs`, `monitors.rs`) | yes |
 | Settings (`[overlays.delta]`, `[[overlays.widgets]]`; widget list methods on `OverlaysSection`: `add_widget`, `duplicate_widget`, `delete_widget`, `merge_widget`, ...) | `crates/tl-settings/src/overlay_config.rs` | yes |
 | Placement maths (design units to pixels, monitor fractions to positions) | `crates/tl-settings/src/overlay_config/placement.rs` | yes |
@@ -62,7 +62,7 @@ The parts:
 | Message loop, one slot per shown widget, GDI executor (`widgets/mod.rs::paint_list`), delta widget, loading references in the background | `apps/tl-overlay` (`app.rs`; `app/live.rs` and `app/widgets_state.rs` hold the rest of the `App` methods) | yes |
 | Overlays tab (widget list, "Position and look") | `apps/tl-viewer/src/overlays_tab/` (`list.rs`, `placement.rs`, `delta.rs`, `steering.rs`, `thumbnail.rs`) | yes |
 | Overlay editor (its own viewer window) | `apps/tl-viewer/src/overlay_editor/` (`preview/` for the recording preview, `recording_values.rs` for recorded values) | yes |
-| Colours and messages shared by the viewer's settings and editor | `apps/tl-viewer/src/ui_common.rs` | yes |
+| Viewer look: theme and shared components (see [Viewer look](#viewer-look)) | `apps/tl-viewer/src/theme.rs`, `apps/tl-viewer/src/ui_common.rs` | yes |
 | egui executor, used by the editor and the Settings thumbnail | `apps/tl-viewer/src/widget_preview.rs` | yes |
 
 ### Data path
@@ -101,6 +101,26 @@ Old files with only `[overlays.delta]` load unchanged.
 The Overlays tab (`apps/tl-viewer/src/overlays_tab/`) lists the widgets (enable, edit, duplicate, export, delete), has "New widget..." (empty or from a template) and "Import...", and holds "Position and look" for the selected widget. The overlay editor (`apps/tl-viewer/src/overlay_editor/`) is a separate window, opened with "Edit...". It edits one widget at a time and saves it to the settings file, then tells the overlay to reload. Its element properties are one function per element kind (`properties.rs`), and its recorded-value preview is in `preview/` (a loader thread and the drawing).
 
 The file listing (`apps/tl-viewer/src/files.rs`) always includes the output root, as well as the game subfolders. It feeds the recordings panel. Trimming includes the root only when `per_game_subfolders` is off, because the logger saves there in that case.
+
+## Viewer look
+
+The viewer is always dark. `theme::apply` (`apps/tl-viewer/src/theme.rs`) runs once at start-up, after the Segoe UI fonts, and sets the visuals, spacing and text sizes. The editor viewport shares the same context, so it gets the theme too.
+
+- **Chrome colours** (accent, panels, windows, buttons, messages, editor canvas) are constants in `theme.rs`. They are not used for data.
+- **Spacing scale:** `S` (4), `M` (8), `L` (12) and `XL` (24).
+- **Fonts:** Segoe UI (regular and bold) goes first in the proportional family when it is installed. The egui defaults stay as the fallback.
+- **Icons:** the egui-phosphor "regular" font is the last proportional fallback. Code uses the names in `theme::icons` (such as `icons::PLAY`), not glyphs.
+
+`apps/tl-viewer/src/ui_common.rs` holds the components the windows share:
+
+- `section`, `collapsing`, `form_grid` with `row`;
+- `segmented`, which takes a closure that adds options with `Segments::option`;
+- `AppButton`, made by `primary_button`, `danger_button`, `icon_button` or `icon_text_button`, with `ButtonSize::Row` inside rows;
+- `confirm_inline` (the caller keeps the "waiting for an answer" state), `empty_state`, `status_spinner` and `Message` (an info or an error line).
+
+**The colour rule:** chrome colours come from `theme`. Data colours come from `tl_widgets::palette` and are shared with the overlay. Data colours are the run colours, gain and loss, best, unfinished, and the overlay background and text. Never mix the two, even when the values are equal, so that a change to one never changes the other.
+
+The tray icon colours (`apps/tl-logger/src/tray/`, `icons.rs`) copy the palette and theme values by hand, because `tl-logger` does not depend on `tl-widgets` or the viewer.
 
 ## Viewer recordings panel
 
